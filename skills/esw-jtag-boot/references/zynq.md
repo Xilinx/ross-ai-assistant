@@ -19,7 +19,10 @@ Zynq FSBL/U-Boot rather than ZynqMP's four components. Honor explicit replacemen
 Do not extract or rename raw boot-image partitions into ELFs.
 
 Find the matching files in the supplied directory. Check readable, nonempty files
-and `readelf -h -l` output: both ELFs must be little-endian ARM ELF32 for Cortex-A9.
+and `readelf -h -l` output: both ELFs must be little-endian ARM ELF32 built for
+Cortex-A9. Require `readelf -A` to report `Tag_CPU_arch_profile: Application` for
+both ELFs before loading. See [firmware discovery](firmware-discovery.md) for the
+remaining checks.
 Do not routinely inspect BIF or manifests, including on an initial load. Resolve
 actual candidate ambiguity or known compatibility conflicts when they arise.
 
@@ -78,10 +81,3 @@ log. `IMAGES_LOADED` means the supplied
 components downloaded and U-Boot execution was resumed, not that a prompt or Linux boot
 was observed. On failure, retain the log and report the last completed stage; do not
 loop resets. A failed FSBL run can leave the processor running.
-
-## Validation status
-
-ZC702 (`xc7z020`), EDF 2026.2, through a remote hw_server: FSBL stopped at its JTAG
-exit, then the DTB at `0x100000` and U-Boot loaded and resumed (`IMAGES_LOADED`). The helper resolved `FsblHandoffJtagExit`
-to `0xad04` from the FSBL symbols, and FSBL stopped there with no address argument.
-U-Boot console arrival was not checked.

@@ -1,4 +1,8 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 # TopK Indices Custom Op Tutorial
 
 This directory contains an example of implementing a TopK Indices custom operation for VitisAI, which is similar to the [ONNX TopK operation](https://onnx.ai/onnx/operators/onnx__TopK.html) but returns only the indices output.

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 End-to-end test design for the LLM skill flow. The MATLAB algorithm here is an **RGB edge detector** with three operating modes (luminance, per-channel, max-gradient).
 
-- **Environment:** Claude Code + `claude-opus-4.8` model, Vitis HLS 2026.1 / Vivado 2026.1
+- **Environment:** Claude Code + `claude-opus-4.8` model, Vitis HLS 2026.2 / Vivado 2026.2
 
 > **Audience:** first-time users of the skill flow. This design exercises the LLM pipeline against a Sobel-style stencil computation with multiple algorithmic variants.
 
@@ -54,14 +54,14 @@ Each pixel's edge response is computed from a **3×3 neighbourhood** — a stenc
 In Claude Code, from this design directory:
 
 ```
-/matlab-to-cpp  rgbEdgeDetector  4400 FPS  part=xczu9eg-ffvb1156-2-e  clock=3.3
+/hls-matlab-to-cpp  rgbEdgeDetector  4400 FPS  part=xczu9eg-ffvb1156-2-e  clock=3.3
 ```
 
 (`<design_name>` = the `.m` basename without extension.)
 
 The skill chain will:
 
-1. [`/matlab-to-cpp`](../../skills/matlab-to-cpp/SKILL.md) — generate `golden/`, `sample_based/`, `frame_based/` with C++ ports verified against the MATLAB golden.
+1. [`/hls-matlab-to-cpp`](../../skills/hls-matlab-to-cpp/SKILL.md) — generate `golden/`, `sample_based/`, `frame_based/` with C++ ports verified against the MATLAB golden.
 2. [`/hls-architect`](../../skills/hls-architect/SKILL.md) — produce `rearchitect/v1/`. Likely a hierarchical `compute()`: gradient → magnitude → threshold as separate stages.
 3. [`/hls-optimize`](../../skills/hls-optimize/SKILL.md) — iterate pragmas until 4400 FPS @ 303 MHz is met.
 

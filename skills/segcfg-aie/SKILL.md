@@ -4,10 +4,14 @@ description: Guide AI Engine (AIE) integration with Segmented Configuration. Use
 license: MIT
 compatibility: Requires AMD Versal hardware and the Vivado and Vitis tools used to build the Segmented Configuration and AI Engine design.
 metadata:
-   version: "1.0.0"
+   version: "1.0.2"
    stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 Explain how AI Engines interact with Segmented Configuration and guide the user through the combined AIE + segmented config design and build flow.
 
@@ -20,8 +24,9 @@ Explain how AI Engines interact with Segmented Configuration and guide the user 
 
 2. Explain **XSA export** considerations:
    - The design must include the AI Engine and its NoC configuration path
-   - `write_hw_platform` automatically generates a Segmented Configuration extensible XSA
-   - No additional flags needed — the segmented nature is detected from the project property
+   - Vivado detects Segmented Configuration from the project property and writes an extensible XSA.
+   - Before building or exporting, check the destination. On a collision, ask for a new path or approval to replace that file. Export to a fresh path without `-force`.
+   - For dynamic reload, wait for `impl_1` to complete `write_device_image` and verify the boot and PL PDIs exist and are nonempty. On failure, stop and report the device-image error. After those checks pass, open the implemented run and export with `write_hw_platform -hw`.
 
 3. Explain the **Vitis v++ Hardware Flow**:
    - `boot.pdi`: build and configuration steps are identical to the standard (non-segmented) Vivado flow

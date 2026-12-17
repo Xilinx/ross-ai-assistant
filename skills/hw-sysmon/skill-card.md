@@ -1,0 +1,16 @@
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+
+# Hardware SysMon
+
+## Tested clients and models
+
+These runs used a different revision of this skill.
+
+| Client | Model | Date |
+| --- | --- | --- |
+| Claude Code | Claude Opus 5.5 | 2026-12-16 |
+| Claude Code | Claude Sonnet 5.5 | 2026-12-04 |
+| Claude Code | Claude Haiku 5.5 | 2026-12-04 |

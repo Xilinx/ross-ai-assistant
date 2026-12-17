@@ -3,76 +3,37 @@ Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
 
-# Create Embedded Platform (Vitis IDE AI agent, or headless CLI)
+# Create Embedded Platform
 
-In **in-console** mode the agent runs
-**inside** the Vitis Unified IDE with a live, connected Vitis Python Console, so there is
-**nothing to launch, attach, or resolve**. You author Vitis Python API calls and run them
-with the `runVitisPython` tool; they execute against the pre-bound `client` in the IDE's
-open workspace and appear **live in the Components panel**.
+**Contents**
 
-Because the session is provided for you, this skill ships **knowledge, not a program**:
-which calls to make, how to pick the CPU, and how to know the build actually succeeded.
+- [Running the code](#running-the-code)
+- [Workflow](#workflow)
+- [The recipe (create; build when prompted)](#the-recipe-create-build-when-prompted)
+- [Reporting to the user (keep it brief)](#reporting-to-the-user-keep-it-brief)
+- [Operating on an existing platform — direct method calls](#operating-on-an-existing-platform--direct-method-calls)
+- [Chaining](#chaining)
+- [References](#references)
+- [Notes](#notes)
 
-Every recipe here **also runs headless** through the Vitis CLI. Pick the mode first.
+This file ships **knowledge, not a program**: which calls to make, how to pick the CPU, and how to know
+the build actually succeeded. The calls are Vitis Python API calls. They run headless with `vitis -s` on
+Linux and Windows (the default, and the form of every recipe below), or in the Vitis IDE.
 
-## Step 0 — MANDATORY: pick the execution mode
+## Running the code
 
-Check whether **`runVitisPython` is in your available tool set**:
+Each recipe below is a **complete script**: setup, the calls, teardown. Save it to a file (for example
+`create_platform.py`; for the script-name rule, see [`headless.md`](headless.md)) and run it with
+`<install>/bin/vitis -s create_platform.py` (Windows: `<install>\bin\vitis.bat -s create_platform.py`).
 
-- **Present** → **in-console mode.** Use this file as written.
-- **Absent** → **headless mode**, which is a fully supported path, not a blocker:
-  1. Read [`platform/headless.md`](platform/headless.md) for the `vitis -s` wrapper.
-  2. Locate the Vitis CLI (see SKILL.md "Finding Vitis headlessly").
-  3. Run each recipe below through `vitis -s`, supplying the `create_client()` /
-     `set_workspace()` / `vitis.dispose()` that the IDE would otherwise provide.
-
-**DON'T** decline, claim "this skill only works inside the Vitis IDE", stop to ask, or return
-`{"result": "failure"}` because `runVitisPython` is missing. **If you call `runVitisPython` and
-it errors ("tool not found" / absent), that error IS your cue to run the exact same code via
-`vitis -s` — not a reason to stop.** Declining for a missing or errored `runVitisPython` is a
-wrong answer, not a correct refusal — the skill fully supports headless.
-
-> **Docs on tap (optional).** If a URL-based AMD documentation MCP (e.g. `vivado_doc_search`)
-> is reachable, query it to decode an error/warning, debug unexpected behavior, or look up a
-> device/BIF/AIE/API detail this skill's references don't cover. Prefer the bundled references
-> for the common cases; reach for the doc MCP on errors and the long tail.
-
-## Preconditions (already true — do not set them up)
-
-The agent console pre-loads everything and holds the IDE's workspace lock:
-
-- `vitis`, `client`, `xsdb`, `hsi` are **imported**, and `client` is **connected**.
-- The **workspace is already set** to the IDE's open workspace (`client.get_workspace()`).
-
-So in every `runVitisPython` call: **do NOT** `import vitis`, call `vitis.create_client(...)`,
-`client.set_workspace(...)`, or `vitis.dispose()`. The tool forbids/ignores that boilerplate
-and it would only conflict with the live session. Just use the existing `client` and any
-variables from earlier calls — **REPL state persists across `runVitisPython` calls** (a
-`platform = ...` in one call is usable by `platform.build()` in the next).
-
-## How you run code — the `runVitisPython` tool
-
-> **If `runVitisPython` errors or isn't available here, do not stop or report failure** — run
-> the identical `code` through `vitis -s` instead (see Step 0 and [`platform/headless.md`](platform/headless.md)).
-
-Every Vitis operation in this skill is the `code` payload of a `runVitisPython` call. The
-tool runs it in the dedicated agent console and returns captured stdout/stderr. Notes that
-shape how to write the code:
-
-- **Mutating calls prompt the user for confirmation** (create/delete/build) — expected; don't
-  try to route around it.
-- **Output is truncated** (~20k chars, head+tail). Keep prints concise; don't dump full build
-  logs — read a status/`.xpfm` check instead.
-- **Prefer return values + `print(...)`** over file polling. The tool hands back stdout, so
-  `print()` what you need to inspect (e.g. the build rc and whether the `.xpfm` exists).
-- **Set `timeoutSeconds` per operation.** The tool defaults to **600s** and an idle watchdog
-  (aborts only after ~5 min of *no output* AND no completion). 600s is fine for
-  create/query calls, but a **`platform.build()` can far exceed it** — pass an explicit
-  budget on the build call (**~1800–3600s**; 3600s is the hard ceiling). A too-small
-  timeout on a build → the call is Ctrl-C-interrupted mid-build, leaving an unbuilt `.xpfm`.
-  Keep the build's own output streaming (don't silence it) so the idle watchdog never
-  trips on a long-but-active build.
+- `<install>`, workspace setup, logs, exit codes and paths inside scripts: [`headless.md`](headless.md).
+- **Print what you need to read back** (the build rc, whether the `.xpfm` exists). Keep prints concise and
+  don't dump full build logs: read a status or `.xpfm` check instead.
+- Each run is a fresh process. Python variables don't persist between runs, so a later script fetches the
+  component by name: `client.get_component(name=...)`.
+- In the IDE, the same calls run without the setup and teardown lines; see *In the Vitis IDE* in
+  [`SKILL.md`](../SKILL.md). Set the IDE call's timeout (`timeoutSeconds`) on `platform.build()`: the default
+  is far too short for a platform build, and the build is interrupted mid-way and leaves an unbuilt `.xpfm`.
 
 ## Workflow
 
@@ -88,18 +49,12 @@ shape how to write the code:
 follow-up) or asks to create *and* build in one go. Never create a **domain-less** platform —
 always pass a resolved `cpu` + `domain_name`.
 
-> **Downstream needs a BUILT platform.** `create` runs an automatic quick build that writes a
-> **stub `.xpfm`** (metadata only — no compiled BSP), so the `.xpfm`'s presence does **not** mean
-> the platform is built. An unbuilt platform silently breaks every downstream step (apps link
-> against absent artifacts; boot-image has nothing to package). Consumers (`vitis-embedded`, …)
-> **offer to build an unbuilt platform (ask + approve) before using it** — they never build it
-> silently.
-
-**If the name already exists:** this is a live workspace and there is **no `--clean`** — do not
-try to delete a component out from under the running session. If `create_platform_component`
-raises `ALREADY_EXISTS` (or a component dir with that name is present), either **pick a new
-`name`**, or build/extend the existing one instead (`client.get_component(name=...)` →
-`.build()` / `.add_domain(...)`), or ask the user to remove it in the IDE. Do not overwrite.
+**If the name already exists:** the workspace may be live (an open IDE holds it) and there is **no
+`--clean`** — do not try to delete a component out from under a running session. If
+`create_platform_component` raises `ALREADY_EXISTS` (or a component dir with that name is present), either
+**pick a new `name`**, or build/extend the existing one instead (`client.get_component(name=...)` →
+`.build()` / `.add_domain(...)`), or ask the user to remove it (in the IDE, if one is open). Do not
+overwrite.
 
 ### Inputs
 
@@ -107,9 +62,9 @@ raises `ALREADY_EXISTS` (or a component dir with that name is present), either *
 |-----------|----------|-------|
 | `name` | Y | platform component name |
 | `hw_design` | Y | board shortcut (e.g. `vek385_revb`) or path to `.xsa`. Shortcuts are the `.xsa` names in `$XILINX_VITIS/data/embeddedsw/lib/fixed_hwplatforms/`; if one is rejected (`Invalid XSA path`), list that folder and use a name from it. `vek385` and `vek385_revb` are the same VEK385 board: use the one the install ships (`vek385` on 2025.2/2026.1, `vek385_revb` on 2026.2+) without asking |
-| `os` | N (standalone) | `standalone` / `linux` / `freertos` |
-| `cpu` | N (auto) | **exact** core name (e.g. `cortexa78_0`, `psu_cortexa53_0`) |
-| `domain_name` | N (auto) | defaults to `f"{os}_{cpu}"` |
+| `os` | Y | `standalone` / `linux` / `freertos`. With neither `os` nor `cpu`, only the boot domain is created (ZynqMP: `zynqmp_fsbl`); with `cpu` but no `os`/`domain_name`, a standalone domain named `''` is created — always pass `os`, `cpu` and `domain_name` |
+| `cpu` | N, but always pass it | **exact** core name (e.g. `cortexa78_0`, `psu_cortexa53_0`) |
+| `domain_name` | N — always pass it | omitted together with `os`, the name is `''` |
 | `generate_dtb` | N (linux→True) | device tree; required for Linux |
 | `is_pmufw_req` | ZynqMP: pass `True` | builds the PMU firmware from source (`zynqmp_pmufw` boot domain). The default `False` creates no PMUFW, and only a generic prebuilt `sw/qemu/pmufw.elf` exists |
 | `no_boot_bsp`, `fsbl_target`, `pmufw_Elf` | N | boot components (ZynqMP/Zynq) |
@@ -122,11 +77,15 @@ request gives no board shortcut or `.xsa` (or no name), ask for it and list the 
 from [`platform/board_catalog.md`](platform/board_catalog.md) (a custom `.xsa` path also works).
 Do not default a board or XSA.
 
-**Base-platform XSA vs baremetal (2026.2).** A platform built from a board's *base-platform* XSA
-(e.g. `<board>_base/hw/hw.xsa`) resolves to the Embedded Accel flow, which on 2026.2 rejects
-standalone/FreeRTOS app templates. For baremetal apps, use the board shortcut or the shipped
-fixed XSA (`$XILINX_VITIS/data/embeddedsw/lib/fixed_hwplatforms/<board>.xsa`), both of which give
-the plain embedded flow.
+**Extensible XSA vs baremetal (2026.2).** A platform built from an extensible XSA (`xsa.json` inside
+the `.xsa` has `"expandablePlatform": "true"`: a board's *base-platform* XSA such as
+`<board>_base/hw/hw.xsa`, or a user's export from a Vivado project set up as an extensible platform)
+resolves to the Embedded Accel flow, which on 2026.2 rejects standalone/FreeRTOS app templates. The
+platform build succeeds without a warning; the app create fails. For baremetal apps, use the board
+shortcut or the shipped fixed XSA
+(`$XILINX_VITIS/data/embeddedsw/lib/fixed_hwplatforms/<board>.xsa`), both of which give the plain
+embedded flow. For custom hardware, ask the user for a fixed XSA exported from the same Vivado
+project (`write_hw_platform -fixed`); the extensible XSA stays the input for `v++`.
 
 See [`platform/platform_api.md`](platform/platform_api.md) for the full
 `create_platform_component(...)` signature, defaults, and every platform/domain method.
@@ -136,7 +95,8 @@ See [`platform/platform_api.md`](platform/platform_api.md) for the full
 - **Board shortcut** → look up `cpu`/`os` in [`platform/board_catalog.md`](platform/board_catalog.md)
   and pass it verbatim — instant, no live query (e.g. vek385_revb standalone → `cortexa78_0`, linux
   → `cortexa78`; zcu102 → `psu_cortexa53_0`; vck190/vek280 → `psv_cortexa72_0`).
-- **Custom `.xsa`** or a board not in the catalog → query live:
+- **Custom `.xsa`** or a board not in the catalog → query live (a fragment: put it between setup and
+  teardown of a script like the ones in *The recipe*):
 
 ```python
 procs = client.get_processor_os_list(xsa="/path/to/design.xsa")   # xsa= needs a path to an existing .xsa file
@@ -148,36 +108,60 @@ print(procs)   # each OS with its processors; pick an app core: indexed (e.g. *_
 - Always pass the user's explicit core **verbatim** if given (bare `cortexa78_N` on Versal Gen2,
   `psv_cortexa72_N` Gen1, `psu_…` ZynqMP — no invented prefixes like `psx_…`).
 
-## The recipe (create; build when prompted, in-console)
+## The recipe (create; build when prompted)
 
-Run as `runVitisPython` calls. Steps can be one call or several (state persists).
+Two scripts: create (the default) and build (only when asked). To create and build in one go, put the build
+lines after the create lines in one script (with both scripts' imports), between the same setup and teardown.
+
+`create_platform.py`:
 
 ```python
-# CREATE (default) — vek385_revb baremetal on cortexa78_0 (the 2026.2 name; 2025.2/2026.1 ship it as vek385). No imports/client/workspace/dispose.
+import vitis
+
+client = vitis.create_client()
+client.set_workspace("/path/to/workspace")   # new or empty folder, or an existing workspace (headless.md)
+
+# CREATE (default) — vek385_revb baremetal on cortexa78_0 (the 2026.2 name; 2025.2/2026.1 ship it as vek385).
+# These are EXAMPLE values: use the board, cpu and name from the user's request.
 platform = client.create_platform_component(
     name="vek385_plat", hw_design="vek385_revb", os="standalone",
     cpu="cortexa78_0", domain_name="standalone_cortexa78_0")
-platform.report()              # created (unbuilt): XSA/hw, domains, OS/CPU, boot components
+platform.report()              # created (unbuilt): prints name, location, XSA path, description, domain names
+
+vitis.dispose()                # for the server this script spawned
 ```
 
+`build_platform.py` — only when the user asks to build (a separate follow-up):
+
 ```python
-# BUILD — only when the user asks to build (a separate follow-up). Budget ~1800-3600s.
-rc = platform.build()
-res = platform.get_last_build_result()   # {'success': bool, ...} — the build-status marker
-print("BUILD_RC", rc, "BUILD_SUCCESS", res.get("success"))
+import vitis, os
+
+client = vitis.create_client()
+client.set_workspace("/path/to/workspace")   # the workspace that holds the platform
+
+# BUILD — can take many minutes (in the IDE, set a long timeoutSeconds).
+platform = client.get_component(name="vek385_plat")
+rc = platform.build()                    # int: 0 = ok, 1 = failed
+status_file = os.path.join(client.get_workspace(), "vek385_plat", "export", ".buildstatus")
+marker = open(status_file).read() if os.path.isfile(status_file) else ""   # holds export=SUCCESS after a real build
+print("BUILD_RC", rc, "BUILD_SUCCESS", rc == 0 and "export=SUCCESS" in marker)
+
+vitis.dispose()
 ```
 
 **Trust the evidence, not the absence of an error:** `build()` returns an int and does not raise
 on failure, and a **stub `.xpfm` already exists from create's quick build** — so success is
-`rc == 0` **and** the build-status marker reporting success (`get_last_build_result()['success']`,
-equivalently `export/.buildstatus == SUCCESS`), **not** `.xpfm` existence. `platform.report()` is
-a config/hardware summary (shows the XSA) — it prints even for an unbuilt or failed-rebuild
+`rc == 0` **and** the build-status marker reporting success (`<workspace>/<name>/export/.buildstatus`
+contains `export=SUCCESS`; it is in `export/`, not in `export/<name>/`), **not** `.xpfm` existence.
+`platform.get_last_build_result()` reads the same marker, but exists only on 2026.2. `platform.report()` only
+prints the name, location, XSA path, description and domain names (it returns `None`; use
+`platform.list_domains()` for OS/processor) — it prints even for an unbuilt or failed-rebuild
 platform, so it confirms *what* the platform is, **not** that it built. See [`platform/platform_api.md`](platform/platform_api.md) for the workspace layout.
 
 ## Reporting to the user (keep it brief)
 
 One-line status + a compact property table; report the **actual state**. Do **not** narrate the
-console/tool steps or echo build logs. Fill the table from `platform.report()` and the request:
+tool steps or echo build logs. Fill the table from the request, `platform.report()` and `platform.list_domains()`:
 
 ```
 ✅ Platform <name> created (not built)        # after CREATE only
@@ -204,9 +188,9 @@ template*. On build failure: one line with the rc and that the `.xpfm` is missin
 
 ## Operating on an existing platform — direct method calls
 
-State persists, so these are plain method calls on a component you fetch with
-`client.get_component(name=...)` (or a variable from an earlier call). Apply modify ops
-**first**, then `build()` last so a single sequence composes (e.g. delete a domain and rebuild):
+These are plain method calls on a component you fetch with `client.get_component(name=...)`, inside a
+script between setup and teardown (in the IDE, a variable from an earlier call works too). Apply modify
+ops **first**, then `build()` last so a single sequence composes (e.g. delete a domain and rebuild):
 
 | Task | Call |
 |------|------|
@@ -223,27 +207,28 @@ State persists, so these are plain method calls on a component you fetch with
 
 **Boot-BSP is device-specific:** Versal (`psv_/psx_`, `cortexa78`) has **no** boot BSP (boots via
 PLM) — `generate/remove_boot_bsp` error. ZynqMP/Zynq (`psu_`/`ps7_`) create the FSBL by default; ZynqMP creates
-the PMUFW (`zynqmp_pmufw` domain, `export/<plat>/sw/boot/pmufw.elf`) **only with `is_pmufw_req=True`** — always pass it
-for ZynqMP, because without it the only `pmufw.elf` is the generic prebuilt QEMU copy, not built for the design.
+the PMUFW only with `is_pmufw_req=True` (see the Inputs table).
 
 ### Configure the domain (post-create): libraries, OS/proc settings, DTB
 
-`create_platform_component(...)` takes no BSP-library or OS/processor-setting parameters and makes a
-single domain, so requests like "add xilffs", "enable lwIP", "set stdout to UART1" or "use a custom
-DTB" are **post-create** operations on the domain object — apply them **before `platform.build()`**
-(they take effect when the BSP is generated). Full method list + return shapes:
-[`platform/platform_api.md`](platform/platform_api.md) (§ *Domain object methods (post-create configuration)*).
+Libraries, OS/processor settings and the DTB are **post-create** operations on the domain object,
+applied **before `platform.build()`** (they take effect when the BSP is generated). Method list and
+return shapes: [`platform/platform_api.md`](platform/platform_api.md) (§ *Domain object methods*).
+The fragment below goes inside a script like the ones above (between setup and teardown, after `platform` is
+created or fetched):
 
 ```python
-dom = platform.get_domain("standalone_psv_cortexa72_0")   # the domain you created
+dom = platform.get_domain("standalone_cortexa78_0")   # the domain from the recipe; use your own name
 # 1) DISCOVER, then apply — never assume names
 print([l["name"] for l in dom.get_applicable_libs()])     # libraries you may add
 dom.set_lib("xilffs"); dom.set_lib("lwip220")             # add BSP libraries
 # 2) set an OS param by its FULL name (resolve via list_params; do NOT guess "stdout")
 stdout_p = next(p["parameter_name"] for p in dom.list_params("os") if "stdout" in p["parameter_name"])
-dom.set_config("os", stdout_p, "psv_sbsauart_1")          # e.g. route stdout to the 2nd UART
-# 3) read back for the report
-print("libs:", [l["name"] for l in dom.get_libs()], "| stdout:", dom.get_config("os", stdout_p))
+# the value must be one of possible_options (a full instance name; a bare "psv_sbsauart_N" is rejected)
+opts = dom.get_config("os", stdout_p)["possible_options"]
+dom.set_config("os", stdout_p, next(o for o in opts if "sbsauart" in o))   # route stdout to a UART the XSA offers
+# 3) read back for the report (get_config returns a dict; read ["value"])
+print("libs:", [l["name"] for l in dom.get_libs()], "| stdout:", dom.get_config("os", stdout_p)["value"])
 # Linux DTB — these are ALTERNATIVES, not sequential:
 #   * supply a prebuilt DTB:  dom.set_dtb("/path/system.dtb")
 #   * OR rebuild from DTS:     dom.recompile_dtb()   # only after editing the device-tree sources
@@ -256,27 +241,17 @@ print("libs:", [l["name"] for l in dom.get_libs()], "| stdout:", dom.get_config(
 params/values from `list_params(...)` (respect `possible_options` and `permission`) — invalid names
 raise.
 
-**Rebuild is a separate, explicitly-requested step (create-only default applies).** The changes above
-take effect only when the platform's BSP is regenerated, so the platform — and any apps and the boot
-image built against it — must be rebuilt **before** the new config is consumed. But **don't auto-build**:
-run `platform.build()` only when the user asks to build, the same create-only default as everywhere
-else in this skill.
-
-**App template that needs a library (e.g. `lwip_echo_server`).** If the requested app template needs
-a library the domain lacks (check `get_libs()`), **offer to add it and rebuild the platform (ask +
-approve)** before creating/building the app — don't silently create an app that won't link.
+**Rebuild is a separate, explicitly-requested step** (create-only default): the changes take effect at the
+next `platform.build()`, and apps and the boot image built against the platform must be rebuilt after it.
+An app template that needs a library the domain lacks (e.g. `lwip_echo_server`): see
+[`app.md`](app.md) § *Templates that need a BSP library*.
 
 ## Chaining
 
-This skill is the first hop in `platform → app → boot-image → target` (full contract:
-`chaining.md`). This skill's edges:
-
-- **Upstream:** none — this produces the platform.
-- **Produces:** a `.xpfm` at `<workspace>/<name>/export/<name>/<name>.xpfm` — **built only if the
-  user asked to build**; otherwise created-but-unbuilt.
-- **Downstream:** offer `vitis-embedded` next. It needs a **built** `.xpfm`
-  (export `.buildstatus == SUCCESS`); if the platform is only created-but-unbuilt, the app skill
-  **offers to build it (ask + approve) before using it**. Hand off by **name or `.xpfm` path**.
+Contract with the other steps: [`chaining.md`](chaining.md). Produces a `.xpfm` at
+`<workspace>/<name>/export/<name>/<name>.xpfm` — built only if the user asked to build; otherwise
+created-but-unbuilt. The app step needs a **built** platform (export `.buildstatus == SUCCESS`) and takes
+its `.xpfm` path.
 
 ## References
 
@@ -288,7 +263,8 @@ This skill is the first hop in `platform → app → boot-image → target` (ful
 
 ## Notes
 
-- **No transport/session code.** The tool + console provide the session (no port discovery,
-  `create_client`, `set_workspace`, `--flags`, `PLATFORM_RESULT` JSON, or `dispose()`).
+- **Session code belongs to the script.** A headless script carries `create_client`, `set_workspace` and
+  `dispose()` (see [`headless.md`](headless.md)). In the IDE the session is provided, so none of that is
+  written. A script takes no CLI flags and returns no result JSON: print what you need.
 - **Reproducibility is automatic.** The server journals every mutating API call
-  (`workspace_journal.py`), independent of this console — no need to emit an audit line.
+  (`workspace_journal.py`), however the calls are run — no need to emit an audit line.

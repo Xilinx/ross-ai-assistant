@@ -6,7 +6,7 @@ argument-hint: "[<TOP_FUNCTION — top-level HLS function name e.g. 'Kernel'>]"
 metadata:
   stage: beta
   author: "Alex Li"
-  version: "1.0.1"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -26,8 +26,9 @@ Strictly follow our rules 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and do not exert yoursel
 
 #### Analysis Rules:
 
-1. **System Calls** — Functions like `printf()`, `fprintf(stdout,)`, `getc()`, `time()`, `sleep()`, `cin`, `cout`... are system calls.
-   If there is a system call in the code, validate that it is guarded by:
+1. **System Calls** — Functions like `printf()`, `fprintf()`, `sprintf()`, `fopen()`, `fclose()`, `getc()`, `time()`, `sleep()`, `cin`, `cout`, `cerr`... are system calls.
+   - Display-only calls that print to the console (`printf()`, `fprintf(stdout,)`, `fprintf(stderr,)`, `std::cout`, `std::cerr`) are ignored by synthesis. If one is not guarded, suggest guarding it, but do NOT count it as a failure.
+   - Every other system call (`sprintf()` into a buffer, file I/O such as `fopen()`/`fprintf(fp,)`/`fclose()`, `getc()`, `time()`, `sleep()`, `cin`, ...) fails synthesis. Validate that it is guarded by:
    ```cpp
    #ifndef __SYNTHESIS__
    #endif

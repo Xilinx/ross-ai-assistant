@@ -1,0 +1,425 @@
+#!/usr/bin/env -S uv run --script
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.9"
+# dependencies = []
+# ///
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def fail(message: str, fix: str) -> None:
+    print(f"Error: {message}", file=sys.stderr)
+    print(f"Fix: {fix}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def home_root() -> Path:
+    return Path(
+        os.environ.get("VMC_AGENTIC_TOOLKIT_HOME", "~/.vmc-agentic-toolkit")
+    ).expanduser()
+
+
+def profiles_path(root: Path) -> Path:
+    return Path(
+        os.environ.get("VMC_PROFILES_PATH", str(root / "profiles.json"))
+    ).expanduser()
+
+
+def config_path(root: Path) -> Path:
+    return Path(
+        os.environ.get("VMC_RUNTIME_CONFIG_PATH", str(root / "config.json"))
+    ).expanduser()
+
+
+def logs_path(root: Path) -> Path:
+    return root / "logs" / "vmc-agent-start.log"
+
+
+def load_json(path: Path, label: str) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        fail(
+            f"missing {label} at {path}",
+            f"create {path} from the VMC toolkit profile template and update its paths",
+        )
+    except json.JSONDecodeError as exc:
+        fail(
+            f"invalid JSON in {label} at {path}: {exc}",
+            f"fix the JSON syntax in {path}",
+        )
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path.replace(path)
+
+
+def validate_abs_path(value: object, key: str, profile_name: str) -> Path:
+    if not isinstance(value, str) or not value:
+        fail(
+            f"profile '{profile_name}' is missing {key}",
+            f"update {profiles_path(home_root())} with a valid absolute {key} path",
+        )
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        fail(
+            f"profile '{profile_name}' has non-absolute {key}: {value}",
+            f"use an absolute path for {key} in {profiles_path(home_root())}",
+        )
+    return path
+
+
+def normalize_matlab_release(value: str) -> str:
+    token = value.strip().lower()
+    if token.startswith("matlab "):
+        token = token[len("matlab ") :]
+    if token.startswith("r") and len(token) >= 2:
+        return f"r{token[1:]}"
+    fail(
+        f"invalid MATLAB release '{value}'",
+        "use a release like R2025a or a full profile name from 'vmc-agent-start --list'",
+    )
+
+
+def normalize_vmc_version(value: str) -> str:
+    token = value.strip().lower()
+    if token.startswith("vmc"):
+        token = token[len("vmc") :]
+    token = token.replace(".", "_")
+    suffix = ""
+    for variant in ("_prime",):
+        if token.endswith(variant):
+            suffix = variant
+            token = token[: -len(variant)]
+            break
+    if not token or any(ch not in "0123456789_" for ch in token):
+        fail(
+            f"invalid VMC version '{value}'",
+            "use a version like 2026.1 or a full profile name from 'vmc-agent-start --list'",
+        )
+    return f"vmc{token}{suffix}"
+
+
+def resolve_profile_from_flags(
+    matlab_release_raw: str, vmc_version_raw: str, profile_config: dict
+) -> str:
+    matlab_release = normalize_matlab_release(matlab_release_raw)
+    vmc_version = normalize_vmc_version(vmc_version_raw)
+    profile_name = f"{matlab_release}_{vmc_version}"
+    if profile_name not in profile_config["profiles"]:
+        fail(
+            f"no VMC profile matches '--matlab {matlab_release_raw} --vmc {vmc_version_raw}'",
+            "run 'vmc-agent-start --list' to see the available MATLAB/VMC combinations",
+        )
+    return profile_name
+
+
+def resolve_agent_name(args: argparse.Namespace, runtime_config: dict, profile: dict, profile_name: str) -> str:
+    if args.agent:
+        agent_name = args.agent
+    else:
+        agent_name = None
+        last_agent = runtime_config.get("last_agent")
+        if isinstance(last_agent, str) and last_agent:
+            agent_name = last_agent
+        elif isinstance(profile.get("agent"), dict):
+            preferred = profile.get("agent", {}).get("preferred")
+            if isinstance(preferred, str) and preferred:
+                agent_name = preferred
+    if not agent_name:
+        agent_name = "codex"
+    agent_name = agent_name.strip().lower()
+    if agent_name not in {"codex", "claude"}:
+        fail(
+            f"profile '{profile_name}' requests unsupported agent '{agent_name}'",
+            "use --agent codex, --agent claude, or set agent.preferred to one of those values",
+        )
+    return agent_name
+
+
+def resolve_profile_name(args: argparse.Namespace, runtime_config: dict, profile_config: dict) -> str:
+    if args.matlab or args.vmc:
+        if not (args.matlab and args.vmc):
+            fail(
+                "both --matlab and --vmc are required together",
+                "use 'vmc-agent-start --agent claude --matlab R2025b --vmc 2026.1' or provide a full profile name",
+            )
+        if args.profile_parts:
+            fail(
+                "cannot combine --matlab/--vmc with positional profile arguments",
+                "use either '--matlab ... --vmc ...' or a profile name, not both",
+            )
+        return resolve_profile_from_flags(args.matlab, args.vmc, profile_config)
+    if args.profile_parts:
+        if len(args.profile_parts) == 1:
+            return args.profile_parts[0]
+        if len(args.profile_parts) == 2:
+            matlab_release = normalize_matlab_release(args.profile_parts[0])
+            vmc_version = normalize_vmc_version(args.profile_parts[1])
+            profile_name = f"{matlab_release}_{vmc_version}"
+            if profile_name not in profile_config["profiles"]:
+                fail(
+                    f"no VMC profile matches '{args.profile_parts[0]} {args.profile_parts[1]}'",
+                    "run 'vmc-agent-start --list' to see the available MATLAB/VMC combinations",
+                )
+            return profile_name
+        fail(
+            "too many arguments supplied",
+            "use 'vmc-agent-start <profile>' or 'vmc-agent-start <MATLAB_RELEASE> <VMC_VERSION>'",
+        )
+    if args.default:
+        return profile_config["default_profile"]
+    last_profile = runtime_config.get("last_profile")
+    if isinstance(last_profile, str) and last_profile:
+        return last_profile
+    return profile_config["default_profile"]
+
+
+def validate_profile(
+    profile_name: str,
+    profile: dict,
+    profile_config_path: Path,
+    agent_name: str,
+    agent_only: bool = False,
+) -> dict:
+    matlab_root = validate_abs_path(profile.get("matlab_root"), "matlab_root", profile_name)
+    satk_root = validate_abs_path(profile.get("satk_root"), "satk_root", profile_name)
+    tools_json = satk_root / "tools" / "tools.json"
+    if not tools_json.is_file():
+        fail(
+            f"profile '{profile_name}' points at missing SATK tools file {tools_json}",
+            f"set satk_root in {profile_config_path} to a valid simulink-agentic-toolkit clone",
+        )
+    matlab_bin = matlab_root / "bin" / "matlab"
+    if not (matlab_bin.is_file() and os.access(matlab_bin, os.X_OK)):
+        fail(
+            f"profile '{profile_name}' has invalid matlab_root {matlab_root}",
+            f"set matlab_root in {profile_config_path} to a MATLAB installation root",
+        )
+
+    resolved = {
+        "matlab_root": matlab_root,
+        "satk_root": satk_root,
+        "tools_json": tools_json,
+        "matlab_bin": matlab_bin,
+    }
+
+    if not agent_only:
+        vmc_root = validate_abs_path(profile.get("vmc_root"), "vmc_root", profile_name)
+        if not vmc_root.is_dir():
+            fail(
+                f"profile '{profile_name}' has invalid vmc_root {vmc_root}",
+                f"set vmc_root in {profile_config_path} to a Vitis Model Composer installation root",
+            )
+        vmc_settings = validate_abs_path(profile.get("vmc_settings_sh"), "vmc_settings_sh", profile_name)
+        if not vmc_settings.is_file():
+            fail(
+                f"profile '{profile_name}' has missing vmc_settings_sh {vmc_settings}",
+                f"set vmc_settings_sh in {profile_config_path} to a valid settings64.sh path",
+            )
+        resolved["vmc_root"] = vmc_root
+        resolved["vmc_settings_sh"] = vmc_settings
+
+    agent_path = shutil.which(agent_name)
+    if not agent_path:
+        fail(
+            f"agent '{agent_name}' was not found in PATH",
+            f"install {agent_name} or start vmc-agent-start from a shell where it is available",
+        )
+    resolved["agent_name"] = agent_name
+    resolved["agent_path"] = agent_path
+    return resolved
+
+
+def load_profile_config(profile_config_path: Path) -> dict:
+    config = load_json(profile_config_path, "profiles.json")
+    if not isinstance(config.get("profiles"), dict) or not config["profiles"]:
+        fail(
+            f"profiles.json at {profile_config_path} does not define any profiles",
+            f"populate {profile_config_path} with at least one VMC profile",
+        )
+    default_profile = config.get("default_profile")
+    if not isinstance(default_profile, str) or default_profile not in config["profiles"]:
+        fail(
+            f"profiles.json at {profile_config_path} has an invalid default_profile",
+            f"set default_profile in {profile_config_path} to one of the defined profile names",
+        )
+    return config
+
+
+def load_runtime_config(runtime_config_path: Path) -> dict:
+    if not runtime_config_path.exists():
+        return {"version": 1}
+    data = load_json(runtime_config_path, "config.json")
+    if not isinstance(data, dict):
+        fail(
+            f"config.json at {runtime_config_path} must contain a JSON object",
+            f"replace {runtime_config_path} with a valid VMC runtime config object",
+        )
+    return data
+
+
+def list_profiles(profile_config: dict) -> None:
+    print("Available VMC profiles:")
+    default_profile = profile_config["default_profile"]
+    for name in sorted(profile_config["profiles"]):
+        profile = profile_config["profiles"][name]
+        description = profile.get("description", "")
+        suffix = "  [default]" if name == default_profile else ""
+        if description:
+            print(f"  {name}  {description}{suffix}")
+        else:
+            print(f"  {name}{suffix}")
+
+
+def append_log(log_path: Path, message: str) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).isoformat()
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(f"[{timestamp}] {message}\n")
+
+
+DEFAULT_LAUNCH_WAIT = 10.0
+
+
+def launch_wait_seconds() -> float:
+    raw = os.environ.get("VMC_LAUNCH_WAIT")
+    if raw is None:
+        return DEFAULT_LAUNCH_WAIT
+    try:
+        seconds = float(raw)
+    except ValueError:
+        fail(
+            f"VMC_LAUNCH_WAIT is not a number: {raw!r}",
+            "set VMC_LAUNCH_WAIT to a number of seconds, or unset it to use the default",
+        )
+    if seconds < 0:
+        fail(
+            f"VMC_LAUNCH_WAIT must not be negative: {raw!r}",
+            "set VMC_LAUNCH_WAIT to a number of seconds, or unset it to use the default",
+        )
+    return seconds
+
+
+def wait_for_launch(proc, timeout: float, interval: float = 0.25):
+    """Watch a launched process for an early exit.
+
+    Returns its exit code if it dies within the window, or None if it is still
+    running at the deadline. Profile paths are validated before launch, so the
+    failures this catches are the ones that surface only after exec: license
+    checkout, display errors, and crashes during MATLAB startup.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            return rc
+        time.sleep(interval)
+    return proc.poll()
+
+
+def start_vmc(profile_name: str, resolved: dict, log_path: Path) -> None:
+    launch_command = (
+        f"source {shlex.quote(str(resolved['vmc_settings_sh']))} && "
+        "command -v model_composer >/dev/null 2>&1 && "
+        f"exec model_composer -matlab {shlex.quote(str(resolved['matlab_root']))}"
+    )
+    append_log(
+        log_path,
+        f"profile={profile_name} launch='bash -lc {launch_command}'",
+    )
+    with log_path.open("a", encoding="utf-8") as handle:
+        proc = subprocess.Popen(
+            ["bash", "-lc", launch_command],
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    rc = wait_for_launch(proc, launch_wait_seconds())
+    if rc is not None:
+        fail(
+            f"VMC launch failed for profile '{profile_name}' (exit code {rc})",
+            f"inspect {log_path} and verify that settings64.sh exposes model_composer",
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Start Vitis Model Composer with a named MATLAB profile, then launch Codex or Claude Code."
+    )
+    parser.add_argument(
+        "profile_parts",
+        nargs="*",
+        help=(
+            "Optional full profile name such as 'r2025b_vmc2026_1'. "
+            "Prefer --matlab <RELEASE> --vmc <VERSION> for new usage."
+        ),
+    )
+    parser.add_argument("--list", action="store_true", help="List available profiles and exit")
+    parser.add_argument("--default", action="store_true", help="Use default_profile from profiles.json")
+    parser.add_argument(
+        "--matlab",
+        help="MATLAB release to launch, such as R2025b. Use with --vmc.",
+    )
+    parser.add_argument(
+        "--vmc",
+        help="Vitis Model Composer version to launch, such as 2026.1. Use with --matlab.",
+    )
+    parser.add_argument(
+        "--agent",
+        choices=["codex", "claude"],
+        help="Agent to launch after VMC starts. Defaults to last_agent, then profile agent.preferred, then codex.",
+    )
+    args = parser.parse_args()
+
+    root = home_root()
+    profile_config_path = profiles_path(root)
+    runtime_config_path = config_path(root)
+    log_path = logs_path(root)
+
+    profile_config = load_profile_config(profile_config_path)
+    runtime_config = load_runtime_config(runtime_config_path)
+
+    if args.list:
+        list_profiles(profile_config)
+        return
+
+    profile_name = resolve_profile_name(args, runtime_config, profile_config)
+    profile = profile_config["profiles"].get(profile_name)
+    if not isinstance(profile, dict):
+        fail(
+            f"unknown VMC profile '{profile_name}'",
+            "run 'vmc-agent-start --list' to see available profiles",
+        )
+
+    agent_name = resolve_agent_name(args, runtime_config, profile, profile_name)
+    resolved = validate_profile(profile_name, profile, profile_config_path, agent_name)
+
+    runtime_config["version"] = 1
+    runtime_config["last_profile"] = profile_name
+    runtime_config["last_agent"] = agent_name
+    write_json(runtime_config_path, runtime_config)
+
+    start_vmc(profile_name, resolved, log_path)
+
+    env = os.environ.copy()
+    env["SATK_PROFILE"] = profile_name
+    append_log(log_path, f"profile={profile_name} launching agent={resolved['agent_name']}")
+    os.execvpe(resolved["agent_name"], [resolved["agent_name"]], env)
+
+
+if __name__ == "__main__":
+    main()

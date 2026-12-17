@@ -1,0 +1,12 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+---
+tiling: "gemm13_tiling.py"
+kernel: "gemm13.cpp"
+signature:
+  name: gemm13_kernel
+  inputs:
+    - async: false
+    - async: false
+  outputs:
+    - async: false

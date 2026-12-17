@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from structured_config import StructuredSession, atom, dict_tcl, tcl_list_string, tdict, tlist
+from structured_config import StructuredSession, atom, dict_tcl, inner_fields, tcl_list_string, tdict, tlist
+from tcl_data import split_list
 
 
 class Guard:
@@ -164,6 +165,111 @@ class StructuredTests(unittest.IsolatedAsyncioTestCase):
             task='change the existing cell', requirements=['requested feature']))
         self.assertEqual(s.part, 'xc2ve3558-sfva1440-2MP-e-S')
         self.assertEqual(result['stage'], 'discovering')
+
+    async def test_block_design_validation_is_a_native_check_not_a_waiver(self):
+        s = Session(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        await s.request(dict(op='begin', ip='generic', cell='cell_0', part='part',
+            task='set requested feature; the block design must validate',
+            requirements=['requested feature', 'block design validates']))
+        self.assertEqual(s.native_assertions['r2']['key'], '__BD_VALID__')
+        self.assertEqual([p['id'] for p in s.pending()], ['r1'])
+
+    async def test_finish_context_declares_a_stated_value_no_setting_holds(self):
+        s = self.s
+        s.selections = {('r1', 'r1.p1'): dict(candidate_id='r1.p1', value=8)}
+        s.candidates = {'r1.p1': dict(key='CONFIG.A', requirement_id='r1', evidence='source')}
+        s.stage = 'configured'; s.apply_attempts = 1; s.literal_reviewed = True
+        gap = dict(requirement_id='r1', text='requested feature', missing_values=['37-bit'], selected_encodings=[])
+        s.coverage_findings = lambda: [gap]
+        result = await s.request({'op': 'finish', 'context': {'37-bit': 'the RTL slice P[36:0] of the 38-bit P'}})
+        self.assertNotIn('coverage_gaps', result)
+        self.assertEqual(result['declared_coverage'][0]['declared'], {'37-bit': 'the RTL slice P[36:0] of the 38-bit P'})
+        s.stage = 'configured'; s.final_reply = None
+        result = await s.request({'op': 'finish', 'context': {}})
+        self.assertEqual(result['coverage_gaps'], [gap])
+        self.assertFalse(result['full'])
+
+    async def test_pair_list_slot_offers_its_real_field_names(self):
+        slot = '{ALARM_ENABLE 1} {ALARM_UPPER 3.50} {ENABLE 1} {MODE {4 V unipolar}} {NAME VCCO_502}'
+        self.assertEqual(inner_fields(slot), ['ALARM_ENABLE', 'ALARM_UPPER', 'ENABLE', 'MODE', 'NAME'])
+        self.assertEqual(inner_fields('A 1 B 2'), ['A', 'B'])
+        written = StructuredSession.inner_dictionary_value(
+            dict(subkey='SMON_MEAS72', default=slot, shape='dictionary'), {'enable': '1', 'MODE': '4 V unipolar'})
+        self.assertEqual(dict_tcl(written), {'ENABLE': '1', 'MODE': '4 V unipolar'})
+
+    async def test_requirements_writing_different_fields_of_one_slot_merge(self):
+        s = Session(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        slot = dict(key='CONFIG.PS_PMC_CONFIG', subkey='SMON_MEAS72', shape='dictionary',
+                    fields=['ENABLE', 'MODE', 'NAME'])
+        s.candidates = {'r1.p1': dict(slot, requirement_id='r1'), 'r2.p1': dict(slot, requirement_id='r2'),
+                        'r3.p1': dict(slot, requirement_id='r3')}
+        config = await s.merge_selections({
+            ('r1', 'r1.p1'): dict(candidate_id='r1.p1', value='ENABLE 1 NAME VCCO_502'),
+            ('r2', 'r2.p1'): dict(candidate_id='r2.p1', value='MODE {4 V unipolar} NAME VCCO_502')})
+        written = config[0] if isinstance(config, tuple) else config
+        self.assertEqual(dict_tcl(written['CONFIG.PS_PMC_CONFIG']['SMON_MEAS72']),
+                         {'ENABLE': '1', 'NAME': 'VCCO_502', 'MODE': '4 V unipolar'})
+        with self.assertRaisesRegex(ValueError, 'SMON_MEAS72 field ENABLE'):
+            await s.merge_selections({
+                ('r1', 'r1.p1'): dict(candidate_id='r1.p1', value='ENABLE 1'),
+                ('r3', 'r3.p1'): dict(candidate_id='r3.p1', value='ENABLE 0')})
+
+    async def test_begin_keeps_open_part_when_task_does_not_ask_to_move(self):
+        s = Session(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        s.open_part = 'old-part'
+        result = await s.request(dict(op='begin', ip='generic', cell='cell_0', part='guessed-part',
+            task='change the existing cell', requirements=['requested feature']))
+        self.assertEqual(s.part, 'old-part')
+        self.assertEqual(result['part_migration']['status'], 'PART:KEPT')
+        self.assertEqual(result['part_migration']['requested'], 'guessed-part')
+
+    async def test_begin_migrates_open_design_to_the_part_the_task_names(self):
+        class Migrating(Session):
+            async def native(self, expression, prefix=''):
+                if expression.startswith('[lite::migrate_part'):
+                    self.migrate_expression = expression
+                    return ('PART:MIGRATED part new-part-1 previous old-part relocated '
+                            '{{cell /cell_0 name RAIL_1 from SLOT_1 to SLOT_2 result ok}} '
+                            'restored {} unmapped {} lost {} upgrade_error {}')
+                if expression.startswith('[apply {{} {set p [current_project'):
+                    return tcl_list_string(['part', getattr(self, 'migrated_part', None) or 'old-part'])
+                return await super().native(expression, prefix)
+        s = Migrating(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        result = await s.request(dict(op='begin', ip='generic', cell='cell_0', part='new-part-1',
+            task='Move the design to new-part-1 and upgrade its IP, then set requested feature',
+            requirements=['move the design to new-part-1', 'requested feature']))
+        self.assertIn(atom('new-part-1'), s.migrate_expression)
+        self.assertEqual(s.part, 'new-part-1')
+        self.assertEqual(result['part_migration']['status'], 'PART:MIGRATED')
+        self.assertIn('SLOT_2', result['part_migration']['relocated'])
+        self.assertEqual(s.native_assertions['r1']['key'], '__PROJECT_PART__')
+        self.assertEqual([p['id'] for p in s.pending()], ['r2'])
+
+    async def test_begin_migrates_when_only_a_requirement_names_the_move(self):
+        part = 'xcvp1502-vsva2785-2MP-e-S'
+        class Migrating(Session):
+            async def native(self, expression, prefix=''):
+                if expression.startswith('[lite::migrate_part'):
+                    self.migrate_expression = expression
+                    return ('PART:MIGRATED part ' + part + ' previous xcvp1052-vfvf1760-2MP-e-S relocated {} '
+                            'restored {} unmapped {} lost {} upgrade_error {}')
+                if expression.startswith('[apply {{} {set p [current_project'):
+                    return tcl_list_string(['part', getattr(self, 'migrated_part', None) or 'xcvp1052-vfvf1760-2MP-e-S'])
+                return await super().native(expression, prefix)
+        s = Migrating(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        result = await s.request(dict(op='begin', ip='generic', cell='cell_0', part=part,
+            requirements=['move the design to ' + part + ' and upgrade its IP', 'requested feature']))
+        self.assertIn(atom(part), s.migrate_expression)
+        self.assertEqual(result['part_migration']['status'], 'PART:MIGRATED')
+
+    def test_part_move_needs_a_move_verb_or_approval_with_the_exact_part(self):
+        part = 'xcvp1502-vsva2785-2MP-e-S'
+        moved = Session.part_move_requested
+        self.assertTrue(moved(part, '', ['move the design to ' + part]))
+        self.assertTrue(moved(part, 'retarget the project; the new part is ' + part))
+        self.assertFalse(moved(part, '', ['the board uses ' + part]))
+        self.assertFalse(moved(part, 'move the design to the new device', ['set the alarm']))
+        self.assertFalse(moved(part, 'move the design. Keep notes about ' + part))
 
     async def test_begin_uses_existing_cells_authoritative_vlnv(self):
         s = Session(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
@@ -2520,6 +2626,40 @@ class LiteralReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(applied['stage'], ('configured', 'finished'))
 
 
+class RenarrowingTests(unittest.IsolatedAsyncioTestCase):
+    """A width an apply reported as a blocking narrowed output cannot be selected again."""
+
+    async def session(self):
+        task = 'P must equal the low 37 bits of the exact result, LSB-aligned'
+        s = Session(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        await s.request(dict(op='begin', ip='generic', cell='cell_0', part='part',
+                             task=task, requirements=[task]))
+        s.candidates = {
+            'r1.p1': dict(key='CONFIG.output_properties', requirement_id='r1', evidence='source',
+                          type='', current='Full_Precision', default='Full_Precision', enabled=True),
+            'r1.p2': dict(key='CONFIG.p_width', requirement_id='r1', evidence='source',
+                          type='long', current='48', default='48', enabled=True)}
+        s.selections = {('r1', 'r1.p1'): dict(candidate_id='r1.p1', value='Full_Precision')}
+        s.apply_attempts = 1
+        s.stage = 'ready'
+        s.narrow_blocked = {'config.p_width'}
+        return s
+
+    async def test_selecting_only_the_width_again_is_refused_and_keeps_full_precision(self):
+        s = await self.session()
+        with self.assertRaisesRegex(ValueError, 'CONFIG.p_width would narrow the output again.*Next: apply'):
+            await s.request({'op': 'select', 'selections': [
+                {'requirement_id': 'r1', 'candidate_id': 'r1.p2', 'value': 37}]})
+        self.assertEqual(list(s.selections), [('r1', 'r1.p1')])
+
+    async def test_the_width_is_dropped_from_a_batch_and_the_rest_is_kept(self):
+        s = await self.session()
+        await s.request({'op': 'select', 'selections': [
+            {'requirement_id': 'r1', 'candidate_id': 'r1.p1', 'value': 'Full_Precision'},
+            {'requirement_id': 'r1', 'candidate_id': 'r1.p2', 'value': 37}]})
+        self.assertEqual(list(s.selections), [('r1', 'r1.p1')])
+
+
 class VerifiedPrerequisiteTests(unittest.IsolatedAsyncioTestCase):
     """Exact enabling assignments from the IP's own (encrypted) XGUI rules, not live guesses."""
 
@@ -2579,3 +2719,171 @@ class VerifiedPrerequisiteTests(unittest.IsolatedAsyncioTestCase):
         s.vlnv = 'xilinx.com:ip:axi_gpio:2.0'
         other = dict(key='CONFIG.MMI_CONFIG', subkey='PCIE0_PF1_DEV_ID')
         self.assertEqual(await s.verified_prerequisites([other]), [other])
+
+
+class NarrowedOutputTests(unittest.TestCase):
+    """precision guard: an output set below the IP's full width (CR-1275356 DSP Macro P)."""
+
+    WIDTHS = {'CONFIG.p_full_width': '38', 'CONFIG.p_width': '37'}
+
+    def test_exact_lsb_task_blocks_a_narrowed_dsp_output(self):
+        task = 'P must equal the low 37 bits of the exact result, LSB-aligned with no shift or rounding.'
+        [found] = StructuredSession.narrowed_outputs(self.WIDTHS, task, 'xilinx.com:ip:dsp_macro:1.0')
+        self.assertTrue(found['blocking'])
+        self.assertEqual((found['field'], found['width'], found['full_width']), ('CONFIG.p_width', 37, 38))
+        self.assertIn('shifted right by 1', found['message'])
+        self.assertIn('P[36:0]', found['message'])
+        self.assertIn('select CONFIG.output_properties Full_Precision, which makes P 38 bits', found['message'])
+
+    def test_a_width_below_a_full_precision_selection_is_a_slice_not_a_gap(self):
+        task = 'P must equal the low 37 bits of the exact result, LSB-aligned with no shift or rounding.'
+        by_width = dict(requirement_id='r6', text='37-bit result (low 37 bits)', missing_values=['37-bit', '37 bits'],
+                        selected_encodings=[dict(candidate_id='r6.p3', key='CONFIG.p_width', value=38)])
+        by_mode = dict(requirement_id='r7', text='exact result, low 37 bits', missing_values=['37 bits'],
+                       selected_encodings=[dict(candidate_id='r7.p2', key='CONFIG.output_properties',
+                                                value='Full_Precision')])
+        self.assertEqual(StructuredSession.output_slices([by_width, by_mode], task), [
+            dict(requirement_id='r6', values=['37-bit', '37 bits'], output='CONFIG.p_width=38'),
+            dict(requirement_id='r7', values=['37 bits'], output='CONFIG.output_properties=Full_Precision')])
+
+    def test_other_gaps_are_not_slices(self):
+        task = 'exact result'
+        narrower = dict(requirement_id='r1', missing_values=['37 bits'],
+                        selected_encodings=[dict(key='CONFIG.p_width', value=37)])
+        not_a_width = dict(requirement_id='r2', missing_values=['37 bits', 'signed'],
+                           selected_encodings=[dict(key='CONFIG.p_width', value=38)])
+        no_exact_task = dict(requirement_id='r3', missing_values=['37 bits'],
+                             selected_encodings=[dict(key='CONFIG.output_properties', value='Full_Precision')])
+        self.assertEqual(StructuredSession.output_slices([narrower, not_a_width], task), [])
+        self.assertEqual(StructuredSession.output_slices([no_exact_task], 'Use a DSP Macro.'), [])
+
+    def test_plain_truncation_request_is_advisory_only(self):
+        [found] = StructuredSession.narrowed_outputs(self.WIDTHS, 'Use a 37-bit P output.', 'dsp_macro')
+        self.assertFalse(found['blocking'])
+
+    def test_full_precision_or_unreadable_widths_are_not_reported(self):
+        self.assertEqual(StructuredSession.narrowed_outputs(
+            {'CONFIG.p_full_width': '38', 'CONFIG.p_width': '38'}, 'exact', 'dsp_macro'), [])
+        self.assertEqual(StructuredSession.narrowed_outputs(
+            {'CONFIG.p_full_width': '38', 'CONFIG.p_width': ''}, 'exact', 'dsp_macro'), [])
+
+
+class LegalValueTests(unittest.IsolatedAsyncioTestCase):
+    """select holds enumerated dictionary-field values to Vivado's live legal values (issue #548)."""
+
+    REFUSED = ("ERROR: [IP_Flow 19-8017] Validation failed for parameter 'DDRMC5_CONFIG': 'Value '{}' is out of the range "
+               "for parameter 'DDRMC5 {}({})' for BD Cell 'tmp_noc_mc_ddr5_subcore_0' . Valid values are - {}\n")
+
+    class Probed(Session):
+        async def native(self, expression, prefix=''):
+            if not expression.startswith('[lite::value_check'):
+                return await super().native(expression, prefix)
+            script = ('namespace eval lite {}\nproc lite::value_check {cell config nested fields} '
+                      '{return [list $cell $config $nested $fields]}\nputs ' + expression + '\n')
+            self.checks.append(dict(zip(['cell', 'config', 'nested', 'fields'],
+                                        split_list(subprocess.check_output(['tclsh'], input=script, text=True).strip()))))
+            status, context, detail = self.verdicts.pop(0)
+            return tcl_list_string(['VALUE_CHECK:OK', 'status', status, 'context', context, 'detail', detail])
+
+    async def asyncSetUp(self):
+        s = self.s = self.Probed(Guard(), None, 'session', '/scratch/proj/.vivado-ai/log')
+        await s.request(dict(op='begin', ip='generic', cell='noc_0', part='part', requirements=[
+            'integrated memory controller for LPDDR5X DRAM', '2 memory-controller ports', 'single channel',
+            'discrete memory devices']))
+        s.checks, s.verdicts = [], []
+        field = lambda rid, subkey, **extra: dict(requirement_id=rid, key='CONFIG.DDRMC5_CONFIG', subkey=subkey,
+                                                  mapping_scope='live_dictionary', type='string', default='NA',
+                                                  range='RANGE_NONE', range_scope='unavailable', evidence='native', **extra)
+        s.candidates = {'r1.p3': field('r1', 'DDRMC5_CONTROLLERTYPE'), 'r2.p5': field('r2', 'DDRMC5_NUM_MCP'),
+                        'r3.p5': field('r3', 'DDRMC5_NUM_CH'), 'r4.p2': field('r4', 'DDRMC5_DEVICE_TYPE')}
+        s.describe_counts = {rid: 1 for rid in s.requirements}
+
+    def refused(self, value, label, field, legal):
+        return ('refused', 'user', self.REFUSED.format(value, label, field, legal))
+
+    async def select(self, *items):
+        return await self.s.request(dict(op='select', selections=[
+            dict(requirement_id=rid, candidate_id=cid, value=value) for rid, cid, value in items]))
+
+    async def test_illegal_enum_is_refused_with_the_legal_values_before_apply(self):
+        self.s.verdicts = [self.refused('LPDDR5X_SDRAM', 'CONTROLLERTYPE', 'DDRMC5_CONTROLLERTYPE', 'LPDDR5_SDRAM, DDR5_SDRAM')]
+        with self.assertRaisesRegex(ValueError, r'does not accept these selected values.*"valid_values": \["LPDDR5_SDRAM", "DDR5_SDRAM"\]'):
+            await self.select(('r1', 'r1.p3', 'LPDDR5X_SDRAM'))
+        self.assertEqual(self.s.selections, {})
+        self.assertEqual(self.s.apply_attempts, 0)
+        self.assertEqual([c['value'] for c in self.s.candidates['r1.p3']['choices']], ['LPDDR5_SDRAM', 'DDR5_SDRAM'])
+        # The fetched list now refuses the same guess without another trial write.
+        with self.assertRaisesRegex(ValueError, 'does not accept LPDDR5X_SDRAM'):
+            await self.select(('r1', 'r1.p3', 'LPDDR5X_SDRAM'))
+        self.assertEqual(len(self.s.checks), 1)
+
+    async def test_legal_enum_is_accepted_and_checked_once(self):
+        self.s.verdicts = [('accepted', 'user', '')]
+        reply = await self.select(('r1', 'r1.p3', 'LPDDR5_SDRAM'))
+        self.assertEqual(self.s.selections[('r1', 'r1.p3')]['value'], 'LPDDR5_SDRAM')
+        self.assertEqual(reply['legal_value_check'], dict(status='accepted', fields=['DDRMC5_CONTROLLERTYPE'],
+                                                          scope='vivado_trial_write_on_throwaway_cell'))
+        await self.select(('r1', 'r1.p3', 'LPDDR5_SDRAM'))
+        self.assertEqual(len(self.s.checks), 1, 'an accepted value is not tried again')
+        self.s.verdicts = [('accepted', 'user', '')]
+        await self.select(('r1', 'r1.p3', 'LPDDR5_SDRAM'), ('r4', 'r4.p2', 'Components'))
+        self.assertEqual(len(self.s.checks), 2, 'a new enum value is tried with the batch it joins')
+
+    async def test_nested_subkey_is_checked_in_its_whole_container_batch(self):
+        # The case's single apply: one guessed enum among three fields of DDRMC5_CONFIG. The batch
+        # fails in another field's validator; only the guessed field written alone lists its values.
+        batch_error = ("ERROR: [IP_Flow 19-3317] Tcl Error found in 'validate_PARAM_VALUE.DDRMC5_DEVICE_TYPE' method. "
+                       "can't read \"memory_standard\": no such variable\n")
+        status, context, alone = self.refused('LPDDR5X_SDRAM', 'CONTROLLERTYPE', 'DDRMC5_CONTROLLERTYPE', 'LPDDR5_SDRAM, DDR5_SDRAM')
+        self.s.verdicts = [(status, context, batch_error + '\n' + alone), ('accepted', 'user', '')]
+        batch = [('r1', 'r1.p3', 'LPDDR5X_SDRAM'), ('r2', 'r2.p5', '2'), ('r3', 'r3.p5', 1), ('r4', 'r4.p2', 'Components')]
+        with self.assertRaisesRegex(ValueError, '"subkey": "DDRMC5_CONTROLLERTYPE", "value": "LPDDR5X_SDRAM"'):
+            await self.select(*batch)
+        [check] = self.s.checks
+        self.assertEqual(check['cell'], 'noc_0')
+        self.assertEqual(split_list(check['nested']), ['CONFIG.DDRMC5_CONFIG'])
+        # Only the named values are tried alone; the numbers are not.
+        self.assertEqual(split_list(check['fields']), ['CONFIG.DDRMC5_CONFIG', 'DDRMC5_CONTROLLERTYPE',
+                                                       'CONFIG.DDRMC5_CONFIG', 'DDRMC5_DEVICE_TYPE'])
+        sent = dict_tcl(dict_tcl(check['config'])['CONFIG.DDRMC5_CONFIG'])
+        self.assertEqual(sent, dict(DDRMC5_CONTROLLERTYPE='LPDDR5X_SDRAM', DDRMC5_NUM_MCP='2',
+                                    DDRMC5_NUM_CH='1', DDRMC5_DEVICE_TYPE='Components'))
+        batch[0] = ('r1', 'r1.p3', 'LPDDR5_SDRAM')
+        reply = await self.select(*batch)
+        self.assertEqual(reply['legal_value_check']['status'], 'accepted')
+        self.assertEqual(len(self.s.selections), 4)
+
+    async def test_candidate_without_fetched_choices_is_checked_and_listed_choices_are_not(self):
+        self.s.verdicts = [('accepted', 'user', '')]
+        await self.select(('r4', 'r4.p2', 'Components'))
+        self.assertEqual(len(self.s.checks), 1)
+        self.s.candidates['r4.p2']['choices'] = [dict(value='Components', label=''), dict(value='RDIMMs', label='')]
+        self.s.accepted_values.clear()
+        await self.select(('r4', 'r4.p2', 'RDIMMs'))
+        with self.assertRaisesRegex(ValueError, 'does not accept UDIMMs'):
+            await self.select(('r4', 'r4.p2', 'UDIMMs'))
+        self.assertEqual(len(self.s.checks), 1, 'a complete choice list is checked without Vivado')
+
+    async def test_numeric_values_are_left_alone(self):
+        await self.select(('r2', 'r2.p5', 2), ('r3', 'r3.p5', '9'))
+        self.assertEqual(self.s.checks, [])
+        # Vivado listing values for a numeric field is reported, not refused.
+        self.s.verdicts = [self.refused('9', 'NUM CH', 'DDRMC5_NUM_CH', '1, 2')]
+        reply = await self.select(('r3', 'r3.p5', '9'), ('r4', 'r4.p2', 'Components'))
+        self.assertEqual(self.s.selections[('r3', 'r3.p5')]['value'], '9')
+        check = reply['legal_value_check']
+        self.assertEqual((check['status'], check['rejected_fields'][0]['valid_values']), ('refused', ['1', '2']))
+        self.assertNotIn('unconfirmed_refusals', check)
+
+    async def test_unselected_field_or_unconfirmed_context_is_reported_not_refused(self):
+        self.s.verdicts = [self.refused('NA', 'CONTROLLERTYPE', 'DDRMC5_CONTROLLERTYPE', 'LPDDR5_SDRAM, DDR5_SDRAM'),
+                           ('refused', 'default', self.REFUSED.format('Componentz', 'DEVICE TYPE', 'DDRMC5_DEVICE_TYPE', 'Components, RDIMMs')),
+                           ('refused', 'user', "ERROR: [IP_Flow 19-3317] Tcl Error found in 'validate_PARAM_VALUE.X' method.\n")]
+        reply = await self.select(('r4', 'r4.p2', 'Components'))
+        self.assertIn('did not select', reply['legal_value_check']['rejected_note'])
+        reply = await self.select(('r4', 'r4.p2', 'Componentz'))
+        self.assertEqual(reply['legal_value_check']['unconfirmed_refusals'][0]['valid_values'], ['Components', 'RDIMMs'])
+        self.s.candidates['r4.p2'].pop('choices')
+        reply = await self.select(('r4', 'r4.p2', 'Component'))
+        self.assertEqual(reply['legal_value_check']['status'], 'refused')
+        self.assertEqual(self.s.selections[('r4', 'r4.p2')]['value'], 'Component')

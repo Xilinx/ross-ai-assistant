@@ -17,7 +17,7 @@ compatibility: Requires Vitis 2026.2+ with VFS, and Python 3.9-3.14, MATLAB, or 
 license: MIT
 metadata:
   stage: beta
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 <!--

@@ -85,9 +85,25 @@ def agentive(word, vocabulary):
     return []
 
 
+def name_letters(text):
+    """Single letters `text` uses as names: a standalone capital in prose ("C width", "port B")
+    or one segment of an underscored identifier (c_width, S_AXI).
+
+    The word filters below drop every one-letter word, which is right for prose but erases the
+    operand and port names of IPs that use them (dsp_macro's a/b/c/d/p_width): the request
+    "C width 37 bits" and even the exact key CONFIG.c_width searched for "width" alone, and the
+    four-result budget returned the other operands' widths instead of C's."""
+    text = str(text or '')
+    letters = re.findall(r'(?<![A-Za-z0-9_.\'])([A-Z])(?![A-Za-z0-9_\'])', text)
+    letters += re.findall(r'(?<![A-Za-z0-9])([A-Za-z])_(?=[A-Za-z0-9])', text)
+    letters += re.findall(r'(?<=[A-Za-z0-9])_([A-Za-z])(?![A-Za-z0-9])', text)
+    return {c.lower() for c in letters}
+
+
 def param_query(text, vocabulary):
-    """FTS5 OR-query for a parameter search: words, abbreviations spelled out, and the measure a
-    unit or a count asks for ('two lanes' -> number, '16-bit' -> width)."""
+    """FTS5 OR-query for a parameter search: words, abbreviations spelled out, the measure a
+    unit or a count asks for ('two lanes' -> number, '16-bit' -> width), and single-letter
+    names (name_letters)."""
     text = re.sub(r'(?i)\b([kmg])b/s\b|\b([kmg])bps\b', ' speed rate ', text)
     raw, out = split_words(text), []
     # A count asks for a number of things even with a qualifier between ('4 active lanes').
@@ -101,6 +117,7 @@ def param_query(text, vocabulary):
         if word in STOP or word.isdigit() or len(word) < 2:
             continue
         out += [word, *agentive(word, vocabulary), *UNITS.get(word, '').split(), *ABBREV.get(word, '').split()]
+    out += sorted(name_letters(text))
     return ' OR '.join('"%s"' % w for w in dict.fromkeys(filter(None, out)))
 
 
@@ -560,24 +577,40 @@ class MergedDatabase:
         return results
 
     def parameter_candidates(self, query, vlnv, part, limit):
+        """Up to `limit` parameters of `vlnv` for `query`: the ones it names exactly, in the
+        order it names them, then the ranked full-text matches."""
         ip = self.ip_row(vlnv)
         expression = param_query(query, self.vocab())
         if not expression:
             return []
+        # The live ranker answers a spelled-out key first (native_metadata.named_rows); without
+        # the same here, CONFIG.c_width lost to four other *_width rows on 2026.2's database.
+        named = []
+        for token in re.findall(r'(?<![A-Za-z0-9_.])(?:CONFIG\.)?([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)', query):
+            row = self.db.execute('SELECT * FROM param_v WHERE ip_id=? AND lower(name)=lower(?)',
+                                  (ip['id'], token)).fetchone()
+            if row and row['id'] not in {r['id'] for r in named}:
+                named.append(row)
         rows = self.db.execute(
             'SELECT p.*, s.score FROM (SELECT rowid AS doc, ' + PARAM_RANK + ' AS score FROM param_search '
             'WHERE param_search MATCH ?) s JOIN param_v p ON p.id = s.doc WHERE p.ip_id = ? '
             'ORDER BY s.score LIMIT 32', (expression, ip['id'])).fetchall()
         # Multi-word matches in the identifier itself separate opposite controls (OUT vs output,
-        # FREQ vs frequency) that bm25 alone scores alike.
-        terms = Snapshot.identifier_terms(query)
+        # FREQ vs frequency) that bm25 alone scores alike. Single-letter names count as words
+        # here too, so "C width" puts c_width (c + width) above c_binarywidth (c alone).
+        terms = Snapshot.identifier_terms(query) | name_letters(query)
         scored = []
         for rank, row in enumerate(rows):
-            own = Snapshot.identifier_terms(row['name'] + ' ' + str(row['display_name'] or ''))
+            own = (Snapshot.identifier_terms(row['name'] + ' ' + str(row['display_name'] or ''))
+                   | name_letters(row['name']) | name_letters(row['display_name']))
             matched = sorted(t for t in terms if any(t.startswith(o) or o.startswith(t) for o in own))
             scored.append((-len(matched) if len(matched) >= 2 else 0, rank, row, matched))
-        results = []
+        results = [self.parameter_record(row, part, ip['id']) for row in named[:limit]]
         for _, _, row, matched in sorted(scored, key=lambda x: (x[0], x[1])):
+            if len(results) >= limit:
+                break
+            if row['id'] in {r['id'] for r in named}:
+                continue
             record = self.parameter_record(row, part, ip['id'])
             if len(matched) >= 2:
                 record['matched_identifier_terms'] = matched

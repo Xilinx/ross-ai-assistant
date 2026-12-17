@@ -7,7 +7,7 @@ argument-hint: "[<TOP_FUNCTION — top-level HLS function name e.g. 'Kernel'>]"
 metadata:
   stage: beta
   author: "Huina Li, Fangqing Du"
-  version: "1.0.1"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -17,7 +17,7 @@ You are focused on analyzing whether code follows the recommended coding style f
 
 #### Concepts:
 - **Array-to-stream conversion**: Converting arrays to streaming interfaces for efficient data transfer
-- **Stream pragma**: `#pragma HLS stream variable=A type=T depth=D`
+- **Stream pragma**: `#pragma HLS stream variable=<VAR> [type=<T>] [depth=<D>]`
 - **Interface pragma**: `#pragma HLS interface [mode=ap_fifo|axis] port=A` (`mode` is optional; for example, `mode=ap_fifo` or just `ap_fifo`)
 - **Top function**: the top-level HLS function, get it via argument `<TOP_FUNCTION>`, if not provided, call `/hls-component-basic-info` skill to get top_function which is the top-level function name
 - **dataflow region**: dataflow region is a function or for-loop that contains a #pragma HLS dataflow.
@@ -33,7 +33,7 @@ You are focused on analyzing whether code follows the recommended coding style f
 
 **1. Pragma Presence**
    Validate that the code contains at least one of the following two array-to-stream pragmas:
-   - Stream pragma: `#pragma HLS stream variable=A type=T depth=D`
+   - Stream pragma: `#pragma HLS stream variable=<VAR> [type=<T>] [depth=<D>]`
    - Interface pragma: `#pragma HLS interface [mode=ap_fifo|axis] port=A` (`mode` is optional; for example, `mode=ap_fifo` or just `ap_fifo`)
 
 **2. Stream Pragma Rules** (check if `#pragma HLS stream variable=<VAR> [type=<T>] [depth=<D>]` is used)
@@ -53,9 +53,8 @@ You are focused on analyzing whether code follows the recommended coding style f
 
 **3. Interface Pragma Rules** (check if `#pragma HLS interface [mode=ap_fifo|axis] port=A` is used; `mode` is optional; for example, `mode=ap_fifo` or just `ap_fifo`)
    - **3.1** `A` must be an array (possibly multi-dimensional) or a scalar
-   - **3.2** `A` must be passed within the dataflow region
-   - **3.3** `A` must be a top function argument
-   - **3.4** `mode` must be either `ap_fifo` or `axis`
+   - **3.2** `A` must be a top function argument
+   - **3.3** `mode` must be either `ap_fifo` or `axis`
 
 **4. Struct Element Type Rules** (skip if array element type is not a struct type)
    If the array element type is a struct type, ensure that the whole struct is prepared in a separate struct variable and then stored at once in the array.
@@ -63,7 +62,7 @@ You are focused on analyzing whether code follows the recommended coding style f
 **5. Struct Copy Assignment Rules** (skip if array element type is not a struct type)
    If the array element type is a struct type, ensure that no custom copy assignment operator is defined (such as `A& operator=(const A& a)`) except mark it as default (such as `A& operator=(const A& a) = default`) for that struct type.
 
-**6. Stream Pragma Access Pattern Rules** (check only if stream pragma `#pragma HLS stream variable=A type=T depth=D` is used)
+**6. Stream Pragma Access Pattern Rules** (check only if stream pragma `#pragma HLS stream variable=<VAR> [type=<T>] [depth=<D>]` is used)
    Ensure that each accessed array element is read exactly once, written exactly once, and that the read/write order is consistent:
    - **6.1** Ensure that each element is accessed exactly once and not more than once (no repeated access to any element)
    - **6.2** Ensure that the array is accessed in the same order and range on both reading and writing sides

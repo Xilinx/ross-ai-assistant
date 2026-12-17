@@ -1,0 +1,20 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that turns the `mydomain.myAffineGrid2D` node of
+// op_myaffinegrid.onnx (imported as onnx.Custom) into the
+// `mydomain.myAffineGrid2D` custom op, implemented by the tiling script and
+// kernel of customop_affinegrid2d.yaml.
+//
+// Unlike the other tutorials, this one does not match the stock ONNX
+// AffineGrid: its `size` input is int64, which custom ops do not support as an
+// operand type. The model therefore keeps a custom node with a float `size`.
+#include "shared/custom_ops.pdll"
+
+Pattern match_affinegrid with benefit(0) {
+    let ag = op<onnx.Custom>(theta: Value<thetaType: Type>, size: Value<sizeType: Type>) {domain_name = attr<"\"mydomain\"">, function_name = attr<"\"myAffineGrid2D\"">} -> (outType: Type);
+    isTopLevel(ag);
+    // This creates the `mydomain.myAffineGrid2D` custom op, implemented by the op
+    // YAML given as the last argument. The node's attributes
+    // (e.g. `align_corners`) are forwarded for the tiling script to read.
+    replace ag with createPythonCustomOp(ag, (theta, size), "mydomain.myAffineGrid2D", "customop_affinegrid2d.yaml");
+}

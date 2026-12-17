@@ -1,0 +1,9 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+<
+    ir_version: 8,
+    opset_import: ["" : 17, "mydomain" : 1]
+>
+mx6_gemm(float[32,128] X, float[64,144] W_aug) => (float[32,64] Y) {
+    Y = mydomain.gemm13<data_type = "float32", shape = [32,64]>(X, W_aug)
+}

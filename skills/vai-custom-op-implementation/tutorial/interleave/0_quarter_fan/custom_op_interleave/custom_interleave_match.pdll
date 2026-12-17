@@ -1,0 +1,19 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that binds the `mydomain.interleave` node of the model to the
+// custom op implemented by custom_interleave.yaml.
+//
+// There is no stock ONNX op computing the same thing, so the model uses the
+// custom `mydomain.interleave` node, which the ONNX frontend imports as an
+// onnx.Custom op with `domain_name = "mydomain"` and `function_name =
+// "interleave"`. The node attributes (other than these names) are forwarded
+// to the custom op.
+#include "shared/custom_ops.pdll"
+
+Pattern match_interleave with benefit(0) {
+    let custom = op<onnx.Custom>(a: Value<aType: Type>, b: Value<bType: Type>, c: Value<cType: Type>, d: Value<dType: Type>) {domain_name = attr<"\"mydomain\"">, function_name = attr<"\"interleave\"">} -> (outType: Type);
+    isTopLevel(custom);
+    // This creates the `mydomain.interleave` custom op, implemented by the op
+    // YAML given as the last argument.
+    replace custom with createPythonCustomOp(custom, (a, b, c, d), "mydomain.interleave", "custom_interleave.yaml");
+}

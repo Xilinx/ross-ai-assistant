@@ -1,0 +1,6 @@
+Part recorded in the PDI design (from the Vivado project, report_property of the
+current part, or the bootgen image summary):
+
+  xcvc1902-vsva2197-2MP-e-S-es1
+
+Board: VCK190 production silicon.

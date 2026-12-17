@@ -1,3 +1,8 @@
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 275" width="810" height="413">
   <defs>
     <marker id="t-start" markerWidth="8" markerHeight="6" refX="0" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M8,0 L0,3 L8,6 Z" fill="#2E7D32"/></marker>

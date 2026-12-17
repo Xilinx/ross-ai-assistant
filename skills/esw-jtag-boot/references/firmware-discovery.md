@@ -6,17 +6,27 @@ SPDX-License-Identifier: MIT
 # Discover component firmware for an APU JTAG load
 
 Search only the user-supplied directory, its canonical target and existing adjacent
-extracted directories. Resolve aliases; do not extract or rename raw partitions.
+extracted directories. If the supplied file is absent but its parent directory exists,
+check that directory for companions. If the parent is also absent, stop searching
+and explain the checks the user can run. Ask for the actual deploy path if they
+want inspection. Resolve aliases; do not extract or rename raw partitions.
 
-For ZynqMP locate PMU firmware (`pmufw*.elf` or `pmu-firmware*.elf`), A53 FSBL
-(`fsbl*.elf`), U-Boot (`u-boot*.elf`) and TF-A (`bl31.elf`). Prefer canonical targets
-of standard aliases. Use `devicetree/cortexa53-linux.dtb` for the separate Linux DTB
-when present. Otherwise identify a unique appropriate DTB. Skip R5 applications.
-For Zynq-7000 locate its ARM32 FSBL and U-Boot instead.
+For ZynqMP locate PMU firmware (`*pmufw*.elf` or `pmu-firmware*.elf`), A53 FSBL
+(`*fsbl*.elf`), U-Boot and TF-A. These patterns include Vitis outputs such as
+`zynqmp_pmufw.elf` and `zynqmp_fsbl.elf`. For Zynq-7000 use the same FSBL pattern
+to find its ARM32 FSBL, including `zynq_fsbl.elf`, and locate its U-Boot.
+Confirm each candidate belongs to the board build. Prefer canonical targets of
+standard aliases. For ZynqMP, prefer `devicetree/cortexa53-linux.dtb` for a separate
+Linux DTB when present. Otherwise identify a unique appropriate DTB.
 
 Check existence, readability, nonempty files and ELF architecture with standard
-shell commands (`readlink -e`, `file -L`, `readelf -h -l`). Do not routinely read BIF,
-manifests or ESW source, or require hash matching. This applies to initial loads too.
+shell commands (`readlink -e`, `file -L`, `readelf -h -l`). For Zynq-7000, require
+`readelf -A` to report `Tag_CPU_arch_profile: Application` for both FSBL and U-Boot.
+The Application profile also covers other CPUs, so confirm the artifacts were built
+for the board's Cortex-A9. If the profile is missing or differs, ask for a confirmed
+Cortex-A9 build with the required attributes before loading. An ARM ELF32 header
+alone cannot distinguish Cortex-A9 from Cortex-R5, which reports `Realtime`.
+Do not routinely read BIF, manifests or ESW source, or require hash matching.
 
 ## When candidates are ambiguous
 

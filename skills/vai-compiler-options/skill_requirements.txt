@@ -1,0 +1,34 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Runtime requirements for running the vai-compiler-options skill.
+#
+# Python: 3.12 in the Vitis AI 6.4 product environment.
+#
+# NOT named requirements.txt on purpose: a downstream delivery pipeline filters
+# out files with that exact basename, so under the conventional name this list
+# would silently not be delivered with the skill.
+#
+# Deliberately minimal: this file ships with the skill, so it lists what is
+# needed to RUN it, not what is needed to develop it. Test/development extras
+# live in requirements-dev.txt, which is not shipped.
+#
+# The helper scripts this skill runs ship in the vai-compiler-options-template
+# skill, whose own skill_requirements.txt lists what they need. This file
+# repeats those lines, so installing this one file is enough for the helpers.
+# This skill's own scripts/vai_profile.py needs only the standard library. The
+# board runner it shares with the custom-op skill (scripts/run_on_board.py and
+# the files it stages) is not covered here.
+#
+# NOTE: actually *compiling* and *profiling* a model (each run_iteration.py call)
+# additionally requires a Vitis AI environment that provides
+# `flexml`, `onnxruntime` with the VitisAIExecutionProvider, and `dlanalyzer`.
+# Those are NOT pip-installable here -- they come from the official Vitis AI
+# Docker image or an equivalent product install (pass `--t <activate>` when using
+# a product virtualenv, or run inside the container with no `--t`). Such an
+# environment normally already provides `onnx` too.
+
+onnx>=1.16         # model_ops.py (vai-compiler-options-template): op-type census + shape inference
+
+# Intentionally NOT required here:
+#   pytest -- only needed to run this repository's unit tests, which are not
+#             part of the delivered skill.

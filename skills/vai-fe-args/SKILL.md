@@ -1,24 +1,29 @@
 ---
 name: vai-fe-args
 license: Apache-2.0 WITH LLVM-exception
-compatibility: Requires VitisAI 6.3+
+compatibility: Requires VitisAI 6.4+
 metadata:
-  version: 6.3.0
+  author: VAIML team
+  version: "6.4.0"
   stage: beta
-description: Determine the correct fe_args and vaiml_config flags for a mixed-precision
-  ONNX model based on its quantization pattern. Analyzes model structure to identify
-  island topology, quantization types, and required compiler features. Targets single
-  NPU partition (embedded Telluride scenario).
+description: "Determine the correct fe_args and vaiml_config flags for a mixed-precision\
+  \ ONNX model based on its quantization pattern. Analyzes model structure to identify\
+  \ island topology, quantization types, and required compiler features. Targets single\
+  \ NPU partition (embedded AMD Versal\u2122 AI Edge Series Gen 2 scenario). Use when\
+  \ selecting frontend flags for a mixed-precision ONNX model."
 ---
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
 
 # FE Args Skill
 
 ## Access command
 
 This skill must always be accessed through the worker, never in a different way.
-Allowed workers: `vai-mixed-precision-worker`, or the `vai-flag-configuration`
-skill, which is its own entry point.
+Allowed workers: `vai-mixed-precision-worker`, or a compiler-options entry
+skill (for example `vai-compiler-options`), each its own entry point.
 
 ## Description
 
@@ -35,13 +40,68 @@ Prefer `fe_args` and `group_args` in new configs.
 This skill expects arguments in this form:
 
 ```
---model <onnx_model> [--analyze] [--device stx|ve2] [--output-config <vitisai_config.json>]
+--model <onnx_model> [--analyze] --device <device-id> [--output-config <vitisai_config.json>]
 ```
 
 - `--model <path>`: **(MANDATORY)** Path to the quantized ONNX model
 - `--analyze`: **(OPTIONAL)** Print detailed analysis without generating config
-- `--device <stx|ve2>`: **(OPTIONAL, default: ve2)** Target device
+- `--device <device-id>`: **(MANDATORY when a config is generated; no default)**
+  The exact target device. See [Target Device](#target-device).
 - `--output-config <path>`: **(OPTIONAL)** Path to write generated vitisai_config.json
+
+## Target Device
+
+The device string is supplied by the caller and is **authoritative**. This skill
+copies it **verbatim** into `vaiml_config.device` and never defaults,
+substitutes, or switches it.
+
+### Accepted forms
+
+| Form | Example | What lands in `vaiml_config.device` |
+|------|---------|-------------------------------------|
+| **Full VAIML device ID** — preferred | `ve2-xc2ve3858` | `ve2-xc2ve3858` (verbatim) |
+| **Family token** — backward compatibility | `ve2`, `stx` | `ve2` / `stx` (verbatim) |
+| **Shorthand** | `t50` | the full ID it resolves to (`ve2-xc2ve3858`) |
+
+VAI 6.4 full IDs: `ve2-xc2ve3858` (`t50`), `ve2-xc2ve3804` (`t48`),
+`ve2-xc2ve3558` (`t20`), `ve2-xc2ve3504` (`t18`), `ve2-xc2ve3358` (`t10`),
+`ve2-xc2ve3304` (`t08`). Shorthands are accepted but not advertised — resolve
+them to the full ID and use that downstream. The list is not a whitelist: any
+other ID the installed Vitis AI EP accepts (including `stx` parts) is passed
+through unchanged.
+
+### No default
+
+There is **no fallback device** — in particular, never assume `ve2`, `stx`, or
+any specific part. If `--device` is missing and a config must be generated:
+
+- **Interactive**: ask the caller for the VAIML device ID (e.g.
+  `ve2-xc2ve3858`).
+- **Headless**: fail with
+  `ERROR: --device is required. Pass the VAIML device ID (e.g. ve2-xc2ve3858). There is no default device.`
+
+`--analyze` alone does not need a device: island classification is a property of
+the model. Only the flag rows that depend on the family (BF16 vs FP16) do.
+
+### Deriving the family
+
+Flag selection depends on the device **family**, read off the device string —
+never by rewriting it:
+
+| Device string | Family | Float conversion flag |
+|---------------|--------|-----------------------|
+| `stx`, `stx-*` | STX (Strix) | `enable_f32_to_bf16_conversion` (BF16 only) |
+| `ve2`, `ve2-*` | VE2 (AMD Versal™ AI Edge Series Gen 2) | `enable_f32_to_bf16_conversion` set to true, or `enable_f32_to_f16_conversion` set to true for FP16 with `enable_f32_to_bf16_conversion` set to false |
+
+`ve2-xc2ve3858` enables the FP16 path exactly as bare `ve2` does, while the
+generated config still carries the full part.
+
+### Never switch the device
+
+Never override `stx` to `ve2` (or the reverse) and never swap one `ve2-*` part
+for another. If the model's topology needs a format the caller's device does not
+support (FP16 or block-float on STX), **report it as not applicable** and let
+the caller decide — do not edit the device to make the flags fit.
 
 ## Model Classification
 
@@ -57,8 +117,7 @@ input(int8) → DQ → op → Q → DQ → op → Q → output(int8)
 **Required flags**:
 ```json
 {
-  "enable_f32_to_bf16_conversion": false,
-  "fe_args": ""
+  "enable_f32_to_bf16_conversion": false
 }
 ```
 
@@ -77,26 +136,22 @@ Sub-patterns:
 **Required flags**:
 ```json
 {
-  "enable_f32_to_bf16_conversion": true,
-  "fe_args": "match-power-of-two-quant-kernel=1"
+  "enable_f32_to_bf16_conversion": true
 }
 ```
 
-For **ve2** (FP16 instead of BF16):
+For the **ve2** family (FP16 instead of BF16):
 ```json
 {
   "enable_f32_to_f16_conversion": true,
-  "fe_args": "match-power-of-two-quant-kernel=1",
-  "device": "ve2"
+  "device": "ve2-xc2ve3858"
 }
 ```
+(`device` shown for a concrete part — always emit the caller's exact string.)
 
-**Explanation**: `match-power-of-two-quant-kernel=1` enables the MLLIB
-QuantizeLinear kernel matcher for BF16/FP16 → Int8 transitions at island
-boundaries. Without this, the quantize operation between floating-point and
-int8 regions won't be recognized as an NPU kernel.
+### Category 3: Multi-Island Models
 
-### Category 3: Multi-Island Models (4+ alternating regions)
+Same level of support as with Category 2: Two-Island Models.
 
 **Pattern**: Multiple alternating quantized and floating-point regions.
 ```
@@ -107,21 +162,8 @@ int8 regions won't be recognized as an NPU kernel.
 ```json
 {
   "enable_f32_to_bf16_conversion": true,
-  "fe_args": "match-power-of-two-quant-kernel=1"
 }
 ```
-
-**Explanation**:
-- `match-power-of-two-quant-kernel=1` — same as Category 2
-
-**The shorthand** `group_args: "mixed_precision"` is equivalent to both flags:
-```json
-{
-  "enable_f32_to_bf16_conversion": true,
-  "group_args": "mixed_precision"
-}
-```
-This expands internally to: `match-power-of-two-quant-kernel=1`
 
 ### Category 4: Pure BF16/FP16 (Non-Quantized, Force-Converted)
 
@@ -131,48 +173,47 @@ This expands internally to: `match-power-of-two-quant-kernel=1`
 ```json
 {
   "enable_f32_to_bf16_conversion": true,
-  "fe_args": ""
 }
 ```
 
-For FP16 (ve2 only):
+For FP16 (ve2 family only):
 ```json
 {
+  "enable_f32_to_bf16_conversion": false,
   "enable_f32_to_f16_conversion": true,
-  "device": "ve2"
+  "device": "ve2-xc2ve3858"
 }
 ```
+(`device` shown for a concrete part — always emit the caller's exact string.)
 
 ## Analysis Algorithm
 
-```python
-def classify_model(model):
-    """Classify model quantization topology."""
-    has_qdq = any(n.op_type in ("QuantizeLinear", "DequantizeLinear")
-                  for n in model.graph.node)
-    # com.amd.quark quantization ops indicate a specialized method (e.g.
-    # block floating-point or extended per-layer precision) handled by an
-    # optional plugin skill, not by the core pipeline.
-    has_specialized = any(n.domain == "com.amd.quark" and "Quantize" in n.op_type
-                          for n in model.graph.node)
-    has_naked_fp = has_floating_point_ops_without_qdq(model)
-
-    # Count islands (contiguous regions of same precision)
-    islands = count_precision_islands(model)
-
-    if has_specialized:
-        # Delegate flag determination to the matching plugin skill under
-        # skills/experimental-methods/. If none is installed, report that the
-        # model uses a specialized quantization the core pipeline cannot flag.
-        return "SPECIALIZED"
-    if has_qdq:
-        if not has_naked_fp:
-            return "PURE_VINT8"
-        if islands <= 3:
-            return "TWO_ISLAND"
-        return "MULTI_ISLAND"
-    return "PURE_FLOAT"
+```mermaid
+flowchart TD
+    A([Start: ONNX model]) --> B{"Any com.amd.quark<br/>quantization op?<br/>(domain com.amd.quark,<br/>op type contains 'Quantize')"}
+    B -- yes --> S["SPECIALIZED<br/>Delegate to vai-mx6-quant /<br/>vai-mha-quant-pattern or a plugin skill<br/>under skills/experimental-methods/.<br/>If none applies, report that the core<br/>pipeline cannot flag this model."]
+    B -- no --> C{"Any QuantizeLinear or<br/>DequantizeLinear node?"}
+    C -- no --> F["PURE_FLOAT<br/>(Category 4)"]
+    C -- yes --> D{"Any naked floating-point<br/>compute op?"}
+    D -- no --> V["PURE_VINT8<br/>(Category 1)"]
+    D -- yes --> E{"Number of precision<br/>islands <= 3?"}
+    E -- yes --> T["TWO_ISLAND<br/>(Category 2)"]
+    E -- no --> M["MULTI_ISLAND<br/>(Category 3)"]
 ```
+
+Definitions used by the flowchart. They are applied by reading the graph, not
+by a shipped script (the island code in `mixed_precision_metrics.py` works on
+compile logs and MLIR, not on ONNX graphs):
+
+- **Naked floating-point compute op**: a compute op (for example `Conv`,
+  `MatMul`, `Gemm`, `Add`, `Softmax`, `LayerNormalization`) whose float input
+  or output is not bracketed by `QuantizeLinear`/`DequantizeLinear`. Pure
+  data-movement ops (`Reshape`, `Transpose`, `Split`, `Concat`) and constants do
+  not count.
+- **Precision island**: a maximal contiguous region of the graph whose compute
+  ops share one precision class (quantized/VINT8 or floating point). Count the
+  regions along the graph; a model that alternates quantized and float regions
+  has one island per region.
 
 ## Generated vitisai_config.json Template
 
@@ -188,7 +229,7 @@ def classify_model(model):
         "enable_f32_to_bf16_conversion": <DETERMINED>,
         "logging_level": "info",
         "fe_args": "<DETERMINED>",
-        "device": "<DEVICE>"
+        "device": "<the caller's exact --device string, e.g., ve2-xc2ve3858>"
       }
     }
   ],
@@ -201,7 +242,7 @@ def classify_model(model):
 
 ## Single NPU Partition (Embedded Scenario)
 
-For Telluride architecture targeting a single NPU partition:
+For the VE2 architecture targeting a single NPU partition:
 - All operations must be mapped to NPU (no CPU fallback)
 - The entire model must be quantized in some way (no fp32 operations)
 - This means every operation is either:
@@ -218,19 +259,19 @@ that could not be mapped to NPU. Common causes:
 
 ## Flag Interaction Matrix
 
-| Model Type | f32_to_bf16 | f32_to_f16 | match-pow2-quant |
-|------------|:-----------:|:----------:|:----------------:|
-| Pure VINT8 | - | - | - |
-| 2-island (bf16) | ✓ | - | ✓ |
-| 2-island (fp16) | - | ✓ | ✓ |
-| Multi-island (bf16) | ✓ | - | ✓ |
-| Multi-island (fp16) | - | ✓ | ✓ |
-| Pure BF16 | ✓ | - | - |
-| Pure FP16 | - | ✓ | - |
+| Model Type | f32_to_bf16 | f32_to_f16 |
+|------------|:-----------:|:----------:|
+| Pure VINT8 | - | - |
+| 2-island (bf16) | ✓ | - |
+| 2-island (fp16) | - | ✓ |
+| Multi-island (bf16) | ✓ | - |
+| Multi-island (fp16) | - | ✓ |
+| Pure BF16 | ✓ | - |
+| Pure FP16 | - | ✓ |
 
-> Models quantized by a specialized method (block floating-point, extended
-> per-layer precision, etc.) are flagged by the corresponding **plugin skill**
-> under `skills/experimental-methods/`, which supplies its own flag rows. The
+> Models quantized by a specialized method are flagged by the corresponding
+> sub-skill, which supplies its own flag rows: `vai-mx6-quant` and
+> `vai-mha-quant-pattern` for block floating-point. The
 > core skill does not determine flags for those formats.
 
 ---
@@ -261,13 +302,12 @@ Concretely:
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `edge-quantization-in-rt=1` | Enable both input quantization and output dequantization in RT | `false` |
+| `edge-dtype-conversion=cpu` | Enable both input quantization and output dequantization in RT | `npu` |
 | `input-quantization-in-rt=1` | Enable only input-side quantization in RT | `false` |
 | `output-dequantization-in-rt=1` | Enable only output-side dequantization in RT | `false` |
 
-**Relationship**: `edge-quantization-in-rt=1` is the **union** of
-`input-quantization-in-rt=1` and `output-dequantization-in-rt=1`. Setting the
-umbrella flag is equivalent to setting both individual flags.
+**Relationship**: `edge-dtype-conversion=cpu` supersedes `edge-quantization-in-rt=1`,
+which is the **union** of `input-quantization-in-rt=1` and `output-dequantization-in-rt=1`. Setting the umbrella flag is equivalent to setting both individual flags.
 
 ### How Edge Quantization Interacts with FPConversionPass
 
@@ -275,14 +315,14 @@ The FPConversionPass QDQ detection algorithm uses these flags to decide
 whether standalone Q/DQ operations at function boundaries should be preserved
 or converted:
 
-1. **With `input-quantization-in-rt=1` or `edge-quantization-in-rt=1`**:
+1. **With `input-quantization-in-rt=1` or `edge-dtype-conversion=cpu` or `auto`**:
    Standalone Quantize ops that consume a block argument (function input)
    directly AND are not part of a fake QDQ pair are added to the
    `keepTypeSet`. Their types are preserved so the runtime can handle the
    conversion. The scale factor from the QuantizeLinear is propagated to the
    `rt_transformations` annotation in the HSI JSON.
 
-2. **With `output-dequantization-in-rt=1` or `edge-quantization-in-rt=1`**:
+2. **With `output-dequantization-in-rt=1` or `edge-dtype-conversion=cpu`**:
    Standalone Dequantize ops that feed a function return AND are not part of
    a fake QDQ pair are added to the `keepTypeSet`. Their types are preserved
    so the runtime can handle the output conversion. The scale factor from the
@@ -314,7 +354,7 @@ because:
 |----------|---------------|-----------|
 | Model inputs are float, NPU works in int8 | `input-quantization-in-rt=1` | Runtime quantizes inputs on host — avoids an NPU Q kernel |
 | Model outputs are float, NPU produces int8 | `output-dequantization-in-rt=1` | Runtime dequantizes outputs on host — avoids an NPU DQ kernel |
-| Both of the above | `edge-quantization-in-rt=1` | Enables both directions |
+| Both of the above | `edge-dtype-conversion=cpu` | Enables both directions |
 | Pure int8-in/int8-out model | Not needed | No float↔int8 conversion at edges |
 | Full BF16 model | Not needed | No quantization at all |
 | Models with floating-point boundaries | Evaluate case-by-case | If the outermost boundary op feeds directly into return, edge quant may help |
@@ -331,7 +371,7 @@ because:
 | **Compilation** | Scale factors in `flexmlrt-hsi.json` | Scale factors baked into NPU graph |
 
 **General guidance**:
-- For **embedded** (single NPU partition, Telluride): edge quantization in RT
+- For **embedded** (single NPU partition, VE2): edge quantization in RT
   is beneficial when the model has float inputs but an int8 core. The runtime
   handles the quantization efficiently on the host NPU interface.
 - For **performance-sensitive** deployments: measure both configurations.
@@ -344,7 +384,7 @@ because:
 To estimate whether edge quantization helps:
 
 1. **Compile without edge quant** and note the partition report's kernel count
-2. **Compile with edge quant** (`edge-quantization-in-rt=1`) and compare
+2. **Compile with edge quant** (`edge-dtype-conversion=cpu`) and compare
 3. If kernel count decreases AND no new CpuBecause messages appear, the edge
    quant configuration is viable
 4. For performance measurement, run both configurations on the board and
@@ -355,14 +395,6 @@ To estimate whether edge quantization helps:
 ```json
 {
   "enable_f32_to_bf16_conversion": true,
-  "fe_args": "match-power-of-two-quant-kernel=1 edge-quantization-in-rt=1"
-}
-```
-
-Or individually controlled:
-```json
-{
-  "enable_f32_to_bf16_conversion": true,
-  "fe_args": "match-power-of-two-quant-kernel=1 input-quantization-in-rt=1 output-dequantization-in-rt=1"
+  "fe_args": "edge-dtype-conversion=cpu"
 }
 ```

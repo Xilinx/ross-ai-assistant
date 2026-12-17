@@ -1,0 +1,816 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Versal RTL design advisories registry -- the single source of truth.
+# scripts/scan_rtl.py, scripts/post_synth_checks.tcl, scripts/render_report.py
+# and scripts/validate_registry.py all read this file. Keep it in the
+# restricted YAML subset documented in scripts/vrda_common.py (plain or
+# double-quoted scalars, inline lists, `>-` folded blocks) so the scripts
+# run without PyYAML.
+#
+# Field reference
+#   id            VRDA-<short id>; the customer-facing citation
+#   category      dsp | dspcplx | memory | carry | style | timing | bram_safety | migration
+#   severity      HIGH (functional or timing failure) | MEDIUM (QoR) | LOW (style)
+#   applies_when  any listed resource present => the check applies
+#                 always | dsp | dspcplx | memory | uram | hls | vhdl | fsm | migration
+#   detect_mode   rtl | hls | synth | rtl+synth | impl | context
+#   detect_rule   scanner rule name (rtl/hls) or Tcl check name (synth)
+#   dedupe_with   checks that can flag the same location; reported once
+#   public_refs   customer-visible references (AMD documents)
+
+schema_version: 1
+id_prefix: VRDA
+min_vivado: "2024.1"
+
+advisories:
+
+  # ---------------------------------------------------------------- DSP (10)
+  - id: VRDA-D1
+    category: dsp
+    severity: "HIGH"
+    title: "Pattern detect coded as if/else instead of an equality expression"
+    look_for: >-
+      A register that is set to 1 or 0 from an if/else on an equality
+      comparison of a DSP product or accumulator (for example
+      if (p == PATTERN) det <= 1; else det <= 0;).
+    fix: >-
+      Assign the comparison directly (det <= (p == PATTERN);) so synthesis
+      can map it to the DSP58 PATTERNDETECT logic instead of fabric LUTs.
+    explanation: "The if/else form is not recognized as a pattern-detect candidate and is built in fabric."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d1_pattern_detect_ifelse
+    guide: resolution/dsp-pattern-detect.md
+    public_refs: ["UG901: DSP block inference, pattern detect", "AM004: Pattern detect logic"]
+    dedupe_with: []
+
+  - id: VRDA-D2
+    category: dsp
+    severity: "HIGH"
+    title: "Complex multiply split into separately registered real products"
+    look_for: >-
+      Four real products (ar*br, ai*bi, ar*bi, ai*br) each captured in its own
+      register before the real and imaginary sums are formed.
+    fix: >-
+      Code the complex multiply in the UG901 complex-multiplier style (sums
+      formed directly from registered inputs) so synthesis can infer
+      DSPCPLX, or instantiate DSPCPLX.
+    explanation: "Registering each real product forces four DSP58s and prevents DSPCPLX inference."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d2_complex_mult_split
+    guide: resolution/dsp-complex-mult-split.md
+    public_refs: ["UG901: Complex multiplier examples", "AM004: DSPCPLX"]
+    dedupe_with: []
+
+  - id: VRDA-D3
+    category: dsp
+    severity: "MEDIUM"
+    title: "Conditional product negation expected to use the DSP58 NEGATE port"
+    look_for: >-
+      A select between a product and its negation, for example
+      y <= sel ? -prod : prod;
+    fix: >-
+      Instantiate DSP58 and drive its NEGATE port when the negation must be
+      absorbed in the DSP; behavioral code builds the negation in fabric.
+    explanation: "The NEGATE port is not reliably inferred from behavioral code."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d3_behavioral_negate
+    guide: resolution/dsp-negate-port.md
+    public_refs: ["AM004: A, B, C, and D ports (NEGATE)", "UG1344: DSP58 primitive"]
+    dedupe_with: []
+
+  - id: VRDA-D4
+    category: dsp
+    severity: "MEDIUM"
+    title: "Fabric-only arithmetic without a use_dsp control"
+    look_for: >-
+      Arithmetic the designer intends to keep in fabric (for example to save
+      DSPs for other logic) with no USE_DSP attribute; timing-driven inference
+      can still move it into DSP58s.
+    fix: >-
+      Put (* use_dsp = "no" *) on the signals or module that must stay in
+      fabric, or use_dsp = "yes" where DSP mapping is required.
+    explanation: "Without USE_DSP, synthesis decides DSP versus fabric mapping on its own."
+    applies_when: [dsp]
+    detect_mode: context
+    detect_rule: d4_use_dsp_intent
+    guide: resolution/dsp-use-dsp-control.md
+    public_refs: ["UG901: USE_DSP", "UG912: USE_DSP"]
+    dedupe_with: []
+
+  - id: VRDA-D5
+    category: dsp
+    severity: "HIGH"
+    title: "Inferred and instantiated DSPs mixed in one cascade"
+    look_for: >-
+      A module that instantiates DSP58 (or DSP48E5) and also infers a
+      multiplier whose result feeds the instantiated cascade inputs.
+    fix: >-
+      Make the whole cascade either inferred or instantiated; the tool
+      cannot form a PCOUT-to-PCIN cascade between the two styles.
+    explanation: "A mixed chain is connected through general routing instead of the dedicated cascade."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d5_mixed_cascade
+    guide: resolution/dsp-mixed-cascade.md
+    public_refs: ["AM004: Cascade paths", "UG901: DSP block inference"]
+    dedupe_with: []
+
+  - id: VRDA-D6
+    category: dsp
+    severity: "HIGH"
+    title: "DSP58 P output fed back to C with PREG disabled"
+    look_for: >-
+      A DSP58 instance with PREG(0) whose C input is driven from its own P
+      output (an accumulator built through the C port).
+    fix: >-
+      Set PREG(1) on the DSP58 (or use the internal P feedback through
+      OPMODE) so the feedback loop is registered inside the DSP.
+    explanation: "Without PREG the P-to-C loop is a long combinational path through the DSP and fabric."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d6_p_to_c_no_preg
+    guide: resolution/dsp-preg-feedback.md
+    public_refs: ["AM004: DSP58 registers", "UG1344: DSP58 CARRYINSEL and PREG usage"]
+    dedupe_with: []
+
+  - id: VRDA-D7
+    category: dsp
+    severity: "MEDIUM"
+    title: "Counter wider than 48 bits forced into a single DSP"
+    look_for: >-
+      A Binary Counter IP (c_counter_binary) configured wider than 48 bits for
+      DSP implementation, or a counter register wider than 48 bits carrying
+      use_dsp = "yes".
+    fix: >-
+      Use the DSP Macro IP or a Vivado language template that cascades DSPs,
+      or leave the counter in fabric.
+    explanation: "The Binary Counter IP cannot chain DSPs, so wide DSP counters do not build as expected."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d7_wide_dsp_counter
+    guide: resolution/dsp-wide-counter.md
+    public_refs: ["UG901: USE_DSP", "PG105: Binary Counter LogiCORE IP"]
+    dedupe_with: []
+
+  - id: VRDA-D8
+    category: dsp
+    severity: "MEDIUM"
+    title: "Adder or accumulator forced into a DSP without a functional check"
+    look_for: >-
+      use_dsp = "yes" on a signal or module that only adds, subtracts or
+      accumulates (no multiply).
+    fix: >-
+      Re-run post-synthesis functional simulation on that block. If results
+      differ from RTL simulation, remove use_dsp = "yes" (adders default to
+      fabric) or set use_dsp = "no", and report the mismatch to AMD support.
+    explanation: "Adder-only DSP mapping has produced results that differ from RTL simulation."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d8_adder_use_dsp
+    guide: resolution/dsp-adder-mapping.md
+    public_refs: ["UG901: USE_DSP", "UG900: Post-synthesis functional simulation"]
+    dedupe_with: []
+
+  - id: VRDA-D9
+    category: dsp
+    severity: "MEDIUM"
+    title: "Constant DSP INT8 operands without keep"
+    look_for: >-
+      Registers loaded only from a constant (assign or localparam) that feed a
+      multiply, or a DSP58 configured with DSP_MODE("INT8") whose A, B or D
+      port is tied to a constant.
+    fix: >-
+      Put (* keep = "true" *) on the constant operand registers (or signals) so
+      constant propagation does not remove them and break INT8 inference.
+    explanation: "Constant propagation can remove constant operands before DSP INT8 inference runs."
+    applies_when: [dsp]
+    detect_mode: rtl
+    detect_rule: d9_int8_constant_operand
+    guide: resolution/dsp-int8-constants.md
+    public_refs: ["AM004: INT8 mode", "UG901: KEEP"]
+    dedupe_with: []
+
+  - id: VRDA-D10
+    category: dsp
+    severity: "MEDIUM"
+    title: "HLS DSP58 intrinsic operand wider than the DSP port"
+    look_for: >-
+      An hls::dsp58 intrinsic (mul_add, add_mul_add, ...) called with an
+      operand declared wider than the port: A or D wider than 27 bits, B wider
+      than 24 bits.
+    fix: >-
+      Size the operands to the DSP58 multiplier ports (A and D 27 bits, B 24
+      bits) or split the operation; the intrinsic truncates wider values.
+    explanation: "Operands wider than the DSP58 multiplier ports are truncated without an error."
+    applies_when: [hls]
+    detect_mode: hls
+    detect_rule: d10_hls_dsp_width
+    guide: resolution/hls-dsp-width.md
+    public_refs: ["UG1399: Using DSP intrinsics", "AM004: A, B, C, and D ports"]
+    dedupe_with: []
+
+  # ------------------------------------------------------------ DSPCPLX (5)
+  - id: VRDA-C1
+    category: dspcplx
+    severity: "HIGH"
+    title: "Complex multiply output not registered"
+    look_for: >-
+      A complex multiply (ar*br - ai*bi and ar*bi + ai*br) in a continuous
+      assignment or combinational block, or a DSPCPLX instance with PREG_RE(0)
+      or PREG_IM(0).
+    fix: >-
+      Register the DSPCPLX output (PREG) and add an output register in fabric;
+      budget about 7 cycles of latency for an FFT butterfly instead of 5.
+    explanation: "An unregistered DSPCPLX output path is too long for typical Versal clock rates."
+    applies_when: [dspcplx]
+    detect_mode: rtl
+    detect_rule: c1_cplx_output_unregistered
+    guide: resolution/dspcplx-output-register.md
+    public_refs: ["AM004: DSPCPLX", "UG1344: DSPCPLX primitive (PREG_RE, PREG_IM)"]
+    dedupe_with: []
+
+  - id: VRDA-C2
+    category: dspcplx
+    severity: "MEDIUM"
+    title: "Narrow DSPCPLX removed by optimization"
+    look_for: >-
+      DSPCPLX instances in the RTL that are missing from the synthesized
+      netlist (fewer DSPCPLX cells than instantiations).
+    fix: >-
+      Put (* dont_touch = "true" *) on the DSPCPLX instance or its wrapper
+      module so narrow-operand instances are not optimized away.
+    explanation: "Optimization can remove DSPCPLX instances whose operands are narrow."
+    applies_when: [dspcplx]
+    detect_mode: synth
+    detect_rule: c2_dspcplx_missing
+    guide: resolution/dspcplx-dont-touch.md
+    public_refs: ["UG901: DONT_TOUCH", "UG1344: DSPCPLX primitive"]
+    dedupe_with: []
+
+  - id: VRDA-C3
+    category: dspcplx
+    severity: "HIGH"
+    title: "keep_hierarchy on a DSPCPLX module"
+    look_for: >-
+      keep_hierarchy = "yes" on a module that contains DSPCPLX or a complex
+      multiply, or on an instance of such a module.
+    fix: >-
+      Remove keep_hierarchy from the DSPCPLX modules so synthesis can form the
+      cascade across the module boundary.
+    explanation: "keep_hierarchy blocks DSPCPLX cascade formation across module boundaries."
+    applies_when: [dspcplx]
+    detect_mode: rtl
+    detect_rule: c3_keep_hierarchy_cplx
+    guide: resolution/dspcplx-keep-hierarchy.md
+    public_refs: ["UG901: KEEP_HIERARCHY", "AM004: DSPCPLX cascade"]
+    dedupe_with: []
+
+  - id: VRDA-C4
+    category: dspcplx
+    severity: "MEDIUM"
+    title: "DSPCPLX cascade with an undriven or logic-driven C port"
+    look_for: >-
+      A DSPCPLX instance that uses cascade inputs (ACIN, BCIN or PCIN) while
+      C_RE or C_IM is left unconnected or driven from fabric logic, or
+      dont_touch on cascade nets.
+    fix: >-
+      Tie C_RE and C_IM to a constant (all ones when unused, per the libraries
+      guide, with OPMODE not selecting C) and remove dont_touch from cascade nets.
+    explanation: "A floating or logic-driven C port in a cascade blocks correct cascade mapping."
+    applies_when: [dspcplx]
+    detect_mode: rtl
+    detect_rule: c4_cascade_c_port
+    guide: resolution/dspcplx-cascade-c-port.md
+    public_refs: ["UG1344: DSPCPLX port descriptions", "UG1353: DSPCPLX port descriptions"]
+    dedupe_with: []
+
+  - id: VRDA-C5
+    category: dspcplx
+    severity: "MEDIUM"
+    title: "HLS complex DSP chain without the cascade class"
+    look_for: >-
+      HLS code that chains hls::dspcplx mul or mul_add results into the next
+      mul_add without using the cascade<> class.
+    fix: >-
+      Use the hls::dspcplx cascade<> class (mul_add returning pcout) so the
+      scheduler keeps the registers that allow the DSPCPLX cascade.
+    explanation: "Plain intrinsic calls may get extra registers that prevent DSPCPLX cascading."
+    applies_when: [hls]
+    detect_mode: hls
+    detect_rule: c5_hls_cplx_no_cascade
+    guide: resolution/hls-dspcplx-cascade.md
+    public_refs: ["UG1399: DSP complex intrinsics", "UG1399: DSP cascading"]
+    dedupe_with: []
+
+  # ------------------------------------------------------------- Memory (9)
+  - id: VRDA-M1
+    category: memory
+    severity: "HIGH"
+    title: "Cascaded UltraRAM with too little read latency"
+    look_for: >-
+      An UltraRAM memory (XPM MEMORY_PRIMITIVE "ultra" or ram_style "ultra")
+      that cascades four or more URAMs deep with READ_LATENCY below 4.
+    fix: >-
+      Raise the read latency to 4 or more for cascade height 4 to 8, or limit
+      CASCADE_HEIGHT and accept more URAMs.
+    explanation: "Deep URAM cascades need pipeline stages on the cascade path to meet timing."
+    applies_when: [uram]
+    detect_mode: rtl
+    detect_rule: m1_uram_cascade_latency
+    guide: resolution/uram-cascade-latency.md
+    public_refs: ["AM007: UltraRAM cascade", "UG901: CASCADE_HEIGHT"]
+    dedupe_with: []
+
+  - id: VRDA-M2
+    category: memory
+    severity: "MEDIUM"
+    title: "Asymmetric RAM whose size exceeds 32-bit arithmetic"
+    look_for: >-
+      An asymmetric RAM (different write and read widths) whose address width
+      is above 31 bits or whose total size is 2^31 bits or more.
+    fix: >-
+      Reduce the depth or split the memory into several smaller memories.
+    explanation: "Very deep asymmetric RAMs overflow the size arithmetic used during inference."
+    applies_when: [memory]
+    detect_mode: rtl
+    detect_rule: m2_asym_ram_too_deep
+    guide: resolution/asym-ram-depth.md
+    public_refs: ["UG901: Asymmetric RAMs"]
+    dedupe_with: []
+
+  - id: VRDA-M3
+    category: memory
+    severity: "HIGH"
+    title: "UltraRAM with byte-write enables coded as read-first or write-first"
+    look_for: >-
+      An UltraRAM memory with byte-wide write enables whose read happens on the
+      same port in the same cycle as the write (read-first or write-first)
+      instead of only when not writing.
+    fix: >-
+      Code byte-write UltraRAMs in NO_CHANGE style (read only in the else of the
+      write) or set WRITE_MODE "no_change" on the XPM.
+    explanation: "Versal UltraRAM ignores reads during byte writes; only NO_CHANGE is supported."
+    applies_when: [uram]
+    detect_mode: rtl
+    detect_rule: m3_uram_bytewrite_mode
+    guide: resolution/uram-write-mode.md
+    public_refs: ["UG1273: UltraRAM primitives (byte write enables)", "UG901: UltraRAM inference capabilities"]
+    dedupe_with: [VRDA-M5]
+
+  - id: VRDA-M4
+    category: memory
+    severity: "HIGH"
+    title: "Same-address read and write on a true dual-port UltraRAM"
+    look_for: >-
+      HLS storage bound to a true dual-port UltraRAM (BIND_STORAGE type=ram_t2p
+      impl=uram) where both ports can access the same address in one cycle.
+    fix: >-
+      Use RAM_2P (one read port, one write port) or guarantee mutually exclusive
+      addresses on the two ports.
+    explanation: "Same-address read and write on a T2P UltraRAM gives different RTL and hardware results."
+    applies_when: [uram, hls]
+    detect_mode: hls
+    detect_rule: m4_hls_uram_t2p
+    guide: resolution/uram-simultaneous-rw.md
+    public_refs: ["UG901: UltraRAM inference capabilities (true dual port caution)", "UG1399: BIND_STORAGE"]
+    dedupe_with: []
+
+  - id: VRDA-M5
+    category: memory
+    severity: "HIGH"
+    title: "True dual-port UltraRAM not coded as NO_CHANGE"
+    look_for: >-
+      An UltraRAM memory written from two ports where a port reads outside the
+      else branch of its write, or an XPM true dual-port UltraRAM with a
+      WRITE_MODE other than no_change.
+    fix: >-
+      Read only when not writing on each port (NO_CHANGE) or set WRITE_MODE_A
+      and WRITE_MODE_B to "no_change".
+    explanation: "True dual-port UltraRAM only supports NO_CHANGE mode."
+    applies_when: [uram]
+    detect_mode: rtl
+    detect_rule: m5_uram_tdp_mode
+    guide: resolution/uram-tdp-no-change.md
+    public_refs: ["UG901: UltraRAM inference capabilities"]
+    dedupe_with: [VRDA-M3]
+
+  - id: VRDA-M6
+    category: memory
+    severity: "MEDIUM"
+    title: "Multi-URAM memory with no RAM_DECOMP attribute"
+    look_for: >-
+      An inferred UltraRAM array (ram_style = "ultra") that needs more than
+      one URAM288E5 (deeper than 4K words or wider than 72 bits) with no
+      RAM_DECOMP attribute. An explicit RAM_DECOMP value ("power" or "area")
+      is a deliberate choice, and XPM or primitive instances cannot take the
+      attribute; neither is a finding.
+    fix: >-
+      Add (* ram_decomp = "area" *) to the memory (Vivado 2024.1 or later) and
+      re-check URAM count and read latency.
+    explanation: "The default decomposition can use noticeably more URAMs than the area-optimal one."
+    applies_when: [uram]
+    detect_mode: rtl
+    detect_rule: m6_uram_no_ram_decomp
+    guide: resolution/uram-decomp-area.md
+    public_refs: ["UG901: RAM_DECOMP"]
+    dedupe_with: []
+
+  - id: VRDA-M7
+    category: memory
+    severity: "MEDIUM"
+    title: "UltraRAM read and write paths with different enable or reset"
+    look_for: >-
+      An UltraRAM memory whose write is guarded by one enable and whose read
+      register is guarded by a different enable or has a reset the write path
+      does not.
+    fix: >-
+      Use the same enable (and reset) structure on the read and write paths.
+    explanation: "Mismatched enable or reset structure makes UltraRAM inference fall back to LUTRAM."
+    applies_when: [uram]
+    detect_mode: rtl
+    detect_rule: m7_uram_enable_mismatch
+    guide: resolution/uram-write-first-mismatch.md
+    public_refs: ["UG901: RAM HDL coding techniques"]
+    dedupe_with: []
+
+  - id: VRDA-M8
+    category: memory
+    severity: "MEDIUM"
+    title: "Memory write data computed from the same memory read"
+    look_for: >-
+      A write to a memory array whose data expression reads the same array
+      (read-modify-write in one statement), creating combinational feedback.
+    fix: >-
+      Register the read data and write it back on a later cycle, or use clean
+      word or byte write enables.
+    explanation: "Combinational read-to-write feedback prevents block RAM inference or adds long paths."
+    applies_when: [memory]
+    detect_mode: rtl
+    detect_rule: m8_mem_rmw_feedback
+    guide: resolution/ram-feedback.md
+    public_refs: ["UG901: RAM HDL coding techniques"]
+    dedupe_with: []
+
+  - id: VRDA-M9
+    category: memory
+    severity: "LOW"
+    title: "Shallow memory forced into block RAM"
+    look_for: >-
+      A memory of 64 words or fewer marked ram_style "block" (or an XPM with
+      MEMORY_PRIMITIVE "block" of that depth).
+    fix: >-
+      Use ram_style = "distributed" (or MEMORY_PRIMITIVE "distributed") for
+      shallow memories.
+    explanation: "A shallow memory in block RAM wastes a whole RAMB18/RAMB36."
+    applies_when: [memory]
+    detect_mode: rtl
+    detect_rule: m9_shallow_ram_block
+    guide: resolution/shallow-ram-style.md
+    public_refs: ["UG901: RAM_STYLE"]
+    dedupe_with: []
+
+  # ------------------------------------------------- Carry / arithmetic (2)
+  - id: VRDA-A1
+    category: carry
+    severity: "HIGH"
+    title: "Legacy CARRY4 or CARRY8 instantiated"
+    look_for: >-
+      CARRY4 or CARRY8 primitive instantiations in Versal-targeted RTL.
+    fix: >-
+      Replace them with behavioral arithmetic so synthesis builds the Versal
+      LOOKAHEAD8 or LUT structure itself.
+    explanation: "Legacy carry primitives are remapped to LOOKAHEAD8 with pass-through LUTs."
+    applies_when: [always]
+    detect_mode: rtl
+    detect_rule: a1_legacy_carry
+    guide: resolution/carry-chain-legacy.md
+    public_refs: ["UG1273: Migrating to Versal (CLB carry logic)", "UG901: Arithmetic inference"]
+    dedupe_with: [VRDA-G2]
+
+  - id: VRDA-A2
+    category: carry
+    severity: "MEDIUM"
+    title: "Carry chains dominate the critical paths"
+    look_for: >-
+      LOOKAHEAD8 cells on the worst setup paths of the synthesized design.
+    fix: >-
+      Restructure the arithmetic to reduce carry depth (split wide adders,
+      pipeline, use DSPs for wide add or compare).
+    explanation: "Versal carry chains are slower than UltraScale+ carry chains for long arithmetic."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: a2_lookahead_critical
+    guide: resolution/carry-lookahead-depth.md
+    public_refs: ["UG1273: CLB carry logic", "UG949: Reducing logic levels"]
+    dedupe_with: [VRDA-G1]
+
+  # ------------------------------------------------------- Coding style (8)
+  - id: VRDA-S1
+    category: style
+    severity: "MEDIUM"
+    title: "Counter increment placed after the wrap check instead of in else"
+    look_for: >-
+      A counter wrap (if cnt = MAX then cnt <= 0; end if;) followed by an
+      unconditional cnt <= cnt + 1; in the same process.
+    fix: >-
+      Move the increment into the else branch of the wrap check.
+    explanation: "The overriding assignment builds extra mux logic that is noticeably larger on Versal."
+    applies_when: [always]
+    detect_mode: rtl
+    detect_rule: s1_counter_after_if
+    guide: resolution/vhdl-counter-else.md
+    public_refs: ["UG901: HDL coding techniques (counters)"]
+    dedupe_with: []
+
+  - id: VRDA-S2
+    category: style
+    severity: "MEDIUM"
+    title: "Very large FSM left on automatic encoding"
+    look_for: >-
+      A state type or state list with 256 or more states and no fsm_encoding
+      attribute.
+    fix: >-
+      Set (* fsm_encoding = "one_hot" *) or "sequential" on the state register.
+    explanation: "Automatic encoding of very large FSMs can produce poor QoR and long runtime."
+    applies_when: [fsm]
+    detect_mode: rtl
+    detect_rule: s2_large_fsm_encoding
+    guide: resolution/fsm-large-encoding.md
+    public_refs: ["UG901: FSM_ENCODING"]
+    dedupe_with: []
+
+  - id: VRDA-S3
+    category: style
+    severity: "MEDIUM"
+    title: "Control register with no initial value and no reset"
+    look_for: >-
+      A state, valid, busy, count or flag register assigned in a clocked block
+      that has no reset branch and no declaration initial value.
+    fix: >-
+      Give the register an initial value or put it under reset; do not rely on
+      the power-up value synthesis chooses.
+    explanation: "Without INIT or reset, synthesis is free to pick any power-up value."
+    applies_when: [always]
+    detect_mode: rtl
+    detect_rule: s3_ctrl_reg_no_init
+    guide: resolution/reg-init-reset.md
+    public_refs: ["UG901: Register initialization", "UG949: Resets"]
+    dedupe_with: []
+
+  - id: VRDA-S4
+    category: style
+    severity: "MEDIUM"
+    title: "Same module name defined in more than one source"
+    look_for: >-
+      Two or more source files that define a module or entity with the same
+      name.
+    fix: >-
+      Rename one of the modules, or synthesize the IP that carries it out of
+      context so the names do not collide.
+    explanation: "Synthesis keeps one definition, so the other IP silently gets the wrong module."
+    applies_when: [always]
+    detect_mode: rtl
+    detect_rule: s4_duplicate_module
+    guide: resolution/duplicate-module-names.md
+    public_refs: ["UG896: Out-of-context IP synthesis", "UG901: Synthesis"]
+    dedupe_with: []
+
+  - id: VRDA-S5
+    category: style
+    severity: "MEDIUM"
+    title: "Control-set explosion in a replicated design"
+    look_for: >-
+      More than 10,000 unique control sets in the synthesized design.
+    fix: >-
+      Re-run synthesis with -control_set_opt_threshold 8 (or higher) and
+      review the clock-enable and reset coding of the replicated blocks.
+    explanation: "Too many unique control sets limit packing and hurt placement and timing."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: s5_control_sets
+    guide: resolution/control-set-threshold.md
+    public_refs: ["UG949: Control sets", "UG901: synth_design options"]
+    dedupe_with: []
+
+  - id: VRDA-S6
+    category: style
+    severity: "LOW"
+    title: "FSM coded as a single clocked process"
+    look_for: >-
+      A case statement on the state variable inside a clocked block that
+      assigns the state register directly.
+    fix: >-
+      Use a two- or three-process FSM (state register, next-state logic,
+      output logic).
+    explanation: "Separate next-state logic gives more reliable FSM extraction and encoding control."
+    applies_when: [fsm]
+    detect_mode: rtl
+    detect_rule: s6_single_process_fsm
+    guide: resolution/fsm-process-style.md
+    public_refs: ["UG901: Finite state machines"]
+    dedupe_with: []
+
+  - id: VRDA-S7
+    category: style
+    severity: "MEDIUM"
+    title: "HLS function with conditional outputs and no INLINE or PIPELINE"
+    look_for: >-
+      An HLS sub-function that writes an output argument under an if without
+      else and has no INLINE or PIPELINE pragma.
+    fix: >-
+      Add #pragma HLS INLINE (or give every output a value on all paths).
+    explanation: "A standalone combinational HLS function with partial assignments can infer latches."
+    applies_when: [hls]
+    detect_mode: hls
+    detect_rule: s7_hls_latch_function
+    guide: resolution/hls-inline-latch.md
+    public_refs: ["UG1399: INLINE pragma"]
+    dedupe_with: []
+
+  - id: VRDA-S8
+    category: style
+    severity: "LOW"
+    title: "VHDL address width that collapses to a null range for depth 1"
+    look_for: >-
+      A VHDL address width computed as ceil(log2(DEPTH)) or clogb2(DEPTH-1)
+      with no minimum of 1, in a memory whose DEPTH can be 1.
+    fix: >-
+      Clamp the width (maximum(1, ...)) or declare the address as (0 downto 0)
+      for depth 1.
+    explanation: "A null address range lets synthesis trim the address and alias all locations."
+    applies_when: [vhdl]
+    detect_mode: rtl
+    detect_rule: s8_vhdl_depth1_addr
+    guide: resolution/vhdl-depth1-addr.md
+    public_refs: ["UG901: RAM HDL coding techniques (VHDL)"]
+    dedupe_with: []
+
+  # --------------------------------------------------- Timing / constraints (6)
+  - id: VRDA-T1
+    category: timing
+    severity: "HIGH"
+    title: "Unpipelined path to a hard block across the device"
+    look_for: >-
+      Failing setup paths that start or end at CIPS, NoC, SmartConnect or AI
+      Engine interfaces with no intermediate register.
+    fix: >-
+      Add pipeline registers at module boundaries along the path (for example
+      AXI register slices) so no path spans more than about a third of the device.
+    explanation: "Paths between distant hard blocks cannot meet timing without pipelining."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: t1_hardblock_paths
+    guide: resolution/pipeline-long-paths.md
+    public_refs: ["UG1273: PL interfaces to hard blocks", "UG949: Pipelining"]
+    dedupe_with: []
+
+  - id: VRDA-T2
+    category: timing
+    severity: "HIGH"
+    title: "Debug cores or DONT_TOUCH on high-fanout nets during timing closure"
+    look_for: >-
+      ILA or VIO cores in the design, or DONT_TOUCH on nets with fanout above 100.
+    fix: >-
+      Remove debug cores before final timing closure, remove DONT_TOUCH from
+      high-fanout nets, and set CLOCK_BUFFER_TYPE NONE on reset nets that
+      should not get a global buffer.
+    explanation: "Debug cores and DONT_TOUCH block the replication and optimization closure needs."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: t2_debug_dont_touch
+    guide: resolution/debug-cores-closure.md
+    public_refs: ["UG908: Debug cores", "UG912: DONT_TOUCH, CLOCK_BUFFER_TYPE"]
+    dedupe_with: []
+
+  - id: VRDA-T3
+    category: timing
+    severity: "MEDIUM"
+    title: "I/O delays that ignore an inserted clock buffer"
+    look_for: >-
+      set_input_delay or set_output_delay on a clock whose path from the input
+      port passes through a BUFGCE inserted by the tools.
+    fix: >-
+      Measure the clock insertion delay with report_timing and include it in
+      the I/O budget, or use a clocking structure designed for the interface.
+    explanation: "The inserted global buffer adds several nanoseconds of clock delay to I/O paths."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: t3_io_bufgce
+    guide: resolution/io-delay-bufgce.md
+    public_refs: ["UG903: I/O delay constraints", "UG949: Clocking"]
+    dedupe_with: []
+
+  - id: VRDA-T4
+    category: timing
+    severity: "MEDIUM"
+    title: "Wide buses causing routing congestion"
+    look_for: >-
+      Congested regions in a placed design traced to buses wider than 256 bits.
+    fix: >-
+      Use USER_CLUSTER or pblocks for the bus logic, reduce control sets, and
+      balance the clock tree; run the congestion analysis skill for detail.
+    explanation: "Very wide buses concentrate routing demand in one region."
+    applies_when: [always]
+    detect_mode: impl
+    detect_rule: t4_wide_bus_congestion
+    guide: resolution/wide-bus-congestion.md
+    public_refs: ["UG949: Congestion", "UG912: USER_CLUSTER"]
+    dedupe_with: []
+
+  - id: VRDA-T5
+    category: timing
+    severity: "MEDIUM"
+    title: "High-fanout reset without DIRECT_RESET"
+    look_for: >-
+      A reset net driving more than 10,000 register reset pins with no
+      DIRECT_RESET attribute on its source.
+    fix: >-
+      Put (* direct_reset = "yes" *) on the reset signal and synthesize the
+      block out of context if needed.
+    explanation: "Without DIRECT_RESET the reset can be merged into datapath logic on every register."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: t5_reset_fanout
+    guide: resolution/reset-fanout-direct-reset.md
+    public_refs: ["UG901: DIRECT_RESET", "UG949: Resets"]
+    dedupe_with: []
+
+  - id: VRDA-T6
+    category: timing
+    severity: "MEDIUM"
+    title: "LOC-constrained registers clocked through an inserted buffer"
+    look_for: >-
+      Registers with a fixed LOC whose clock is driven by a global buffer that
+      synthesis inserted.
+    fix: >-
+      Review the inserted buffer location against the LOC sites; set
+      CLOCK_BUFFER_TYPE NONE on that clock net if the buffer is not wanted.
+    explanation: "An auto-inserted buffer far from LOC sites adds clock delay and setup failures."
+    applies_when: [always]
+    detect_mode: synth
+    detect_rule: t6_loc_bufg
+    guide: resolution/loc-bufg-insertion.md
+    public_refs: ["UG912: CLOCK_BUFFER_TYPE", "UG949: Clocking"]
+    dedupe_with: []
+
+  # -------------------------------------------------------- BRAM safety (1)
+  - id: VRDA-B1
+    category: bram_safety
+    severity: "HIGH"
+    title: "Cascaded, initialized block RAM not validated before hardware"
+    look_for: >-
+      Cascaded block RAMs (CASCADE_ORDER not NONE) that also hold initial
+      contents.
+    fix: >-
+      Before hardware, re-synthesize with CASCADE_HEIGHT 1 on the memory (RTL
+      attribute or XDC property) and compare post-synthesis simulation of both
+      netlists. If behavior changes, keep CASCADE_HEIGHT 1 and contact AMD
+      support.
+    explanation: "Cascading combined with optimization of initialized RAM contents has caused hardware-only failures."
+    applies_when: [memory]
+    detect_mode: synth
+    detect_rule: b1_bram_cascade_init
+    guide: resolution/bram-hardware-safety.md
+    public_refs: ["UG901: CASCADE_HEIGHT", "UG912: CASCADE_HEIGHT", "UG900: Post-synthesis simulation"]
+    dedupe_with: []
+
+  # ------------------------------------------- UltraScale+ to Versal migration (2)
+  - id: VRDA-G1
+    category: migration
+    severity: "HIGH"
+    title: "Migrated design limited by carry chains on critical paths"
+    look_for: >-
+      In a design migrated from UltraScale+, LOOKAHEAD8 cells on the worst
+      setup paths.
+    fix: >-
+      Restructure the arithmetic on those paths; Versal carry chains need
+      shorter arithmetic depth than the UltraScale+ design used.
+    explanation: "Arithmetic depth that met timing with CARRY8 does not with LOOKAHEAD8."
+    applies_when: [migration]
+    detect_mode: synth
+    detect_rule: a2_lookahead_critical
+    guide: resolution/migration-lookahead-paths.md
+    public_refs: ["UG1273: Migrating to Versal", "UG949: Reducing logic levels"]
+    dedupe_with: [VRDA-A2]
+
+  - id: VRDA-G2
+    category: migration
+    severity: "HIGH"
+    title: "UltraScale+ primitives instantiated in Versal RTL"
+    look_for: >-
+      Instantiations of UltraScale+ primitives such as DSP48E2, RAMB36E2,
+      RAMB18E2, FIFO36E2, URAM288 or CARRY8.
+    fix: >-
+      Replace them with behavioral RTL, XPMs, or the Versal primitives so
+      synthesis re-infers the Versal resources.
+    explanation: "UltraScale+ primitives are remapped or rejected on Versal, often with worse QoR."
+    applies_when: [always]
+    detect_mode: rtl
+    detect_rule: g2_usplus_primitives
+    guide: resolution/migration-usplus-primitives.md
+    public_refs: ["UG1273: Migrating to Versal", "UG1344: Versal primitives"]
+    dedupe_with: [VRDA-A1]

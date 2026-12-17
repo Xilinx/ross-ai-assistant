@@ -15,7 +15,11 @@ The Vivado skills need the Vivado MCP server, either installed on its own or thr
 
 ## Using the skills
 
-Invoke a skill by name, for example `/hls-optimize`. Skills call each other by those same names. Some clients list them under the plugin's name, `amd-ross-agentic-ai-assistant`.
+> **Upgrading an older plugin?** The plugin and marketplace IDs changed in 2026.12.1.
+> [Uninstall the old plugin and reinstall `amd-ross-ai-assistant`](https://github.com/Xilinx/ross-ai-assistant/blob/main/docs/getting-started/install-plugin.md#plugin-rename-in-2026121).
+
+Invoke a skill by name, for example `/hls-optimize`. Skills call each other by those same names.
+Some clients list them under the plugin's name, `amd-ross-ai-assistant`.
 
 Install these skills one way only. If you also installed them with `npx skills add` or by copying them, every skill is loaded twice; see [Troubleshooting](https://github.com/Xilinx/ross-ai-assistant/blob/main/docs/getting-started/install-plugin.md#troubleshooting).
 

@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Tiling for elementwise mul on the 6x4x4 performant overlay.
 

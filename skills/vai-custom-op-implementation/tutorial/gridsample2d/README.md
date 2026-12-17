@@ -1,4 +1,8 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 # Custom Op example: gridsample2d
 
 The examples in this directory compute 2D grid sampling of inputs, e.g., like the [ONNX GridSample op](https://onnx.ai/onnx/operators/onnx__GridSample.html). The examples progress from a simple scalar single-core implementation to a vectorized 16-core distributed version.
@@ -19,4 +23,4 @@ When executing `run.py`, statistics will be printed out. These consist of the ma
 
 There is an `images_input` folder, which contains images to be used for processing. Outputs will be under `images_output_temp`. There are 16 different grids, so output naming will be `images_output_temp/outputs_cop_<grid_no>_<image_no>.png` for the custom op implementation, and `images_output_temp/outputs_ref_<grid_no>_<image_no>.png` for the reference implementation.
 
-Also note the extra attribute `H_tile` in `.onnxtxt` files. This slices grid/output images into smaller pieces so that larger outputs fit in memory. For example, `H_tile=5` for a `100x100` grid will create 5 tiles of `20x100` grids to process sequentially.
+The model `op_gridsample.onnxtxt` contains a standard ONNX `GridSample`; it is used both as the CPU reference and for the NPU. The compiler turns it into the `mydomain.myGridSample2D` custom op using the PDLL pattern `customop_gridsample2d/customop_gridsample2d_match.pdll`, referenced by the `custom_ops_patterns` key of the `vitisai_config.json`. The pattern only matches `mode="linear"` with `padding_mode="zeros"` and an explicit `align_corners`; the `mode` and `align_corners` attributes are forwarded to the custom op and read by the tiling script, which passes them to the kernel.

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 Introductory example for the **C++ → HLS** skill flow. This design starts with a simple triple-nested loop matrix multiplication and demonstrates how the skills transform it into an optimized HLS implementation.
 
-- **Environment:** Claude Code + `claude-opus-4.8` model, Vitis HLS 2026.1 / Vivado 2026.1
+- **Environment:** Claude Code + `claude-opus-4.8` model, Vitis HLS 2026.2 / Vivado 2026.2
 
 > **Audience:** Users starting with existing C++ algorithms who want to accelerate them with HLS. This design exercises the HLS-architect skill flow without requiring MATLAB.
 

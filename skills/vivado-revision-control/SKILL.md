@@ -13,7 +13,7 @@ description: >
 license: MIT
 metadata:
   stage: beta
-  version: "1.0.2"
+  version: "1.0.3"
 ---
 
 <!--
@@ -36,6 +36,9 @@ When a request asks to rebuild or compare the project, capture a verification
 manifest before rebuilding and run `verify_rebuild` afterward. The final reply
 must state the actual result using the literal `verify_rebuild: PASS` or
 `verify_rebuild: FAIL`; a successful build alone does not establish a match.
+If a background task finishes after your summary and you reply to that notification, repeat
+the `verify_rebuild: PASS` or `verify_rebuild: FAIL` line in that reply too: the last message
+you send must carry the result, not only point back to an earlier one.
 
 ## When to use this skill
 

@@ -1,4 +1,8 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 # Custom ReduceMax Implementation
 
 This directory contains a custom implementation of the [ONNX ReduceMax](https://onnx.ai/onnx/operators/onnx__ReduceMax.html) operation. The implementation demonstrates how to create custom operators with specialized tiling strategies for different reduction axes, including the case where the reduced axis is the inner-most (contiguous) dimension.
@@ -10,6 +14,8 @@ The custom ReduceMax operation takes the maximum along a given axis of a bfloat1
 - **`reduce_max_axis_2` (Inner-most Dimension)**: Reduces along the inner-most axis (axis 2) of a `[31360, 2, 4]` tensor, taking the max over the contiguous run of elements per output.
 
 Both layouts reduce to the same number of independent outputs (`N = 62720`) and distribute that work across the 16 cores of the 4x4 AIE overlay.
+
+Each subdirectory contains a single model, `ReduceMax_axis_<N>.onnxtxt`, with a standard ONNX `ReduceMax`; it is used both as the CPU reference and for the NPU. The compiler turns it into the `mydomain.myreducemax` custom op using the PDLL pattern `custom_reduce_max/custom_reducemax_match.pdll`, referenced by the `custom_ops_patterns` key of the `vitisai_config.json`. The pattern only matches a reduction over the axis the example implements, with `keepdims=1`. Since opset 18, `axes` is a constant input of `ReduceMax`; the pattern constrains it and keeps the data tensor as the only input of the custom op, so each tiling script implements a fixed reduction axis.
 
 ## Architecture
 
@@ -24,7 +30,7 @@ Both layouts reduce to the same number of independent outputs (`N = 62720`) and 
 
 **Configuration** (`custom_reducemax.yaml`)
    - Links kernel and tiling implementations
-   - Defines the ADF wrapper signature
+   - Points to the PDLL pattern (`custom_reducemax_match.pdll`) that creates the custom op from a stock `ReduceMax`
 
 ## Implementation Details
 

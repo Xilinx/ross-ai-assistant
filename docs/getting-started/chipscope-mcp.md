@@ -83,8 +83,8 @@ Run the built-in `doctor` from the extracted folder against the workspace you wi
 === "Windows"
 
     ```powershell
-    chipscope-mcp.exe version
-    chipscope-mcp.exe doctor --dry-run --dir C:\path\to\workspace
+    .\chipscope-mcp.exe version
+    .\chipscope-mcp.exe doctor --dry-run --dir C:\path\to\workspace
     ```
 
 === "Linux"
@@ -111,7 +111,7 @@ Run `doctor --fix` against the workspace you will open in VS Code:
 === "Windows"
 
     ```powershell
-    chipscope-mcp.exe doctor --fix --dir C:\path\to\workspace
+    .\chipscope-mcp.exe doctor --fix --dir C:\path\to\workspace
     ```
 
 === "Linux"
@@ -167,7 +167,7 @@ Run `doctor --fix` against the workspace you will open in Cursor:
 === "Windows"
 
     ```powershell
-    chipscope-mcp.exe doctor --fix --dir C:\path\to\workspace
+    .\chipscope-mcp.exe doctor --fix --dir C:\path\to\workspace
     ```
 
 === "Linux"
@@ -216,9 +216,17 @@ Note `mcpServers` (not `servers`) — Cursor's config key differs from VS Code's
 
 Open the workspace in Cursor, then enable or start the `chipscope` server from Cursor's MCP settings. Verify with the targeted check:
 
-```bash
-chipscope-mcp doctor --client cursor --dir /path/to/workspace
-```
+=== "Windows"
+
+    ```powershell
+    .\chipscope-mcp.exe doctor --client cursor --dir C:\path\to\workspace
+    ```
+
+=== "Linux"
+
+    ```bash
+    ./chipscope-mcp doctor --client cursor --dir /path/to/workspace
+    ```
 
 ---
 
@@ -265,7 +273,7 @@ Verify the registration, then run the targeted doctor check:
 
     ```bash
     claude mcp list
-    /absolute/path/to/chipscope-mcp doctor --client claude --dir /path/to/workspace
+    /absolute/path/to/chipscope-mcp-onefile-lin64/chipscope-mcp doctor --client claude --dir /path/to/workspace
     ```
 
 ---
@@ -292,7 +300,7 @@ ChipScope MCP writes exported artifacts (eye-scan images, waveform files) under 
   ```bash
   claude mcp add chipscope \
     -e CHIPSCOPE_MCP_OUTPUT_DIR=/absolute/path/to/chipscope-mcp-out \
-    -- /absolute/path/to/chipscope-mcp start
+    -- /absolute/path/to/chipscope-mcp-onefile-lin64/chipscope-mcp start
   ```
 
 ## Verify
@@ -317,7 +325,7 @@ To connect to live hardware, include your server URLs:
 |-------|----------|
 | `doctor --dry-run` fails | Read the `[FAIL]` line and its `Fix:` hint |
 | `cs_server` not found | Add Vivado's `bin` directory to `PATH`, or set `CHIPSCOPE_MCP_CS_SERVER` — see [Settings](#settings) |
-| Which build is installed? | Run `chipscope-mcp version`, or open `build_manifest.json` next to the binary |
+| Which build is installed? | Run `.\chipscope-mcp.exe version` (Windows) or `./chipscope-mcp version` (Linux), or open `build_manifest.json` next to the binary |
 | Client can't start `chipscope` | Confirm the config points at the extracted binary in its permanent location (`chipscope-mcp.exe` on Windows, `chipscope-mcp` on Linux). If you moved or deleted the folder after running `doctor --fix`, rerun it from the new location |
 | Saved files rejected as outside sandbox | Save under the configured output directory — see [Output Files](#output-files) above |
 | No ILA or VIO cores appear | Scan with the matching `.ltx` file for the programmed design |

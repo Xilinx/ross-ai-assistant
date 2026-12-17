@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "default_profile": "r2025b_vmc2026_1",
+  "profiles": {
+    "r2025b_vmc2026_1": {
+      "description": "MATLAB R2025b with Vitis Model Composer 2026.1",
+      "matlab_root": "/absolute/path/to/matlab/R2025b",
+      "vmc_root": "/absolute/path/to/Model_Composer",
+      "vmc_settings_sh": "/absolute/path/to/Model_Composer/settings64.sh",
+      "satk_root": "/absolute/path/to/simulink-agentic-toolkit",
+      "agent": {
+        "preferred": "codex"
+      }
+    }
+  }
+}

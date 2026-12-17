@@ -1,0 +1,952 @@
+{
+  "schema_version": 1,
+  "skill": "vivado-versal-rtl-design-advisories",
+  "generated": "2026-10-09T21:31:16Z",
+  "audience": "customer",
+  "design": {
+    "project": null,
+    "top": "sh_top",
+    "part": "xcvc1902-vsva2197-2MP-e-S",
+    "versal": true,
+    "sources": [
+      "sensor-hub/rtl/sh_acc.v",
+      "sensor-hub/rtl/sh_cplx.v",
+      "sensor-hub/rtl/sh_ctrl.v",
+      "sensor-hub/rtl/sh_dsp.v",
+      "sensor-hub/rtl/sh_legacy.v",
+      "sensor-hub/rtl/sh_line_cnt.vhd",
+      "sensor-hub/rtl/sh_mem.v",
+      "sensor-hub/rtl/sh_rom.v",
+      "sensor-hub/rtl/sh_top.v"
+    ],
+    "synthesis_available": true,
+    "implementation_available": false,
+    "migration_from_usplus": true
+  },
+  "applicability": {
+    "always": true,
+    "dsp": true,
+    "dspcplx": true,
+    "memory": true,
+    "uram": true,
+    "hls": false,
+    "vhdl": true,
+    "fsm": true,
+    "migration": true
+  },
+  "counts": {
+    "HIGH": 8,
+    "MEDIUM": 4,
+    "LOW": 2
+  },
+  "status_counts": {
+    "FINDING": 14,
+    "PASS": 24,
+    "SKIPPED": 3,
+    "NOT_VERIFIED": 2
+  },
+  "gate_pass": false,
+  "review": {
+    "candidates": 15,
+    "confirmed": 15,
+    "rejected": 0,
+    "manual": 0,
+    "rejected_items": []
+  },
+  "checks": [
+    {
+      "id": "VRDA-D1",
+      "category": "dsp",
+      "severity": "HIGH",
+      "title": "Pattern detect coded as if/else instead of an equality expression",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-D2",
+      "category": "dsp",
+      "severity": "HIGH",
+      "title": "Complex multiply split into separately registered real products",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-D3",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Conditional product negation expected to use the DSP58 NEGATE port",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-D4",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Fabric-only arithmetic without a use_dsp control",
+      "detect_mode": "context",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "NOT_VERIFIED",
+      "note": "needs designer intent; no evidence recorded"
+    },
+    {
+      "id": "VRDA-D5",
+      "category": "dsp",
+      "severity": "HIGH",
+      "title": "Inferred and instantiated DSPs mixed in one cascade",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-D6",
+      "category": "dsp",
+      "severity": "HIGH",
+      "title": "DSP58 P output fed back to C with PREG disabled",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-D7",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Counter wider than 48 bits forced into a single DSP",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-D8",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Adder or accumulator forced into a DSP without a functional check",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-D9",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Constant DSP INT8 operands without keep",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-D10",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "HLS DSP58 intrinsic operand wider than the DSP port",
+      "detect_mode": "hls",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "SKIPPED",
+      "note": "not applicable: no HLS C/C++ sources in the design"
+    },
+    {
+      "id": "VRDA-C1",
+      "category": "dspcplx",
+      "severity": "HIGH",
+      "title": "Complex multiply output not registered",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-C2",
+      "category": "dspcplx",
+      "severity": "MEDIUM",
+      "title": "Narrow DSPCPLX removed by optimization",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "0 DSPCPLX in RTL, 0 in the netlist"
+    },
+    {
+      "id": "VRDA-C3",
+      "category": "dspcplx",
+      "severity": "HIGH",
+      "title": "keep_hierarchy on a DSPCPLX module",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-C4",
+      "category": "dspcplx",
+      "severity": "MEDIUM",
+      "title": "DSPCPLX cascade with an undriven or logic-driven C port",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-C5",
+      "category": "dspcplx",
+      "severity": "MEDIUM",
+      "title": "HLS complex DSP chain without the cascade class",
+      "detect_mode": "hls",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "SKIPPED",
+      "note": "not applicable: no HLS C/C++ sources in the design"
+    },
+    {
+      "id": "VRDA-M1",
+      "category": "memory",
+      "severity": "HIGH",
+      "title": "Cascaded UltraRAM with too little read latency",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M2",
+      "category": "memory",
+      "severity": "MEDIUM",
+      "title": "Asymmetric RAM whose size exceeds 32-bit arithmetic",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M3",
+      "category": "memory",
+      "severity": "HIGH",
+      "title": "UltraRAM with byte-write enables coded as read-first or write-first",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M4",
+      "category": "memory",
+      "severity": "HIGH",
+      "title": "Same-address read and write on a true dual-port UltraRAM",
+      "detect_mode": "hls",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M5",
+      "category": "memory",
+      "severity": "HIGH",
+      "title": "True dual-port UltraRAM not coded as NO_CHANGE",
+      "detect_mode": "rtl",
+      "finding_count": 2,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "2 finding(s)"
+    },
+    {
+      "id": "VRDA-M6",
+      "category": "memory",
+      "severity": "MEDIUM",
+      "title": "Multi-URAM memory without ram_decomp = area",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M7",
+      "category": "memory",
+      "severity": "MEDIUM",
+      "title": "UltraRAM read and write paths with different enable or reset",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M8",
+      "category": "memory",
+      "severity": "MEDIUM",
+      "title": "Memory write data computed from the same memory read",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-M9",
+      "category": "memory",
+      "severity": "LOW",
+      "title": "Shallow memory forced into block RAM",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-A1",
+      "category": "carry",
+      "severity": "HIGH",
+      "title": "Legacy CARRY4 or CARRY8 instantiated",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-A2",
+      "category": "carry",
+      "severity": "MEDIUM",
+      "title": "Carry chains dominate the critical paths",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": "VRDA-G1",
+      "status": "FINDING",
+      "note": "same location reported under VRDA-G1"
+    },
+    {
+      "id": "VRDA-S1",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Counter increment placed after the wrap check instead of in else",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-S2",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Very large FSM left on automatic encoding",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-S3",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Control register with no initial value and no reset",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-S4",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Same module name defined in more than one source",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-S5",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Control-set explosion in a replicated design",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "5 control sets"
+    },
+    {
+      "id": "VRDA-S6",
+      "category": "style",
+      "severity": "LOW",
+      "title": "FSM coded as a single clocked process",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-S7",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "HLS function with conditional outputs and no INLINE or PIPELINE",
+      "detect_mode": "hls",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "SKIPPED",
+      "note": "not applicable: no HLS C/C++ sources in the design"
+    },
+    {
+      "id": "VRDA-S8",
+      "category": "style",
+      "severity": "LOW",
+      "title": "VHDL address width that collapses to a null range for depth 1",
+      "detect_mode": "rtl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "checked in RTL; no matching code"
+    },
+    {
+      "id": "VRDA-T1",
+      "category": "timing",
+      "severity": "HIGH",
+      "title": "Unpipelined path to a hard block across the device",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "0 hard-block cell(s); 0 failing path(s) at their interfaces"
+    },
+    {
+      "id": "VRDA-T2",
+      "category": "timing",
+      "severity": "HIGH",
+      "title": "Debug cores or DONT_TOUCH on high-fanout nets during timing closure",
+      "detect_mode": "synth",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-T3",
+      "category": "timing",
+      "severity": "MEDIUM",
+      "title": "I/O delays that ignore an inserted clock buffer",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "0 clock(s) referenced by IO delays; 0 through tool-inserted buffers"
+    },
+    {
+      "id": "VRDA-T4",
+      "category": "timing",
+      "severity": "MEDIUM",
+      "title": "Wide buses causing routing congestion",
+      "detect_mode": "impl",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "NOT_VERIFIED",
+      "note": "agent review"
+    },
+    {
+      "id": "VRDA-T5",
+      "category": "timing",
+      "severity": "MEDIUM",
+      "title": "High-fanout reset without DIRECT_RESET",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "0 net(s) above 10000 loads inspected; 0 reset net(s) flagged"
+    },
+    {
+      "id": "VRDA-T6",
+      "category": "timing",
+      "severity": "MEDIUM",
+      "title": "LOC-constrained registers clocked through an inserted buffer",
+      "detect_mode": "synth",
+      "finding_count": 0,
+      "reported_as": null,
+      "status": "PASS",
+      "note": "0 LOC-fixed register(s); 0 tool-inserted buffer(s) drive them"
+    },
+    {
+      "id": "VRDA-B1",
+      "category": "bram_safety",
+      "severity": "HIGH",
+      "title": "Cascaded, initialized block RAM not validated before hardware",
+      "detect_mode": "synth",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-G1",
+      "category": "migration",
+      "severity": "HIGH",
+      "title": "Migrated design limited by carry chains on critical paths",
+      "detect_mode": "synth",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    },
+    {
+      "id": "VRDA-G2",
+      "category": "migration",
+      "severity": "HIGH",
+      "title": "UltraScale+ primitives instantiated in Versal RTL",
+      "detect_mode": "rtl",
+      "finding_count": 1,
+      "reported_as": null,
+      "status": "FINDING",
+      "note": "1 finding(s)"
+    }
+  ],
+  "findings": [
+    {
+      "id": "VRDA-D1",
+      "category": "dsp",
+      "severity": "HIGH",
+      "title": "Pattern detect coded as if/else instead of an equality expression",
+      "file": "sensor-hub/rtl/sh_dsp.v",
+      "line": 36,
+      "location": "sensor-hub/rtl/sh_dsp.v:36",
+      "snippet": "if (acc == LIMIT)",
+      "context": "\n    always @(posedge clk) begin\n        if (acc == LIMIT)\n            hit <= 1'b1;\n        else\n            hit <= 1'b0;\n    end",
+      "message": "Equality on 'acc' coded as if/else setting 'hit'.",
+      "review_note": "evidence",
+      "fix": "Assign the comparison directly (det <= (p == PATTERN);) so synthesis can map it to the DSP58 PATTERNDETECT logic instead of fabric LUTs.",
+      "fix_snippet": "module mac_det (\n    input  wire               clk,\n    input  wire signed [26:0] a,\n    input  wire signed [23:0] b,\n    output reg  signed [57:0] acc,\n    output reg                hit\n);\n    reg signed [50:0] prod;\n    always @(posedge clk) begin\n        prod <= a * b;\n        acc  <= acc + prod;\n        hit  <= (acc == 58'h0);\n    end\nendmodule",
+      "explanation": "The if/else form is not recognized as a pattern-detect candidate and is built in fabric.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0001",
+        "rule": "d1_pattern_detect_ifelse"
+      },
+      "guide": "resolution/dsp-pattern-detect.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-D1",
+        "public_refs": [
+          "UG901: DSP block inference, pattern detect",
+          "AM004: Pattern detect logic"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-C1",
+      "category": "dspcplx",
+      "severity": "HIGH",
+      "title": "Complex multiply output not registered",
+      "file": "sensor-hub/rtl/sh_cplx.v",
+      "line": 14,
+      "location": "sensor-hub/rtl/sh_cplx.v:14",
+      "snippet": "assign pr = ar_d * br_d - ai_d * bi_d;",
+      "context": "    end\n\n    assign pr = ar_d * br_d - ai_d * bi_d;\n    assign pi = ar_d * bi_d + ai_d * br_d;\nendmodule\n",
+      "message": "Complex product 'pr' is formed combinationally with no output register.",
+      "review_note": "evidence",
+      "fix": "Register the DSPCPLX output (PREG) and add an output register in fabric; budget about 7 cycles of latency for an FFT butterfly instead of 5.",
+      "fix_snippet": "module cplx_comb (\n    input  wire               clk,\n    input  wire signed [17:0] ar, ai, br, bi,\n    output reg  signed [36:0] pr, pi\n);\n    reg signed [17:0] ar_d, ai_d, br_d, bi_d;\n    reg signed [36:0] pr_d, pi_d;\n    always @(posedge clk) begin\n        ar_d <= ar; ai_d <= ai; br_d <= br; bi_d <= bi;\n        pr_d <= ar_d * br_d - ai_d * bi_d;\n        pi_d <= ar_d * bi_d + ai_d * br_d;\n        pr   <= pr_d;\n        pi   <= pi_d;\n    end\nendmodule",
+      "explanation": "An unregistered DSPCPLX output path is too long for typical Versal clock rates.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0004",
+        "rule": "c1_cplx_output_unregistered"
+      },
+      "guide": "resolution/dspcplx-output-register.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-C1",
+        "public_refs": [
+          "AM004: DSPCPLX",
+          "UG1344: DSPCPLX primitive (PREG_RE, PREG_IM)"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-M5",
+      "category": "memory",
+      "severity": "HIGH",
+      "title": "True dual-port UltraRAM not coded as NO_CHANGE",
+      "file": "sensor-hub/rtl/sh_mem.v",
+      "line": 18,
+      "location": "sensor-hub/rtl/sh_mem.v:18",
+      "snippet": "douta <= samples[addra];",
+      "context": "    always @(posedge clk) begin\n        if (wea) samples[addra] <= dina;\n        douta <= samples[addra];\n    end\n    always @(posedge clk) begin\n        if (web) samples[addrb] <= dinb;\n        doutb <= samples[addrb];",
+      "message": "True dual-port UltraRAM 'samples' port reads outside the no-write branch.",
+      "review_note": "evidence",
+      "fix": "Read only when not writing on each port (NO_CHANGE) or set WRITE_MODE_A and WRITE_MODE_B to \"no_change\".",
+      "fix_snippet": "module uram_tdp (\n    input  wire        clk,\n    input  wire        wea, web,\n    input  wire [11:0] addra, addrb,\n    input  wire [71:0] dina, dinb,\n    output reg  [71:0] douta, doutb\n);\n    (* ram_style = \"ultra\" *) reg [71:0] mem [0:4095];\n    always @(posedge clk) begin\n        if (wea) mem[addra] <= dina;\n        else\n            douta <= mem[addra];\n    end\n    always @(posedge clk) begin\n        if (web) mem[addrb] <= dinb;\n        else\n            doutb <= mem[addrb];\n    end\nendmodule",
+      "explanation": "True dual-port UltraRAM only supports NO_CHANGE mode.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0005",
+        "rule": "m5_uram_tdp_mode"
+      },
+      "guide": "resolution/uram-tdp-no-change.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-M5",
+        "public_refs": [
+          "UG901: UltraRAM inference capabilities"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-M5",
+      "category": "memory",
+      "severity": "HIGH",
+      "title": "True dual-port UltraRAM not coded as NO_CHANGE",
+      "file": "sensor-hub/rtl/sh_mem.v",
+      "line": 22,
+      "location": "sensor-hub/rtl/sh_mem.v:22",
+      "snippet": "doutb <= samples[addrb];",
+      "context": "    always @(posedge clk) begin\n        if (web) samples[addrb] <= dinb;\n        doutb <= samples[addrb];\n    end\n\n    (* ram_style = \"block\" *) reg [15:0] cal_tab [0:31];\n    always @(posedge clk) begin",
+      "message": "True dual-port UltraRAM 'samples' port reads outside the no-write branch.",
+      "review_note": "evidence",
+      "fix": "Read only when not writing on each port (NO_CHANGE) or set WRITE_MODE_A and WRITE_MODE_B to \"no_change\".",
+      "fix_snippet": "module uram_tdp (\n    input  wire        clk,\n    input  wire        wea, web,\n    input  wire [11:0] addra, addrb,\n    input  wire [71:0] dina, dinb,\n    output reg  [71:0] douta, doutb\n);\n    (* ram_style = \"ultra\" *) reg [71:0] mem [0:4095];\n    always @(posedge clk) begin\n        if (wea) mem[addra] <= dina;\n        else\n            douta <= mem[addra];\n    end\n    always @(posedge clk) begin\n        if (web) mem[addrb] <= dinb;\n        else\n            doutb <= mem[addrb];\n    end\nendmodule",
+      "explanation": "True dual-port UltraRAM only supports NO_CHANGE mode.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0006",
+        "rule": "m5_uram_tdp_mode"
+      },
+      "guide": "resolution/uram-tdp-no-change.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-M5",
+        "public_refs": [
+          "UG901: UltraRAM inference capabilities"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-T2",
+      "category": "timing",
+      "severity": "HIGH",
+      "title": "Debug cores or DONT_TOUCH on high-fanout nets during timing closure",
+      "file": null,
+      "line": null,
+      "location": "net tap_en",
+      "snippet": "DONT_TOUCH net tap_en with fanout 128",
+      "context": null,
+      "message": "DONT_TOUCH on a net with fanout above 100",
+      "review_note": "evidence",
+      "fix": "Remove debug cores before final timing closure, remove DONT_TOUCH from high-fanout nets, and set CLOCK_BUFFER_TYPE NONE on reset nets that should not get a global buffer.",
+      "fix_snippet": "module ctrl_bcast (\n    input  wire         clk,\n    input  wire         en_in,\n    input  wire [127:0] d,\n    output reg  [127:0] q\n);\n    reg en_r;\n    always @(posedge clk) begin\n        en_r <= en_in;\n        if (en_r) q <= d;\n    end\nendmodule",
+      "explanation": "Debug cores and DONT_TOUCH block the replication and optimization closure needs.",
+      "evidence": {
+        "source": "synth-check",
+        "key": "SYN-0003",
+        "rule": "t2_debug_dont_touch"
+      },
+      "guide": "resolution/debug-cores-closure.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-T2",
+        "public_refs": [
+          "UG908: Debug cores",
+          "UG912: DONT_TOUCH, CLOCK_BUFFER_TYPE"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-B1",
+      "category": "bram_safety",
+      "severity": "HIGH",
+      "title": "Cascaded, initialized block RAM not validated before hardware",
+      "file": null,
+      "line": null,
+      "location": "memory u_rom/lin_reg",
+      "snippet": "16 cascaded RAMB36E5_INT cell(s) (u_rom/lin_reg*) with initial contents; CASCADE_ORDER_A FIRST/LAST/MIDDLE",
+      "context": null,
+      "message": "cascaded block RAM holding initial contents",
+      "review_note": "evidence",
+      "fix": "Before hardware, re-synthesize with CASCADE_HEIGHT 1 on the memory (RTL attribute or XDC property) and compare post-synthesis simulation of both netlists. If behavior changes, keep CASCADE_HEIGHT 1 and contact AMD support.",
+      "fix_snippet": "module coef_rom (\n    input  wire        clk,\n    input  wire [15:0] addr,\n    output reg  [3:0]  dout\n);\n    (* cascade_height = 1 *) reg [3:0] coef [0:65535];\n    initial $readmemh(\"coef.mem\", coef);\n    always @(posedge clk) dout <= coef[addr];\nendmodule",
+      "explanation": "Cascading combined with optimization of initialized RAM contents has caused hardware-only failures.",
+      "evidence": {
+        "source": "synth-check",
+        "key": "SYN-0004",
+        "rule": "b1_bram_cascade_init"
+      },
+      "guide": "resolution/bram-hardware-safety.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-B1",
+        "public_refs": [
+          "UG901: CASCADE_HEIGHT",
+          "UG912: CASCADE_HEIGHT",
+          "UG900: Post-synthesis simulation"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-G1",
+      "category": "migration",
+      "severity": "HIGH",
+      "title": "Migrated design limited by carry chains on critical paths",
+      "file": null,
+      "line": null,
+      "location": "endpoints u_acc/ts_reg[*]",
+      "snippet": "slack -0.765 ns, 10 logic levels, 7 LOOKAHEAD8: u_acc/x_r_reg[0]/C -> u_acc/ts_reg[57]/D (62 failing endpoint(s) on u_acc/ts_reg[*])",
+      "context": null,
+      "message": "migrated design: failing setup paths through LOOKAHEAD8 cells",
+      "review_note": "evidence",
+      "fix": "Restructure the arithmetic on those paths; Versal carry chains need shorter arithmetic depth than the UltraScale+ design used.",
+      "fix_snippet": "module ts_counter (\n    input  wire        clk,\n    input  wire        tick,\n    output reg  [63:0] ts\n);\n    reg [31:0] lo, hi;\n    reg        wrap;\n    always @(posedge clk) begin\n        if (tick) lo <= lo + 32'd1;\n        wrap <= tick && (lo == 32'hFFFF_FFFF);\n        if (wrap) hi <= hi + 32'd1;\n        ts <= {hi, lo};\n    end\nendmodule",
+      "explanation": "Arithmetic depth that met timing with CARRY8 does not with LOOKAHEAD8.",
+      "evidence": {
+        "source": "synth-check",
+        "key": "SYN-0002",
+        "rule": "a2_lookahead_critical"
+      },
+      "guide": "resolution/migration-lookahead-paths.md",
+      "also_matches": [
+        "VRDA-A2"
+      ],
+      "citation": {
+        "advisory": "VRDA-G1",
+        "public_refs": [
+          "UG1273: Migrating to Versal",
+          "UG949: Reducing logic levels"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-G2",
+      "category": "migration",
+      "severity": "HIGH",
+      "title": "UltraScale+ primitives instantiated in Versal RTL",
+      "file": "sensor-hub/rtl/sh_legacy.v",
+      "line": 10,
+      "location": "sensor-hub/rtl/sh_legacy.v:10",
+      "snippet": "DSP48E2 #(",
+      "context": "    output wire [47:0] mp\n);\n    DSP48E2 #(\n        .AREG(1), .BREG(1), .MREG(1), .PREG(1),\n        .USE_MULT(\"MULTIPLY\")\n    ) u_off (\n        .CLK(clk),",
+      "message": "UltraScale+ primitive DSP48E2 ('u_off') instantiated.",
+      "review_note": "evidence",
+      "fix": "Replace them with behavioral RTL, XPMs, or the Versal primitives so synthesis re-infers the Versal resources.",
+      "fix_snippet": "module mul_stage (\n    input  wire        clk,\n    input  wire [26:0] a,\n    input  wire [17:0] b,\n    output reg  [47:0] p\n);\n    reg [26:0] a_r;\n    reg [17:0] b_r;\n    reg [44:0] m_r;\n    always @(posedge clk) begin\n        a_r <= a;\n        b_r <= b;\n        m_r <= a_r * b_r;\n        p   <= {{3{1'b0}}, m_r};\n    end\nendmodule",
+      "explanation": "UltraScale+ primitives are remapped or rejected on Versal, often with worse QoR.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0011",
+        "rule": "g2_usplus_primitives"
+      },
+      "guide": "resolution/migration-usplus-primitives.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-G2",
+        "public_refs": [
+          "UG1273: Migrating to Versal",
+          "UG1344: Versal primitives"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-D3",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Conditional product negation expected to use the DSP58 NEGATE port",
+      "file": "sensor-hub/rtl/sh_dsp.v",
+      "line": 42,
+      "location": "sensor-hub/rtl/sh_dsp.v:42",
+      "snippet": "always @(posedge clk) trim <= neg ? -prod : prod;",
+      "context": "    end\n\n    always @(posedge clk) trim <= neg ? -prod : prod;\n\n    (* use_dsp = \"yes\" *) reg [32:0] csum_dsp;\n    always @(posedge clk) begin\n        csum_dsp <= u + v;",
+      "message": "Select between 'prod' and its negation.",
+      "review_note": "evidence",
+      "fix": "Instantiate DSP58 and drive its NEGATE port when the negation must be absorbed in the DSP; behavioral code builds the negation in fabric.",
+      "fix_snippet": "module neg_mac (\n    input  wire        clk,\n    input  wire        sub,\n    input  wire [26:0] a,\n    input  wire [23:0] b,\n    output wire [57:0] y\n);\n    DSP58 #(\n        .AREG(1), .BREG(1), .MREG(1), .PREG(1),\n        .USE_MULT(\"MULTIPLY\")\n    ) u_mac (\n        .CLK(clk),\n        .A({7'd0, a}),\n        .B(b),\n        .NEGATE({2{sub}}),\n        .OPMODE(9'b000000101),\n        .ALUMODE(4'b0000),\n        .P(y)\n    );\nendmodule",
+      "explanation": "The NEGATE port is not reliably inferred from behavioral code.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0002",
+        "rule": "d3_behavioral_negate"
+      },
+      "guide": "resolution/dsp-negate-port.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-D3",
+        "public_refs": [
+          "AM004: A, B, C, and D ports (NEGATE)",
+          "UG1344: DSP58 primitive"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-D8",
+      "category": "dsp",
+      "severity": "MEDIUM",
+      "title": "Adder or accumulator forced into a DSP without a functional check",
+      "file": "sensor-hub/rtl/sh_dsp.v",
+      "line": 44,
+      "location": "sensor-hub/rtl/sh_dsp.v:44",
+      "snippet": "(* use_dsp = \"yes\" *) reg [32:0] csum_dsp;",
+      "context": "    always @(posedge clk) trim <= neg ? -prod : prod;\n\n    (* use_dsp = \"yes\" *) reg [32:0] csum_dsp;\n    always @(posedge clk) begin\n        csum_dsp <= u + v;\n        csum     <= csum_dsp;\n    end",
+      "message": "'csum_dsp' has use_dsp = \"yes\" but is only added or subtracted.",
+      "review_note": "evidence",
+      "fix": "Re-run post-synthesis functional simulation on that block. If results differ from RTL simulation, remove use_dsp = \"yes\" (adders default to fabric) or set use_dsp = \"no\", and report the mismatch to AMD support.",
+      "fix_snippet": "module sum33 (\n    input  wire        clk,\n    input  wire [31:0] u, v,\n    output reg  [32:0] sum\n);\n    reg [32:0] sum_r;\n    always @(posedge clk) begin\n        sum_r <= u + v;\n        sum   <= sum_r;\n    end\nendmodule",
+      "explanation": "Adder-only DSP mapping has produced results that differ from RTL simulation.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0003",
+        "rule": "d8_adder_use_dsp"
+      },
+      "guide": "resolution/dsp-adder-mapping.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-D8",
+        "public_refs": [
+          "UG901: USE_DSP",
+          "UG900: Post-synthesis functional simulation"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-S1",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Counter increment placed after the wrap check instead of in else",
+      "file": "sensor-hub/rtl/sh_line_cnt.vhd",
+      "line": 25,
+      "location": "sensor-hub/rtl/sh_line_cnt.vhd:25",
+      "snippet": "cnt <= cnt + 1;",
+      "context": "        cnt <= (others => '0');\n      end if;\n      cnt <= cnt + 1;\n    end if;\n  end process;\n\n  line <= cnt;",
+      "message": "Unconditional increment of 'cnt' follows its wrap check (no else).",
+      "review_note": "evidence",
+      "fix": "Move the increment into the else branch of the wrap check.",
+      "fix_snippet": "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n\nentity line_counter is\n  generic (MAX_COUNT : natural := 1079);\n  port (\n    clk  : in  std_logic;\n    line : out unsigned(10 downto 0)\n  );\nend entity;\n\narchitecture rtl of line_counter is\n  signal cnt : unsigned(10 downto 0) := (others => '0');\nbegin\n  process (clk)\n  begin\n    if rising_edge(clk) then\n      if cnt = MAX_COUNT then\n        cnt <= (others => '0');\n      else\n        cnt <= cnt + 1;\n      end if;\n    end if;",
+      "explanation": "The overriding assignment builds extra mux logic that is noticeably larger on Versal.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0008",
+        "rule": "s1_counter_after_if"
+      },
+      "guide": "resolution/vhdl-counter-else.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-S1",
+        "public_refs": [
+          "UG901: HDL coding techniques (counters)"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-S3",
+      "category": "style",
+      "severity": "MEDIUM",
+      "title": "Control register with no initial value and no reset",
+      "file": "sensor-hub/rtl/sh_ctrl.v",
+      "line": 14,
+      "location": "sensor-hub/rtl/sh_ctrl.v:14",
+      "snippet": "reg       frame_vld;",
+      "context": "    localparam IDLE = 2'd0, CAP = 2'd1, DONE = 2'd2;\n    reg [1:0] state;\n    reg       frame_vld;\n\n    always @(posedge clk) begin\n        if (rst) begin\n            state <= IDLE;",
+      "message": "Control register 'frame_vld' has no reset branch and no initial value.",
+      "review_note": "evidence",
+      "fix": "Give the register an initial value or put it under reset; do not rely on the power-up value synthesis chooses.",
+      "fix_snippet": "module pkt_ctrl (\n    input  wire clk,\n    input  wire rst,\n    input  wire start,\n    input  wire busy_in,\n    output reg  out_valid\n);\n    reg pkt_valid;\n    always @(posedge clk) begin\n        if (rst) pkt_valid <= 1'b0;\n        else     pkt_valid <= start & ~busy_in;\n    end\n    always @(posedge clk) begin\n        if (rst) out_valid <= 1'b0;\n        else     out_valid <= pkt_valid;\n    end\nendmodule",
+      "explanation": "Without INIT or reset, synthesis is free to pick any power-up value.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0009",
+        "rule": "s3_ctrl_reg_no_init"
+      },
+      "guide": "resolution/reg-init-reset.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-S3",
+        "public_refs": [
+          "UG901: Register initialization",
+          "UG949: Resets"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-M9",
+      "category": "memory",
+      "severity": "LOW",
+      "title": "Shallow memory forced into block RAM",
+      "file": "sensor-hub/rtl/sh_mem.v",
+      "line": 25,
+      "location": "sensor-hub/rtl/sh_mem.v:25",
+      "snippet": "(* ram_style = \"block\" *) reg [15:0] cal_tab [0:31];",
+      "context": "    end\n\n    (* ram_style = \"block\" *) reg [15:0] cal_tab [0:31];\n    always @(posedge clk) begin\n        if (cal_we) cal_tab[cal_addr] <= cal_din;\n        cal_dout <= cal_tab[cal_addr];\n    end",
+      "message": "32-word memory 'cal_tab' forced to block RAM.",
+      "review_note": "evidence",
+      "fix": "Use ram_style = \"distributed\" (or MEMORY_PRIMITIVE \"distributed\") for shallow memories.",
+      "fix_snippet": "module coef_lut (\n    input  wire        clk,\n    input  wire        we,\n    input  wire [4:0]  addr,\n    input  wire [15:0] din,\n    output reg  [15:0] dout\n);\n    (* ram_style = \"distributed\" *) reg [15:0] lut [0:31];\n    always @(posedge clk) begin\n        if (we) lut[addr] <= din;\n        dout <= lut[addr];\n    end\nendmodule",
+      "explanation": "A shallow memory in block RAM wastes a whole RAMB18/RAMB36.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0007",
+        "rule": "m9_shallow_ram_block"
+      },
+      "guide": "resolution/shallow-ram-style.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-M9",
+        "public_refs": [
+          "UG901: RAM_STYLE"
+        ]
+      }
+    },
+    {
+      "id": "VRDA-S6",
+      "category": "style",
+      "severity": "LOW",
+      "title": "FSM coded as a single clocked process",
+      "file": "sensor-hub/rtl/sh_ctrl.v",
+      "line": 21,
+      "location": "sensor-hub/rtl/sh_ctrl.v:21",
+      "snippet": "case (state)",
+      "context": "            busy  <= 1'b0;\n        end else begin\n            case (state)\n                IDLE: if (start) begin state <= CAP; busy <= 1'b1; end\n                CAP:  if (last) state <= DONE;\n                DONE: begin state <= IDLE; busy <= 1'b0; end\n                default: state <= IDLE;",
+      "message": "State register 'state' is decoded and assigned in one clocked block.",
+      "review_note": "evidence",
+      "fix": "Use a two- or three-process FSM (state register, next-state logic, output logic).",
+      "fix_snippet": "module ctrl_fsm (\n    input  wire clk, rst, start, last,\n    output reg  busy\n);\n    localparam IDLE = 2'd0, RUN = 2'd1, DONE = 2'd2;\n    reg [1:0] state, next_state;\n    always @(posedge clk) begin\n        if (rst) state <= IDLE;\n        else     state <= next_state;\n    end\n    always @(*) begin\n        next_state = state;\n        case (state)\n            IDLE: if (start) next_state = RUN;\n            RUN:  if (last)  next_state = DONE;\n            DONE: next_state = IDLE;\n            default: next_state = IDLE;\n        endcase\n    end\n    always @(posedge clk) begin\n        if (rst) busy <= 1'b0;\n        else     busy <= (next_state == RUN) || (next_state == DONE);\n    end\nendmodule",
+      "explanation": "Separate next-state logic gives more reliable FSM extraction and encoding control.",
+      "evidence": {
+        "source": "rtl-scanner",
+        "key": "RTL-0010",
+        "rule": "s6_single_process_fsm"
+      },
+      "guide": "resolution/fsm-process-style.md",
+      "also_matches": [],
+      "citation": {
+        "advisory": "VRDA-S6",
+        "public_refs": [
+          "UG901: Finite state machines"
+        ]
+      }
+    }
+  ],
+  "report_path": "vivado_agentic_ai_reports/versal-rtl-design-advisories/REPORT.md"
+}

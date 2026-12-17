@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import argparse
 import os
@@ -9,33 +10,18 @@ from pathlib import Path
 import numpy as np
 import onnx
 import onnxruntime as ort
-from onnxruntime_custom_ops import (
-    register_dynamic_custom_ops_to_onnxruntime,
-    vaiml_custom_op_schema,
-)
 from PIL import Image
 
 cwd = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, f"{cwd}/../")
 
 
-ref_onnxtxt = "op_gridsample"
-cop_onnxtxt = "op_mygridsample"
+# A single stock-ONNX model is used both as the CPU reference and for the NPU.
+# No custom-op schema registration is needed: the compiler turns its GridSample
+# into the `mydomain.myGridSample2D` custom op using the PDLL pattern in
+# customop_gridsample2d/customop_gridsample2d_match.pdll.
+model_onnxtxt = "op_gridsample"
 op_name = "GridSample"
-cop_name = ["myGridSample2D"]
-cop_shape = [2, 1]  # in,out
-
-register_dynamic_custom_ops_to_onnxruntime(
-    [
-        vaiml_custom_op_schema(
-            domain="mydomain",
-            name=f"{cop_name[i]}",
-            nb_inputs=cop_shape[0],
-            nb_outputs=cop_shape[1],
-        )
-        for i in range(len(cop_name))
-    ]
-)
 
 
 def cossim(a, b):
@@ -106,20 +92,13 @@ def main():
     output_image_path = f"{cwd}/images_output_temp/"
     os.makedirs(output_image_path, exist_ok=True)
 
-    # Reference model (standard GridSample)
-    ref_onnx = f"{cwd}/{ref_onnxtxt}.onnx"
+    # Standard GridSample model, used for both the CPU and the NPU runs
+    model_onnx = f"{cwd}/{model_onnxtxt}.onnx"
 
-    # Custom op model
-    cop_onnx = f"{cwd}/{cop_onnxtxt}.onnx"
-
-    # Convert text models to binary if needed
-    if os.path.exists(f"{cwd}/{ref_onnxtxt}.onnxtxt"):
-        print(f"Converting {ref_onnxtxt}.onnxtxt to ONNX...")
-        onnxtxt_to_onnx(f"{cwd}/{ref_onnxtxt}.onnxtxt", ref_onnx)
-
-    if os.path.exists(f"{cwd}/{cop_onnxtxt}.onnxtxt"):
-        print(f"Converting {cop_onnxtxt}.onnxtxt to ONNX...")
-        onnxtxt_to_onnx(f"{cwd}/{cop_onnxtxt}.onnxtxt", cop_onnx)
+    # Convert text model to binary if needed
+    if os.path.exists(f"{cwd}/{model_onnxtxt}.onnxtxt"):
+        print(f"Converting {model_onnxtxt}.onnxtxt to ONNX...")
+        onnxtxt_to_onnx(f"{cwd}/{model_onnxtxt}.onnxtxt", model_onnx)
 
     # =========================================================================
     # Run reference model on CPU
@@ -130,7 +109,7 @@ def main():
 
     align_corners = 1  # if you change, you need to change onnxtxt attributes too
 
-    ref_session = ort.InferenceSession(ref_onnx)
+    ref_session = ort.InferenceSession(model_onnx)
     ref_session.get_inputs()[0].shape
     grid_shape = ref_session.get_inputs()[1].shape
     ref_inputs = {
@@ -157,9 +136,8 @@ def main():
 
     output_folder = "outputs"
 
-    # Custom op schema already registered at module level
     onnx_session = ort.InferenceSession(
-        cop_onnx,
+        model_onnx,
         providers=["VitisAIExecutionProvider"],
         provider_options=[
             {

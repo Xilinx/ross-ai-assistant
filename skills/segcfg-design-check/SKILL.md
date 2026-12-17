@@ -4,10 +4,14 @@ description: Run Segmented Configuration DRCs and pr_verify design verification 
 license: MIT
 compatibility: Requires Vivado and routed design checkpoints for pr_verify comparisons.
 metadata:
-   version: "1.0.0"
+   version: "1.0.2"
    stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 Guide the user through running Segmented Configuration DRCs and pr_verify, and generate the corresponding Tcl commands.
 
@@ -70,9 +74,9 @@ Guide the user through running Segmented Configuration DRCs and pr_verify, and g
 | Type of Check | Conditions Required |
 |----------|-------------|
 | Boot path endpoints | The same number of booth paths and end points are required |
-| Boot path settings​  |  Same endpoint type (master/slave)​, Same protocol used​, Same destination ID​, Same slave addresses​ |
-| Boot path routing | Same endpoint location​, Same virtual channel​, Same physical routes |
-| Boot path masters connections​ | The secondary PLD design cannot add new connection from a boot path NMU​ |
+| Boot path settings  |  Same endpoint type (master/slave), Same protocol used, Same destination ID, Same slave addresses |
+| Boot path routing | Same endpoint location, Same virtual channel, Same physical routes |
+| Boot path masters connections | The secondary PLD design cannot add new connection from a boot path NMU |
 | Boot partition IO usage | The secondary PLD design cannot add new IO to banks included in the boot partition. |
 | Boot partition IO usage |     These banks are used for DDRMC and are not reprogrammed with the PLD image |
 

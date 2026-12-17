@@ -2,13 +2,23 @@
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# AIE event trace — compile and runtime options
+# AIE event trace — compile options
+
+## Contents
+
+- Build targets
+- Compile-time (`v++ -c --mode aie`)
+- Port and stream options (GMIO vs PLIO; `num-trace-streams`)
+- System link and package (Versal)
+- System timeline (pointer)
+- Verify compile
+- Runtime settings (pointer)
 
 ## Build targets
 
 **`sw_emu` (`-t sw_emu`) is no longer supported** — new designs **cannot** be built
-targeting software emulation. AIE event trace and profiling compile guidance assumes
-**`-t hw`** (or existing **`hw_emu`** flows where still applicable).
+targeting software emulation. Event trace is a hardware feature: use **`-t hw`**.
+`hw_emu` covers counters only (see `counters_vs_trace.md`).
 
 ## Compile-time (`v++ -c --mode aie`)
 
@@ -27,7 +37,7 @@ xlopt=0
 ```
 
 ```bash
-v++ -c --mode aie --platform <platform.xpfm> \
+v++ -c --mode aie --platform <platform> \
   --config aie_trace.cfg \
   --aie.workdir ./Work \
   --include ./src --include ./src/kernels \
@@ -45,8 +55,8 @@ v++ -c --mode aie --platform <platform.xpfm> \
 | `runtime` | **Required** — trace infrastructure only; pick metrics in `xrt.ini` at run time |
 | `functions`, `functions_partial_stalls`, `functions_all_stalls`, … | **Invalid** — do not use |
 
-Trace metric depth (`functions`, `partial_stalls`, `all_stalls`, …) is selected at
-**runtime** in `[AIE_trace_settings]` — see **`vitis-aie-profile`**.
+Trace metric depth is selected at **run time** in `[AIE_trace_settings]` — see
+`parameter_outline.md`.
 
 ### Port and stream options
 
@@ -60,7 +70,7 @@ resources** (PL logic, NoC/NMU streams, DDR buffer budget).
 | Port | Resource cost | Offload / buffer behavior |
 |------|---------------|---------------------------|
 | **`gmio`** | Uses NoC path; **preserves PL** | DDR event trace buffer only — **no circular buffer**. Trace history is **limited to `buffer_size`**. |
-| **`plio`** | **Consumes PL resources** (streams, width) | DDR event trace buffer can operate as a **circular buffer**, combined with **continuous offload** at runtime to sustain **large trace volumes** over long runs. |
+| **`plio`** | **Consumes PL resources** (streams, width) | DDR buffer can act as a **circular buffer** only with `reuse_buffer=true` and `periodic_offload=true` (run-time `[AIE_trace_settings]`). |
 
 **Decision flow**
 
@@ -68,47 +78,44 @@ resources** (PL logic, NoC/NMU streams, DDR buffer budget).
    trace can still be added. If PL headroom remains and link/route succeeds, **PLIO**
    is an option.
 2. **Trace volume** — If the user needs extended trace history beyond a single DDR
-   buffer fill, recommend **PLIO** (circular buffer + continuous offload configured at
-   runtime via **`vitis-aie-profile`**). If trace fits one buffer, **GMIO** is
-   often sufficient and saves PL.
+   buffer fill, recommend **PLIO** with `reuse_buffer=true` and `periodic_offload=true`
+   (set at run time). If trace fits one buffer, **GMIO** is often sufficient and saves PL.
 3. **Recovery** — If PLIO link fails (NMU exhaustion, timing), try fewer
    `num-trace-streams` first; switch to **GMIO** only when PLIO cannot fit — accepting
    the GMIO buffer-size limit.
 
 #### Trace stream count (`num-trace-streams`)
 
-The number of **output trace streams** added to the AIE should be **enough to offload
-all the desired trace without hitting overruns**. Streams exist to provide sufficient
-**parallel egress bandwidth** for the compile-time trace infrastructure and the
-**runtime trace scope** (which tiles/graphs and metrics are enabled in `xrt.ini`).
+The number of **output trace streams** should be **enough to offload all the desired
+trace without hitting overruns**. Streams provide parallel **egress bandwidth** for the
+compile-time trace infrastructure and the **run-time trace scope** (which tiles/graphs
+and metrics are enabled in `xrt.ini`). The option applies to **GMIO and PLIO** trace.
 
 **Sizing principle:** Use the **minimum stream count that avoids overruns** in a
-representative run. **Additional output trace streams beyond that point only consume
-resources (NMU, PL routing, link pressure) without any benefit** — do not recommend
-max streams “just in case.”
+representative run. Extra streams beyond that point only consume resources (NMU, PL
+routing, link pressure) without benefit — do not recommend max streams “just in case.”
 
-**Example:** A design that only consumes **one AIE column** needs at most **one**
-output event trace stream (`num-trace-streams=1`). Values larger than one provide no
-additional offload capacity for that placement and should not be recommended.
+**Example:** a one-column design starts at `num-trace-streams=1`. The compiler can spread
+one column over two streams, so raise the count if trace drops.
 
 | Situation | Action |
 |-----------|--------|
-| Overruns / black bars / packet drops at runtime | **Increase** `num-trace-streams` and/or `trace-plio-width`; may also need larger `buffer_size` or narrower tile scope |
+| Overruns / black bars / packet drops at runtime | **Increase** `num-trace-streams` and/or `trace-plio-width=128`; fewer tiles per stream. `buffer_size` does not fix dropped packets |
 | Link fails (`CFGEN 83-2251`, NMU exhaustion) | **Decrease** streams until link succeeds (see `compile_failure_recovery.md`) |
 | Test run clean at lower count | **Decrease** to free resources for the application |
-| Single-column design | **`num-trace-streams=1`** — do not exceed one stream |
+| Single-column design | Start at **`num-trace-streams=1`**; increase if trace drops |
 | AIE-ML + PLIO, 16 streams fails link | Stay **&lt; 12** per AR 000036444; find lowest count that still avoids overruns |
 
 | Option | Values | Notes |
 |--------|--------|-------|
-| `event-trace-port` | `gmio` (default), `plio` | See table above — not a universal default. **GMIO:** NoC offload, no circular buffer. **PLIO:** PL cost, circular DDR buffer + continuous offload for large trace. |
-| `num-trace-streams` | 1–16 | **PLIO** output trace streams. Right-size to avoid overruns; extra streams waste resources. Tool default often 16 — reduce if link fails or runtime shows no overruns at lower count. **PLIO + AIE-ML:** avoid 16 if link fails (AR 000036444). |
+| `event-trace-port` | `gmio` (default), `plio` | See table above — not a universal default. **GMIO:** NoC offload, no circular buffer. **PLIO:** PL cost, circular buffer with `reuse_buffer=true` and `periodic_offload=true`. |
+| `num-trace-streams` | 1–16 | Output trace streams for **GMIO or PLIO**. v++ default is 4; raise it if trace drops, reduce if link fails. **PLIO + AIE-ML:** avoid 16 if link fails (AR 000036444). |
 | `trace-plio-width` | 32, 64, 128 | Increase to 128 if trace packets drop (PLIO). |
 | `broadcast-enable-core` | true/false | **true** for aligned kernel start (default in recent tools). |
 | `xlopt` | 0, 1, 2 | **0** for visible kernel names in trace. |
 | `graph-iterator-event` | true/false | Delay trace start by graph iteration when needed. |
 
-### System link and package (Versal)
+## System link and package (Versal)
 
 On **Versal**, `v++ --link` writes a **fixed `.xsa`**. `-o *.xclbin` on the link
 command is valid only for **Zynq-7000 and Zynq UltraScale+ MPSoC** (UG1701
@@ -119,10 +126,10 @@ a following **`v++ --package`** step. `libadf.a` is an input to **both** command
 When the design includes PL kernels and the user wants **PL** on a unified timeline,
 put PL profile options on the **link** command per **`vitis-pl-profile`** (e.g.
 `--profile.data`). They are implemented into the XSA and carried into the xclbin by
-package. **System timeline alignment** stays **runtime-only** (`enable_system_timeline`).
+package.
 
 ```bash
-v++ -l -t hw --platform <platform.xpfm> \
+v++ -l -t hw --platform <platform> \
   --profile.data all:all:all \
   libadf.a <kernel.xo> ... \
   -o binary_container.xsa
@@ -134,36 +141,19 @@ v++ -p -t hw \
   -o binary_container.xclbin
 ```
 
-`--platform` on package is the **linked fixed XSA**, not the original `.xpfm`.
+`--platform` on package is the **linked fixed XSA**, not the original platform.
 `--package.defer_aie_run` keeps the graph from starting at boot, so `xrt.ini`
 capture is not racing an auto-started graph. SD-card / boot-image package options
 are deployment, not trace enablement.
 
-### System timeline (`enable_system_timeline`) — runtime only
+## System timeline
 
-**`enable_system_timeline`** does **not** require compile-time options beyond the
-**normal trace flags** for each domain you capture (AIE `--event-trace`, host trace
-ini, PL `device_trace` / PL build as applicable). Set it in **`[AIE_trace_settings]`**
-at run time:
+The unified host + PL + AIE timeline needs AIE event trace built in (Step A), PL data
+trace on the link (above), and host trace, all captured in the same hardware run.
+`enable_system_timeline` is set in `[AIE_trace_settings]`; see `parameter_outline.md`
+(`enable_system_timeline`) for the key and its prerequisites.
 
-```ini
-[Debug]
-aie_trace=true
-native_xrt_trace=true
-device_trace=fine
-
-[AIE_trace_settings]
-enable_system_timeline=true
-poll_timers_interval_us=50
-max_timer_samples=2000000
-```
-
-XRT then **polls AIE timestamps** during the run (**small additional overhead**) and
-writes alignment data (e.g. `aie_event_timestamps.bin`) so Vitis Analyzer can align
-AIE with host and PL in **post-processing**. See **`vitis-aie-profile`** for full
-runtime recipes.
-
-### Verify compile
+## Verify compile
 
 Dump the **packaged** xclbin (`v++ -p` output). The linked `.xsa` does not contain
 this section.
@@ -173,109 +163,20 @@ xclbinutil --input design.xclbin \
   --dump-section AIE_TRACE_METADATA:JSON:aie_trace_metadata.json
 ```
 
-Check `aiecompiler_options.event_trace` and trace port / stream configuration.
-The expected steps that produce this section are: compile the graph with
-`event-trace=runtime` (writing `libadf.a`), link to a fixed `.xsa`, then package
-that `.xsa` together with `libadf.a`. Do not re-link with `-o *.xclbin`.
+Check `aie_trace_metadata.aiecompiler_options.event_trace` and count the `TraceGMIOs`
+entries for the trace streams. The expected steps that produce this section are: compile
+the graph with `event-trace=runtime` (writing `libadf.a`), link to a fixed `.xsa`, then
+package that `.xsa` together with `libadf.a`. Do not re-link with `-o *.xclbin`.
 
----
+## Runtime settings (pointer)
 
-## Runtime (`xrt.ini`) — after trace-enabled build
-
-### Main switches
-
-```ini
-[Debug]
-aie_trace=true
-```
-
-### `[AIE_trace_settings]` metric scoping
-
-**Graph-based** (all tiles running kernels in a graph):
-
-```
-graph_based_aie_tile_metrics=<graph>:<tile|all>:<metric>
-graph_based_memory_tile_metrics=...
-graph_based_interface_tile_metrics=...
-```
-
-**Tile-based** (array coordinates or ranges). Write the key **once per section**. These
-are alternate value forms, not three lines in one section. To pass more than one, put
-them on that same key separated by `;`.
-
-```
-tile_based_aie_tile_metrics=all:all:<metric>
-```
-
-```
-tile_based_aie_tile_metrics={colMin,rowMin}:{colMax,rowMax}:<metric>
-```
-
-```
-tile_based_aie_tile_metrics={col,row}:<metric>
-```
-
-**Example — bounding box at runtime** (UG1076 Example 4; no recompile when
-`event-trace=runtime`):
-
-```ini
-[AIE_trace_settings]
-tile_based_aie_tile_metrics={4,1}:{6,2}:all_stalls;{4,1}:functions
-```
-
-### Common trace metrics (runtime names)
-
-| Metric | Use |
-|--------|-----|
-| `functions` | Function call/return timeline |
-| `partial_stalls` | Stream, cascade, lock stalls |
-| `all_stalls` | All stall types incl. memory |
-| `all_dma` | Four memory DMA channels |
-| `all_stalls_dma` | Combined stalls + DMA |
-| `s2mm_channels` / `mm2s_channels` | Per-direction DMA detail |
-
-Legacy **runtime** metric names in ini: `partial_stalls` / `all_stalls` (not compile
-options). Older docs may refer to compile-time `functions_partial_stalls` /
-`functions_all_stalls` — those compile values are **no longer valid**; use
-`event-trace=runtime` and set metrics in `xrt.ini`.
-
-### Buffer / offload tuning
-
-```ini
-[AIE_trace_settings]
-buffer_size=8M
-periodic_offload=true
-buffer_offload_interval_us=100
-reuse_buffer=false
-start_type=time
-start_time=0
-```
-
-**PLIO vs GMIO at runtime:** **Continuous offload** (`periodic_offload`) combined with
-the DDR trace buffer is most valuable on **PLIO** builds, where the buffer can act as a
-**circular buffer** and sustain large trace over long runs. On **GMIO**, there is **no
-circular buffer** — history is capped by `buffer_size` regardless of offload settings.
-
-Large designs: increase `buffer_size`; watch XRT warnings about buffer full or
-circular overwrite (`tracedefs.h` AIE trace messages).
-
-### Graph placement bounding box (compile-time, in source)
-
-Restrict where a graph is **placed** — can improve trace routing (UG1079):
-
-```cpp
-mygraph g;
-location_constraint bounding_box(4, 1, 6, 2);
-```
-
-Or constraints JSON via `--aie.constraints=<file>`. This affects **implementation
-placement**, not just which tiles are traced at runtime.
-
----
+Run-time keys (`[Debug] aie_trace`, `[AIE_trace_settings]` metrics, buffer and offload
+tuning, `enable_system_timeline`) are in `parameter_outline.md`. Recipes are in
+`SKILL.md` §6.
 
 ## References
 
-- UG1076 — Event Trace Build Flow, XRT Flow, System Level Trace, Troubleshooting
+- UG1076 — Event Trace Build Flow, XRT Flow, Event Trace Routing, Troubleshooting
 - UG1702 — Using System Trace (`v++ --aie.*`, link `--profile.data`)
 - UG1701 — Linking with the Vitis Integrated Flow (Versal link output is `.xsa`; Zynq link output is `.xclbin`) and Packaging with Vitis and EDF (`v++ -p` writes the xclbin)
-- UG1079 — `location_constraint bounding_box`
+- UG1079 — bounding box placement (see `compile_failure_recovery.md` §4)

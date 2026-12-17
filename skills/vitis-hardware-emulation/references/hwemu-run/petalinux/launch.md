@@ -1,17 +1,14 @@
 ---
 name: hwemu-petalinux-launch
 description: >
-  PetaLinux flow launch (verified on one design) — boot QEMU from the package's sd_card.img and
+  PetaLinux flow launch — boot QEMU from the package's sd_card.img and
   run the app in-guest; capture embedded_run.log. Consumes PACKAGE_DIR and RUN_SCRIPT; HOST_EXE and XCLBIN are asked and checked.
   The package's launch_hw_emu.sh has no -enable-edf.
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # HW Emulation (PetaLinux flow) — Launch the emulation
-
-> **Status: verified on one design** (a makefile-built gmio-to-DDR example on vck190, status PASS,
-> VCD captured). The markers below were confirmed in that run.
 
 The PetaLinux package is self-contained: `PACKAGE_DIR` holds `launch_hw_emu.sh` and
 `sd_card.img`, and `launch_hw_emu.sh` has **no** `-enable-edf` (DRC-14 checks this).
@@ -41,6 +38,8 @@ ls "$S" | grep -qix 'boot.bin' || m+="BOOT.BIN "
 [ -e "$S/Image" ] || m+="Image "
 for f in "<XCLBIN>" "<HOST_EXE>" "<RUN_SCRIPT>"; do [ -e "$S/$(basename "$f")" ] || m+="$(basename "$f") "; done
 [ -z "$m" ] || { echo "NOT IN $S: $m"; exit 1; }
+for f in "<HOST_EXE>" "<RUN_SCRIPT>"; do [ -x "$S/$(basename "$f")" ] || m+="$(basename "$f") "; done
+[ -z "$m" ] || { echo "NOT EXECUTABLE IN $S: $m"; exit 1; }
 echo "OK: BOOT.BIN, Image, $(basename "<XCLBIN>"), $(basename "<HOST_EXE>"), $(basename "<RUN_SCRIPT>") are in the SD image"
 ```
 
@@ -86,8 +85,8 @@ export ENABLE_AIE_DBG_TRACE=true && \
 `launch_hw_emu.sh` takes care of the login (the first login forces a password change, which it
 handles), the mount (`/dev/mmcblk0p1` on `/mnt`, done as root with `sudo su`) and the `cd /mnt`.
 It then runs the `-run-app` value as `./<value>` — **it adds the `./` itself** — so pass only
-the script's file name, with no `mount`, no `cd` and no `./`. Without `-run-app` the launcher
-ends the emulation right after the `cd /mnt`.
+the script's file name, with no `mount`, no `cd` and no `./`. Without `-run-app` the launcher mounts, runs `cd` and `ls`, then gives the guest console to the
+terminal (interactive mode).
 
 **The launch always turns the AIE debug trace on** — no question is asked. The command sets
 `ENABLE_AIE_DBG_TRACE=true`, which writes `<SIM_DIR>/aie_log/` (it can be large for big or long
@@ -103,9 +102,13 @@ The launch runs it by its file name (the launcher turns it into `./<RUN_SCRIPT f
 A reference runner is written for the user when `RUN_SCRIPT` is asked: see
 [runner-reference.md](runner-reference.md).
 
-The pass or fail comes from the host's own `TEST PASSED` / `TEST FAILED` line. The launcher itself
-prints `INFO: Embedded host run completed.` when the run-app command ends, so the script does not
-have to; the launch then exits by itself.
+The pass or fail comes from the host's own `TEST PASSED` / `TEST FAILED` line. The launcher does not
+see the script end: it stops waiting only on `Embedded host run completed`, `TEST PASSED`,
+`TEST FAILED` or QEMU exiting. So the script prints the end marker itself, as the EDF runner does:
+`ERROR: Embedded host run failed, RC=<rc>` when the host's return code is non-zero, then always
+`INFO: Embedded host run completed.` Without it, a host that crashes without `TEST PASSED` or
+`TEST FAILED` leaves `launch_hw_emu.sh` waiting with no limit; only the user stopping it ends it
+(see [../common/monitor.md](../common/monitor.md)).
 
 ## Markers (PetaLinux flow)
 
@@ -113,8 +116,8 @@ Strip ANSI codes first.
 
 | Class | Markers |
 |---|---|
-| **PASS** | `TEST PASSED`, or `INFO: Embedded host run completed.` with no `ERROR: Embedded host run failed` before it. |
-| **App failure** | `ERROR: Embedded host run failed, RC=<rc>`, `terminate called`, `Aborted`, `core dumped`, `No such device`, or `TEST FAILED`. |
+| **PASS** | `TEST PASSED`. `INFO: Embedded host run completed.` with no `ERROR: Embedded host run failed` before it and no `TEST PASSED` / `TEST FAILED` is **PASS, no result marker**: the host exited 0, nothing was checked (see [../../report/report.md](../../report/report.md)). |
+| **App failure** | `ERROR: Embedded host run failed, RC=<rc>`, `ERROR: Embedded host run failed.`, `ERROR: [LAUNCH_EMULATOR] QEMU exited unexpectedly during app run`, `terminate called`, `Aborted`, `core dumped`, `No such device`, or `TEST FAILED`. |
 | **Boot trouble** | `emergency mode`, `Timed out waiting for device`, `Dependency failed`. |
 | **Quiet log** | no new output in `embedded_run.log` for 10 minutes. |
 

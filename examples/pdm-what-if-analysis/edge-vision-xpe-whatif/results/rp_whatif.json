@@ -1,0 +1,2100 @@
+{
+ "schema_version": 1,
+ "variant": "whatif",
+ "generated": "2026-11-13T14:59:36+04:00",
+ "tool": {
+  "name": "PDM",
+  "engine_version": "2026.1",
+  "server_version": "2026.11.1",
+  "built_for": "PDM 2026.1, PDM 2026.2",
+  "requested_engine_version": null,
+  "version_match": true
+ },
+ "source": {
+  "kind": "xpe_import",
+  "path": "input/vivado_timing_closed.xpe",
+  "design": "rave2_ecp_top",
+  "design_state": "routed",
+  "activity_level": "vectorless",
+  "data_version": "2026.1",
+  "reported_total_w": 30.432,
+  "import_warnings": [
+   {
+    "text": "24 clocks implicitly created during import for unclocked logic/IO (one 'Unassigned_Clock' at 750 MHz for axi_dbg_hub logic; 23 DDR/MIPI PHY PLL clock buffers)",
+    "category": "clock_invented",
+    "affects_confidence": true
+   },
+   {
+    "text": "4 DDRMC instances had no name in the export; PDM generated DDRMC_Inst0..3",
+    "category": "renamed",
+    "affects_confidence": false
+   },
+   {
+    "text": "Duplicate record names in the export: 2 BRAM names and 1 DSP name each cover two records with different values; PDM writes by name hit both",
+    "category": "other",
+    "affects_confidence": true
+   }
+  ],
+  "origin": "xpe"
+ },
+ "cost_model": {
+  "seconds_per_point": 0.5078,
+  "points_per_call": 590,
+  "execution_limit_s": 600.0,
+  "grid_points": 55,
+  "measured_pass_seconds": null
+ },
+ "device": {
+  "part": "XC2VE3558-SFVA1440-2MP-E-S",
+  "family": "Versal AI Edge Series Gen 2",
+  "architecture": "Versal",
+  "speed_grade": "2",
+  "temp_grade": "extended",
+  "capability_signature": "aie_ml2/aie_config+bram/bram_config+clock/clock_config+clock/clock_mgr_config+dsp/dsp_config+gtyp/gtyp_config+io/io_config+isp/isp_tile1_config+isp/isp_tile2_config+isp/isp_tile3_config+logic/logic_config+mmi/display_controller_config+mmi/gpu_config+mmi/gt_quad1_config+mmi/gt_quad2_config+noc_ddrmc5/ddrmc_config+noc_ddrmc5/frequency+noc_ddrmc5/noc_config+power_management/clock_domain_power+power_management/potential_savings+ps/asu+ps/fpd_a78_config+ps/fpd_interconnect+ps/lpd_bank502_config+ps/lpd_interconnect+ps/lpd_r52_config+ps/pmc_bank500_config+ps/pmc_bank501_config+ps/pmc_bank503_config+ps/pmc_config+vcu/vcu_config",
+  "power_read_path": "scalar",
+  "total_scope": "die",
+  "split_available": true,
+  "tj_min_c": 0.0,
+  "tj_max_c": 100.0
+ },
+ "baseline": {
+  "total_w": 26.064,
+  "static_w": 7.762,
+  "dynamic_w": 18.302,
+  "tj_c": 100.0,
+  "process": "Typical",
+  "drift_tolerance_w": 0.005,
+  "fingerprint": {
+   "blocks_w": {
+    "LPD (PS)": 1.186,
+    "FPD (PS)": 3.361,
+    "NoC": 1.703,
+    "Clocking": 1.782,
+    "Logic": 0.628,
+    "BRAM": 0.064,
+    "DSP": 0.421,
+    "Interface": 3.3,
+    "Hard MC": 1.315,
+    "GTYP": 1.232,
+    "VCU": 0.859,
+    "ISP": 1.559,
+    "MMI": 0.891
+   },
+   "record_counts": {
+    "ps/pmc_config": 1,
+    "ps/lpd_r52_config": 5,
+    "ps/lpd_interconnect": 1,
+    "ps/asu": 1,
+    "ps/fpd_a78_config": 4,
+    "ps/fpd_interconnect": 1,
+    "ps/pmc_bank500_config": 15,
+    "ps/pmc_bank501_config": 17,
+    "ps/lpd_bank502_config": 12,
+    "ps/pmc_bank503_config": 1,
+    "noc_ddrmc5/frequency": 1,
+    "noc_ddrmc5/ddrmc_config": 4,
+    "noc_ddrmc5/noc_config": 157,
+    "clock/clock_config": 112,
+    "clock/clock_mgr_config": 17,
+    "logic/logic_config": 78,
+    "bram/bram_config": 8,
+    "dsp/dsp_config": 3,
+    "io/io_config": 68,
+    "gtyp/gtyp_config": 2,
+    "aie_ml2/aie_config": 1,
+    "vcu/vcu_config": 2,
+    "isp/isp_tile1_config": 2,
+    "isp/isp_tile2_config": 2,
+    "isp/isp_tile3_config": 2,
+    "mmi/gpu_config": 2,
+    "mmi/gt_quad1_config": 3,
+    "mmi/gt_quad2_config": 3,
+    "mmi/display_controller_config": 1,
+    "power_management/clock_domain_power": 112,
+    "power_management/potential_savings": 50
+   }
+  }
+ },
+ "breakdown": [
+  {
+   "block": "FPD (PS)",
+   "watts": 3.361,
+   "pct_dynamic": 18.4
+  },
+  {
+   "block": "Interface",
+   "watts": 3.3,
+   "pct_dynamic": 18.0
+  },
+  {
+   "block": "Clocking",
+   "watts": 1.782,
+   "pct_dynamic": 9.7
+  },
+  {
+   "block": "NoC",
+   "watts": 1.703,
+   "pct_dynamic": 9.3
+  },
+  {
+   "block": "ISP",
+   "watts": 1.559,
+   "pct_dynamic": 8.5
+  },
+  {
+   "block": "Hard MC",
+   "watts": 1.315,
+   "pct_dynamic": 7.2
+  },
+  {
+   "block": "GTYP",
+   "watts": 1.232,
+   "pct_dynamic": 6.7
+  },
+  {
+   "block": "LPD (PS)",
+   "watts": 1.186,
+   "pct_dynamic": 6.5
+  },
+  {
+   "block": "MMI",
+   "watts": 0.891,
+   "pct_dynamic": 4.9
+  },
+  {
+   "block": "VCU",
+   "watts": 0.859,
+   "pct_dynamic": 4.7
+  },
+  {
+   "block": "Logic",
+   "watts": 0.628,
+   "pct_dynamic": 3.4
+  },
+  {
+   "block": "DSP",
+   "watts": 0.421,
+   "pct_dynamic": 2.3
+  },
+  {
+   "block": "BRAM",
+   "watts": 0.064,
+   "pct_dynamic": 0.3
+  }
+ ],
+ "controls": [
+  {
+   "id": "thermal.tj",
+   "label": "Junction temperature",
+   "block": "Environment",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "bounds",
+   "baseline_index": 4,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 6.868,
+   "stops": [
+    {
+     "x": 25.0,
+     "label": "25 C",
+     "total_w": 19.196,
+     "static_w": 0.895,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 50.0,
+     "label": "50 C",
+     "total_w": 20.098,
+     "static_w": 1.797,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 65.0,
+     "label": "65 C",
+     "total_w": 21.088,
+     "static_w": 2.787,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 85.0,
+     "label": "85 C",
+     "total_w": 23.32,
+     "static_w": 5.019,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 100.0,
+     "label": "100 C",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "Tj forced to 100 C by the import (override mode 'Force Tj'); stops clamped to the device maximum 100 C"
+  },
+  {
+   "id": "process.corner",
+   "label": "Process corner",
+   "block": "Environment",
+   "kind": "segmented",
+   "field_type": "enum",
+   "range_source": "valid_values",
+   "baseline_index": 0,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 5.291,
+   "stops": [
+    {
+     "x": "Typical",
+     "label": "Typical",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": "Maximum",
+     "label": "Maximum",
+     "total_w": 31.355,
+     "static_w": 13.054,
+     "dynamic_w": 18.301
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "Typical, as in the export header"
+  },
+  {
+   "id": "clock.a78_freq",
+   "label": "A78 CPU clock frequency (all 4 clusters)",
+   "block": "FPD (PS)",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "product_decision",
+   "baseline_index": 4,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.867,
+   "stops": [
+    {
+     "x": 1000.0,
+     "label": "1000 MHz",
+     "total_w": 25.197,
+     "static_w": 7.762,
+     "dynamic_w": 17.435
+    },
+    {
+     "x": 1200.0,
+     "label": "1200 MHz",
+     "total_w": 25.397,
+     "static_w": 7.762,
+     "dynamic_w": 17.635
+    },
+    {
+     "x": 1400.0,
+     "label": "1400 MHz",
+     "total_w": 25.597,
+     "static_w": 7.762,
+     "dynamic_w": 17.835
+    },
+    {
+     "x": 1600.0,
+     "label": "1600 MHz",
+     "total_w": 25.797,
+     "static_w": 7.762,
+     "dynamic_w": 18.035
+    },
+    {
+     "x": 1866.648,
+     "label": "1866.65 MHz",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "1866.648 MHz from the import; engine lists no legal range, so only down-clocking stops were measured"
+  },
+  {
+   "id": "ps.a78_load",
+   "label": "A78 CPU load (activity)",
+   "block": "FPD (PS)",
+   "kind": "segmented",
+   "field_type": "enum",
+   "range_source": "valid_values",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 1.28,
+   "stops": [
+    {
+     "x": "Idle - 1%",
+     "label": "Idle - 1%",
+     "total_w": 25.216,
+     "static_w": 7.762,
+     "dynamic_w": 17.454
+    },
+    {
+     "x": "Low - 25%",
+     "label": "Low - 25%",
+     "total_w": 25.631,
+     "static_w": 7.762,
+     "dynamic_w": 17.869
+    },
+    {
+     "x": "Mid - 50%",
+     "label": "Mid - 50%",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": "High - 75%",
+     "label": "High - 75%",
+     "total_w": 26.496,
+     "static_w": 7.762,
+     "dynamic_w": 18.734
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "'Mid - 50%' from the import; stops are the engine's legal list"
+  },
+  {
+   "id": "logic.toggle_rate",
+   "label": "PL logic toggle rate (scale of per-record imported rates)",
+   "block": "Logic",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "product_decision",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.732,
+   "stops": [
+    {
+     "x": 0.5,
+     "label": "x0.5",
+     "total_w": 25.82,
+     "static_w": 7.762,
+     "dynamic_w": 18.057
+    },
+    {
+     "x": 0.75,
+     "label": "x0.75",
+     "total_w": 25.942,
+     "static_w": 7.762,
+     "dynamic_w": 18.179
+    },
+    {
+     "x": 1.0,
+     "label": "x1",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 1.5,
+     "label": "x1.5",
+     "total_w": 26.308,
+     "static_w": 7.762,
+     "dynamic_w": 18.545
+    },
+    {
+     "x": 2.0,
+     "label": "x2",
+     "total_w": 26.552,
+     "static_w": 7.762,
+     "dynamic_w": 18.789
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "x1.0 = the imported per-record toggle rates; each record scaled and clamped to [0,1]"
+  },
+  {
+   "id": "io.toggle_rate",
+   "label": "IO toggle rate (scale of imported rates)",
+   "block": "Interface",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "product_decision",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.234,
+   "stops": [
+    {
+     "x": 0.5,
+     "label": "x0.5",
+     "total_w": 25.987,
+     "static_w": 7.762,
+     "dynamic_w": 18.224
+    },
+    {
+     "x": 0.75,
+     "label": "x0.75",
+     "total_w": 26.025,
+     "static_w": 7.762,
+     "dynamic_w": 18.262
+    },
+    {
+     "x": 1.0,
+     "label": "x1",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 1.5,
+     "label": "x1.5",
+     "total_w": 26.143,
+     "static_w": 7.762,
+     "dynamic_w": 18.38
+    },
+    {
+     "x": 2.0,
+     "label": "x2",
+     "total_w": 26.221,
+     "static_w": 7.762,
+     "dynamic_w": 18.458
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "x1.0 = imported; scaled per record, clamped to [0,1]"
+  },
+  {
+   "id": "io.output_enable_rate",
+   "label": "IO output enable rate (scale of imported rates)",
+   "block": "Interface",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "product_decision",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 1.472,
+   "stops": [
+    {
+     "x": 0.5,
+     "label": "x0.5",
+     "total_w": 25.424,
+     "static_w": 7.762,
+     "dynamic_w": 17.661
+    },
+    {
+     "x": 0.75,
+     "label": "x0.75",
+     "total_w": 25.744,
+     "static_w": 7.762,
+     "dynamic_w": 17.981
+    },
+    {
+     "x": 1.0,
+     "label": "x1",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 1.5,
+     "label": "x1.5",
+     "total_w": 26.48,
+     "static_w": 7.762,
+     "dynamic_w": 18.717
+    },
+    {
+     "x": 2.0,
+     "label": "x2",
+     "total_w": 26.896,
+     "static_w": 7.762,
+     "dynamic_w": 19.133
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "x1.0 = imported; scaled per record, clamped to [0,1] (LPDDR5X pins at 0.5 reach 1.0 at x2)"
+  },
+  {
+   "id": "clock.slice_enable",
+   "label": "Clock slice enable rate (scale of imported rates)",
+   "block": "Clocking",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "product_decision",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.192,
+   "stops": [
+    {
+     "x": 0.5,
+     "label": "x0.5",
+     "total_w": 25.993,
+     "static_w": 7.762,
+     "dynamic_w": 18.23
+    },
+    {
+     "x": 0.75,
+     "label": "x0.75",
+     "total_w": 26.029,
+     "static_w": 7.762,
+     "dynamic_w": 18.266
+    },
+    {
+     "x": 1.0,
+     "label": "x1",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 1.5,
+     "label": "x1.5",
+     "total_w": 26.134,
+     "static_w": 7.762,
+     "dynamic_w": 18.371
+    },
+    {
+     "x": 2.0,
+     "label": "x2",
+     "total_w": 26.185,
+     "static_w": 7.762,
+     "dynamic_w": 18.422
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "x1.0 = imported; scaled per clock, clamped to [0,1]"
+  },
+  {
+   "id": "noc_ddrmc5.bandwidth",
+   "label": "DDRMC read+write bandwidth (scale of imported)",
+   "block": "Hard MC",
+   "kind": "slider",
+   "field_type": "float",
+   "range_source": "product_decision",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.019,
+   "stops": [
+    {
+     "x": 0.5,
+     "label": "x0.5",
+     "total_w": 26.057,
+     "static_w": 7.762,
+     "dynamic_w": 18.295
+    },
+    {
+     "x": 0.75,
+     "label": "x0.75",
+     "total_w": 26.06,
+     "static_w": 7.762,
+     "dynamic_w": 18.298
+    },
+    {
+     "x": 1.0,
+     "label": "x1",
+     "total_w": 26.064,
+     "static_w": 7.762,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": 1.5,
+     "label": "x1.5",
+     "total_w": 26.07,
+     "static_w": 7.762,
+     "dynamic_w": 18.307
+    },
+    {
+     "x": 2.0,
+     "label": "x2",
+     "total_w": 26.076,
+     "static_w": 7.762,
+     "dynamic_w": 18.314
+    }
+   ],
+   "provenance": "imported",
+   "provenance_note": "x1.0 = imported LPDDR5 bandwidths (approx. 3.8-5.0 GB/s per controller)"
+  }
+ ],
+ "combination": {
+  "threshold_w": 0.02,
+  "spot_checks": [
+   {
+    "pair": "logic.toggle_rate x clock.slice_enable",
+    "measured_w": 26.378,
+    "additive_w": 26.378,
+    "interaction_w": 0.0
+   },
+   {
+    "pair": "process.corner x io.output_enable_rate",
+    "measured_w": 30.715,
+    "additive_w": 30.715,
+    "interaction_w": 0.0
+   },
+   {
+    "pair": "ps.a78_load x logic.toggle_rate",
+    "measured_w": 25.509,
+    "additive_w": 25.509,
+    "interaction_w": 0.0
+   },
+   {
+    "pair": "thermal.tj x clock.a78_freq",
+    "measured_w": 20.621,
+    "additive_w": 20.621,
+    "interaction_w": -0.0
+   }
+  ],
+  "clusters": [
+   {
+    "id": "cluster-0",
+    "axes": [
+     "clock.a78_freq",
+     "ps.a78_load"
+    ],
+    "grid": {
+     "0-0": {
+      "total_w": 24.743,
+      "static_w": 7.762,
+      "dynamic_w": 16.98
+     },
+     "0-1": {
+      "total_w": 24.965,
+      "static_w": 7.762,
+      "dynamic_w": 17.203
+     },
+     "0-2": {
+      "total_w": 25.197,
+      "static_w": 7.762,
+      "dynamic_w": 17.435
+     },
+     "0-3": {
+      "total_w": 25.429,
+      "static_w": 7.762,
+      "dynamic_w": 17.666
+     },
+     "1-0": {
+      "total_w": 24.852,
+      "static_w": 7.762,
+      "dynamic_w": 17.09
+     },
+     "1-1": {
+      "total_w": 25.119,
+      "static_w": 7.762,
+      "dynamic_w": 17.356
+     },
+     "1-2": {
+      "total_w": 25.397,
+      "static_w": 7.762,
+      "dynamic_w": 17.635
+     },
+     "1-3": {
+      "total_w": 25.675,
+      "static_w": 7.762,
+      "dynamic_w": 17.913
+     },
+     "2-0": {
+      "total_w": 24.961,
+      "static_w": 7.762,
+      "dynamic_w": 17.199
+     },
+     "2-1": {
+      "total_w": 25.273,
+      "static_w": 7.762,
+      "dynamic_w": 17.51
+     },
+     "2-2": {
+      "total_w": 25.597,
+      "static_w": 7.762,
+      "dynamic_w": 17.835
+     },
+     "2-3": {
+      "total_w": 25.921,
+      "static_w": 7.762,
+      "dynamic_w": 18.159
+     },
+     "3-0": {
+      "total_w": 25.07,
+      "static_w": 7.762,
+      "dynamic_w": 17.308
+     },
+     "3-1": {
+      "total_w": 25.426,
+      "static_w": 7.762,
+      "dynamic_w": 17.664
+     },
+     "3-2": {
+      "total_w": 25.797,
+      "static_w": 7.762,
+      "dynamic_w": 18.035
+     },
+     "3-3": {
+      "total_w": 26.168,
+      "static_w": 7.762,
+      "dynamic_w": 18.405
+     },
+     "4-0": {
+      "total_w": 25.216,
+      "static_w": 7.762,
+      "dynamic_w": 17.454
+     },
+     "4-1": {
+      "total_w": 25.631,
+      "static_w": 7.762,
+      "dynamic_w": 17.869
+     },
+     "4-2": {
+      "total_w": 26.064,
+      "static_w": 7.762,
+      "dynamic_w": 18.301
+     },
+     "4-3": {
+      "total_w": 26.496,
+      "static_w": 7.762,
+      "dynamic_w": 18.734
+     }
+    }
+   },
+   {
+    "id": "cluster-1",
+    "axes": [
+     "clock.slice_enable"
+    ]
+   },
+   {
+    "id": "cluster-2",
+    "axes": [
+     "io.output_enable_rate",
+     "io.toggle_rate"
+    ],
+    "grid": {
+     "0-0": {
+      "total_w": 25.366,
+      "static_w": 7.762,
+      "dynamic_w": 17.603
+     },
+     "0-1": {
+      "total_w": 25.394,
+      "static_w": 7.762,
+      "dynamic_w": 17.631
+     },
+     "0-2": {
+      "total_w": 25.424,
+      "static_w": 7.762,
+      "dynamic_w": 17.661
+     },
+     "0-3": {
+      "total_w": 25.48,
+      "static_w": 7.762,
+      "dynamic_w": 17.717
+     },
+     "0-4": {
+      "total_w": 25.537,
+      "static_w": 7.762,
+      "dynamic_w": 17.774
+     },
+     "1-0": {
+      "total_w": 25.677,
+      "static_w": 7.762,
+      "dynamic_w": 17.914
+     },
+     "1-1": {
+      "total_w": 25.711,
+      "static_w": 7.762,
+      "dynamic_w": 17.948
+     },
+     "1-2": {
+      "total_w": 25.744,
+      "static_w": 7.762,
+      "dynamic_w": 17.981
+     },
+     "1-3": {
+      "total_w": 25.811,
+      "static_w": 7.762,
+      "dynamic_w": 18.048
+     },
+     "1-4": {
+      "total_w": 25.878,
+      "static_w": 7.762,
+      "dynamic_w": 18.115
+     },
+     "2-0": {
+      "total_w": 25.987,
+      "static_w": 7.762,
+      "dynamic_w": 18.224
+     },
+     "2-1": {
+      "total_w": 26.025,
+      "static_w": 7.762,
+      "dynamic_w": 18.262
+     },
+     "2-2": {
+      "total_w": 26.064,
+      "static_w": 7.762,
+      "dynamic_w": 18.301
+     },
+     "2-3": {
+      "total_w": 26.143,
+      "static_w": 7.762,
+      "dynamic_w": 18.38
+     },
+     "2-4": {
+      "total_w": 26.221,
+      "static_w": 7.762,
+      "dynamic_w": 18.458
+     },
+     "3-0": {
+      "total_w": 26.396,
+      "static_w": 7.762,
+      "dynamic_w": 18.633
+     },
+     "3-1": {
+      "total_w": 26.438,
+      "static_w": 7.762,
+      "dynamic_w": 18.675
+     },
+     "3-2": {
+      "total_w": 26.48,
+      "static_w": 7.762,
+      "dynamic_w": 18.717
+     },
+     "3-3": {
+      "total_w": 26.566,
+      "static_w": 7.762,
+      "dynamic_w": 18.803
+     },
+     "3-4": {
+      "total_w": 26.651,
+      "static_w": 7.762,
+      "dynamic_w": 18.888
+     },
+     "4-0": {
+      "total_w": 26.804,
+      "static_w": 7.762,
+      "dynamic_w": 19.041
+     },
+     "4-1": {
+      "total_w": 26.85,
+      "static_w": 7.762,
+      "dynamic_w": 19.087
+     },
+     "4-2": {
+      "total_w": 26.896,
+      "static_w": 7.762,
+      "dynamic_w": 19.133
+     },
+     "4-3": {
+      "total_w": 26.989,
+      "static_w": 7.762,
+      "dynamic_w": 19.226
+     },
+     "4-4": {
+      "total_w": 27.082,
+      "static_w": 7.762,
+      "dynamic_w": 19.319
+     }
+    }
+   },
+   {
+    "id": "cluster-3",
+    "axes": [
+     "logic.toggle_rate"
+    ]
+   },
+   {
+    "id": "cluster-4",
+    "axes": [
+     "noc_ddrmc5.bandwidth"
+    ]
+   },
+   {
+    "id": "cluster-5",
+    "axes": [
+     "process.corner",
+     "thermal.tj"
+    ],
+    "grid": {
+     "0-0": {
+      "total_w": 19.196,
+      "static_w": 0.895,
+      "dynamic_w": 18.301
+     },
+     "0-1": {
+      "total_w": 20.098,
+      "static_w": 1.797,
+      "dynamic_w": 18.301
+     },
+     "0-2": {
+      "total_w": 21.088,
+      "static_w": 2.787,
+      "dynamic_w": 18.301
+     },
+     "0-3": {
+      "total_w": 23.32,
+      "static_w": 5.019,
+      "dynamic_w": 18.301
+     },
+     "0-4": {
+      "total_w": 26.064,
+      "static_w": 7.762,
+      "dynamic_w": 18.301
+     },
+     "1-0": {
+      "total_w": 19.978,
+      "static_w": 1.676,
+      "dynamic_w": 18.301
+     },
+     "1-1": {
+      "total_w": 21.551,
+      "static_w": 3.249,
+      "dynamic_w": 18.301
+     },
+     "1-2": {
+      "total_w": 23.223,
+      "static_w": 4.922,
+      "dynamic_w": 18.301
+     },
+     "1-3": {
+      "total_w": 26.91,
+      "static_w": 8.609,
+      "dynamic_w": 18.301
+     },
+     "1-4": {
+      "total_w": 31.355,
+      "static_w": 13.054,
+      "dynamic_w": 18.301
+     }
+    }
+   }
+  ]
+ },
+ "audit": [
+  {
+   "id": "XPE_REPRO",
+   "status": "REVIEW",
+   "claim": "the model reproduces the export's total (sum of the export's rail powers). It does not: -4.368 W (-14.4%); the largest difference is VCC_FPD, 9.024 W in the export against 6.443 W in PDM, and ~1.4 W sits on rails the export lists but PDM's die total excludes (VCCO_10, USB/MIPI)",
+   "value": {
+    "kind": "pair",
+    "a_label": "export",
+    "a_w": 30.432,
+    "b_label": "model",
+    "b_w": 26.064
+   }
+  },
+  {
+   "id": "RAILS",
+   "status": "REVIEW",
+   "claim": "PDM's own rail table (voltage x total current) against the export's rail sum",
+   "value": {
+    "kind": "pair",
+    "a_label": "PDM rails",
+    "a_w": 27.335,
+    "b_label": "export rails",
+    "b_w": 30.432
+   }
+  },
+  {
+   "id": "DSP_REOPEN",
+   "status": "REVIEW",
+   "claim": "two powered DSP records share one name, so a toggle-rate write by name sets both. Every number reported here was measured on the model as imported, which still matches the checkpoint saved right after the import",
+   "value": {
+    "kind": "watts",
+    "w": 26.064
+   }
+  },
+  {
+   "id": "thermal.tj",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 6.868,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "process.corner",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 5.291,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "clock.a78_freq",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.867,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "ps.a78_load",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 1.28,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "logic.toggle_rate",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.732,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "io.toggle_rate",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.234,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "io.output_enable_rate",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 1.472,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "clock.slice_enable",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.192,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "noc_ddrmc5.bandwidth",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.019,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "bram.toggle_rate",
+   "status": "DEAD",
+   "claim": "BRAM toggle sweep moved nothing",
+   "value": {
+    "kind": "watts",
+    "w": 0.0
+   }
+  },
+  {
+   "id": "dsp.toggle_rate",
+   "status": "DEAD",
+   "claim": "DSP toggle sweep (writable records only) moved nothing",
+   "value": {
+    "kind": "watts",
+    "w": 0.0
+   }
+  },
+  {
+   "id": "IMP",
+   "status": "OK",
+   "claim": "model still matches the import after every sweep (total, per-block watts and record counts)",
+   "value": {
+    "kind": "watts",
+    "w": 26.064
+   }
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "Worst-case silicon at Tj 100 C",
+   "total_w": 31.355,
+   "static_w": 13.054,
+   "dynamic_w": 18.301,
+   "settings": {
+    "process.corner": "Maximum",
+    "thermal.tj": 100.0
+   },
+   "source": "PDM-calculated"
+  },
+  {
+   "name": "Worst-case silicon at Tj 85 C",
+   "total_w": 26.91,
+   "static_w": 8.609,
+   "dynamic_w": 18.301,
+   "settings": {
+    "process.corner": "Maximum",
+    "thermal.tj": 85.0
+   },
+   "source": "PDM-calculated"
+  },
+  {
+   "name": "A78 at 1.4 GHz, Low load",
+   "total_w": 25.273,
+   "static_w": 7.762,
+   "dynamic_w": 17.51,
+   "settings": {
+    "clock.a78_freq": 1400.0,
+    "ps.a78_load": "Low - 25%"
+   },
+   "source": "PDM-calculated"
+  },
+  {
+   "name": "A78 at 1.0 GHz, Idle",
+   "total_w": 24.743,
+   "static_w": 7.762,
+   "dynamic_w": 16.98,
+   "settings": {
+    "clock.a78_freq": 1000.0,
+    "ps.a78_load": "Idle - 1%"
+   },
+   "source": "PDM-calculated"
+  }
+ ],
+ "advisor": [
+  {
+   "control_id": "thermal.tj",
+   "change": "100 C -> 25 C",
+   "delta_w": -6.868,
+   "new_total_w": 19.196,
+   "rebuild": false,
+   "note": "operating point: needs a far better thermal solution; leakage dominates the change"
+  },
+  {
+   "control_id": "thermal.tj",
+   "change": "100 C -> 85 C",
+   "delta_w": -2.744,
+   "new_total_w": 23.32,
+   "rebuild": false,
+   "note": "operating point: a realistic cooling improvement"
+  },
+  {
+   "control_id": "clock.a78_freq",
+   "change": "1866.648 MHz -> 1000 MHz",
+   "delta_w": -0.867,
+   "new_total_w": 25.197,
+   "rebuild": true,
+   "note": "PS clock configuration change (CIPS/boot config regenerated)"
+  },
+  {
+   "control_id": "ps.a78_load",
+   "change": "Mid - 50% -> Idle - 1%",
+   "delta_w": -0.848,
+   "new_total_w": 25.216,
+   "rebuild": false,
+   "note": "software workload change; no FPGA re-implementation"
+  },
+  {
+   "control_id": "io.output_enable_rate",
+   "change": "x1.0 -> x0.5",
+   "delta_w": -0.64,
+   "new_total_w": 25.424,
+   "rebuild": true,
+   "note": "mostly LPDDR5X DQ pins; tied to memory traffic pattern"
+  },
+  {
+   "control_id": "logic.toggle_rate",
+   "change": "x1.0 -> x0.5",
+   "delta_w": -0.244,
+   "new_total_w": 25.82,
+   "rebuild": true,
+   "note": "design activity change"
+  },
+  {
+   "control_id": "io.toggle_rate",
+   "change": "x1.0 -> x0.5",
+   "delta_w": -0.077,
+   "new_total_w": 25.987,
+   "rebuild": true,
+   "note": "design activity change"
+  },
+  {
+   "control_id": "clock.slice_enable",
+   "change": "x1.0 -> x0.5",
+   "delta_w": -0.071,
+   "new_total_w": 25.993,
+   "rebuild": true,
+   "note": "more clock gating in the design"
+  },
+  {
+   "control_id": "noc_ddrmc5.bandwidth",
+   "change": "x1.0 -> x0.5",
+   "delta_w": -0.007,
+   "new_total_w": 26.057,
+   "rebuild": true,
+   "note": "halved DDR traffic"
+  }
+ ],
+ "gaps": [
+  {
+   "what": "VCCINT voltage level",
+   "reason": "vccint_voltage is read-only on this import; the write raised 'Cannot change read-only property' and the value stayed 'Mid - 0.8V'",
+   "values_tried": [
+    "Low - 0.7V"
+   ],
+   "watts_at_baseline": null
+  },
+  {
+   "what": "PL clock clkout4_primitive_1 (400 MHz, largest logic clock domain)",
+   "reason": "its source is an MMCM, which the clock edit does not accept as a legal source ('Value for [source] is outside the valid range'); setting a legal source would detach it from the MMCM permanently, so the PL clock was not swept. The A78 CPU clock is offered as the clock lever instead",
+   "values_tried": [
+    300.0
+   ],
+   "watts_at_baseline": 0.395
+  },
+  {
+   "what": "BRAM toggle rate",
+   "reason": "dead control: x0.5..x2 moved the total by 0.000 W; the 2 duplicate-named BRAM records were excluded from writes",
+   "values_tried": [
+    0.5,
+    0.75,
+    1.0,
+    1.5,
+    2.0
+   ],
+   "watts_at_baseline": 0.064
+  },
+  {
+   "what": "DSP toggle rate",
+   "reason": "the powered DSP records share one name and cannot be written independently. The remaining record is unclocked and draws 0 W, so the control is dead",
+   "values_tried": [
+    0.5,
+    0.75,
+    1.0,
+    1.5,
+    2.0
+   ],
+   "watts_at_baseline": 0.421
+  },
+  {
+   "what": "ISP",
+   "reason": "populated but exposes no writable fields",
+   "watts_at_baseline": 1.559
+  },
+  {
+   "what": "NoC, GTYP, VCU, MMI, LPD (PS) settings",
+   "reason": "writable fields exist but were not swept in this run (mostly enumerated configuration, not operating point); their power is held at the imported value",
+   "watts_at_baseline": 5.871
+  },
+  {
+   "what": "AIE-ML v2 static power",
+   "reason": "the array draws 1.736 W static with 0 W dynamic; powering it down would change the baseline the export describes, so it was not varied",
+   "watts_at_baseline": 1.736
+  },
+  {
+   "what": "Logic toggle-rate records excluded",
+   "reason": "imported values outside the legal range [0,1] cannot be written back, so these records are held at their imported value in every sweep: clkx5_wiz_0_clk_out1 (out_of_range 1.024), i2s_bclk LUTs (out_of_range 2.0)",
+   "watts_at_baseline": null
+  },
+  {
+   "what": "IO toggle-rate records excluded",
+   "reason": "held at imported value in every sweep: I2S_RI_sclk (read_only), SPI_RI_BOOTROM_io0_io (out_of_range 2.4222), SPI_RI_BOOTROM_io1_io (out_of_range 2.4222), SPI_RI_BOOTROM_sck_io (out_of_range 2.2679), SPI_RI_BOOTROM_ss_io[0] (out_of_range 1.6716), mipi_dphy_if_0_clk_p (out_of_range 1.0002), mipi_dphy_if_0_data_p<0:3> (out_of_range 1.0002)",
+   "watts_at_baseline": null
+  }
+ ],
+ "assumptions": [
+  {
+   "tag": "default",
+   "text": "Output folder pdm-what-if-analysis/ in the working directory",
+   "effect": "none on power"
+  },
+  {
+   "tag": "default",
+   "text": "Operating point kept exactly as imported: Typical process, Tj forced to 100 C, VCCINT Mid 0.8 V",
+   "effect": "baseline 26.064 W"
+  },
+  {
+   "tag": "default",
+   "text": "Activity settings swept as a uniform scale (x0.5, x0.75, x1, x1.5, x2) of each record's imported value, clamped to [0,1]",
+   "effect": "keeps the design's per-record activity profile; x2 saturates records already above 0.5"
+  },
+  {
+   "tag": "default",
+   "text": "Junction temperature stops 25/50/65/85/100 C, clamped to the device maximum 100 C",
+   "effect": "none above 100 C is reported"
+  },
+  {
+   "tag": "default",
+   "text": "A78 clock stops 1000-1866.648 MHz (down-clocking only); the engine lists no legal range for this field",
+   "effect": "no over-clock points"
+  },
+  {
+   "tag": "default",
+   "text": "Interaction threshold 0.02 W; drift tolerance 0.005 W (values are rounded on read)",
+   "effect": "pairs interacting above 0.02 W are gridded, others added"
+  },
+  {
+   "tag": "default",
+   "text": "No power budget was given, so no pass/fail verdict is drawn",
+   "effect": "none"
+  }
+ ],
+ "rails": {
+  "available": true,
+  "consolidation": "SoC Mode",
+  "characteristics": {
+   "columns": [
+    "name",
+    "voltage",
+    "min_voltage",
+    "max_voltage",
+    "step_load_percent",
+    "static_current",
+    "dynamic_current",
+    "total_current",
+    "power_up_current",
+    "power_rail_group"
+   ],
+   "rows": [
+    [
+     "VCCO_503",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.005,
+     0.006,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCO_500",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.018,
+     0.019,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCO_501",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.006,
+     0.006,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCAUX_SMON",
+     1.5,
+     1.455,
+     1.545,
+     1.0,
+     0.001,
+     0.0,
+     0.001,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCC_FUSE",
+     1.8,
+     1.745,
+     1.854,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     ""
+    ],
+    [
+     "VCC_MIPI",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.0,
+     0.066,
+     0.067,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCIO_MIPI",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.093,
+     0.093,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCC_LPD",
+     0.8,
+     0.775,
+     0.906,
+     0.33,
+     0.274,
+     1.483,
+     1.757,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCO_502",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.022,
+     0.022,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCAUX_LPD",
+     1.5,
+     1.455,
+     1.545,
+     1.0,
+     0.001,
+     0.064,
+     0.065,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCC_FPD",
+     0.8,
+     0.775,
+     0.906,
+     0.33,
+     3.171,
+     4.882,
+     8.054,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_USB2",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.0,
+     0.006,
+     0.006,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_PAUX",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_USB3",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.003,
+     0.029,
+     0.032,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCIO_USB2",
+     3.3,
+     3.135,
+     3.465,
+     1.0,
+     0.0,
+     0.013,
+     0.013,
+     0.0,
+     "3V3_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCREG_USB2",
+     3.3,
+     3.135,
+     3.465,
+     1.0,
+     0.0,
+     0.017,
+     0.017,
+     0.0,
+     "3V3_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCIO_PAUX",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.012,
+     0.012,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCIO_USB3",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.001,
+     0.109,
+     0.109,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCAUX",
+     1.5,
+     1.455,
+     1.545,
+     0.33,
+     0.296,
+     1.465,
+     1.761,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCCAUX_PLL",
+     1.5,
+     1.455,
+     1.545,
+     1.0,
+     0.014,
+     0.0,
+     0.014,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCC_SOC",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.959,
+     4.084,
+     5.043,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_IO",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.516,
+     0.844,
+     1.361,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_MMD",
+     0.88,
+     0.836,
+     0.924,
+     1.0,
+     0.519,
+     2.747,
+     3.267,
+     0.0,
+     "0V88_SOC (Digital)"
+    ],
+    [
+     "VCCINT",
+     0.8,
+     0.775,
+     0.825,
+     0.25,
+     2.105,
+     2.497,
+     4.602,
+     0.0,
+     "0V8 (Digital)"
+    ],
+    [
+     "VCC_RAM",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.038,
+     0.126,
+     0.164,
+     0.0,
+     "0V8 (Digital)"
+    ],
+    [
+     "VCCO 1.2V",
+     1.2,
+     1.14,
+     1.26,
+     1.0,
+     0.006,
+     0.002,
+     0.008,
+     0.0,
+     "1V2_VCCO (Digital)"
+    ],
+    [
+     "VCCO 1.1V",
+     1.1,
+     1.045,
+     1.155,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "1V1_VCCO (Digital)"
+    ],
+    [
+     "VCCO 1.0V",
+     1.0,
+     0.95,
+     1.05,
+     1.0,
+     0.041,
+     1.289,
+     1.331,
+     0.0,
+     "1V0 (Digital)"
+    ],
+    [
+     "VCCO 3.3V",
+     3.3,
+     3.135,
+     3.465,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "3V3_VCCO (Digital)"
+    ],
+    [
+     "VCCO 2.5V",
+     2.5,
+     2.375,
+     2.625,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "2V5_VCCO (Digital)"
+    ],
+    [
+     "VCCO 1.8V",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.004,
+     0.001,
+     0.005,
+     0.0,
+     "1V8_VCCO (Digital)"
+    ],
+    [
+     "VGTYP_AVCC",
+     0.92,
+     0.892,
+     0.948,
+     0.0,
+     0.036,
+     0.315,
+     0.35,
+     0.0,
+     "0V92 (Analog)"
+    ],
+    [
+     "VGTYP_AVTT",
+     1.2,
+     1.164,
+     1.236,
+     0.0,
+     0.019,
+     0.514,
+     0.533,
+     0.0,
+     "1V2 (Analog)"
+    ],
+    [
+     "VGTYP_AVCCAUX",
+     1.5,
+     1.455,
+     1.545,
+     0.0,
+     0.0,
+     0.005,
+     0.005,
+     0.0,
+     "1V5 (Analog)"
+    ],
+    [
+     "VCC_AIE",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     2.411,
+     0.0,
+     2.411,
+     0.0,
+     "0V8_AIE (Digital)"
+    ],
+    [
+     "VCC_BATT",
+     1.5,
+     1.2,
+     1.5,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     ""
+    ]
+   ]
+  },
+  "delivery": {
+   "columns": [
+    "name",
+    "schematic_name",
+    "combined_rails",
+    "sequence",
+    "voltage",
+    "ac_ripple",
+    "dc",
+    "dynamic_current",
+    "step_current",
+    "total_current",
+    "power_delivery_supply_current",
+    "power_delivery_margin_percent",
+    "cap_330uf",
+    "cap_100uf",
+    "cap_47uf",
+    "cap_22uf",
+    "cap_10uf",
+    "cap_1uf"
+   ],
+   "rows": [
+    [
+     "1V8_VCCO_SOC (Digital)",
+     "",
+     "VCCO_503, VCCO_500, VCCO_501, VCCIO_MIPI, VCCO_502, VCCIO_PAUX, VCCIO_USB3",
+     "SOC/1",
+     1.8,
+     "+/-4%",
+     "+/-1%",
+     0.265,
+     0.265,
+     0.267,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "3V3_VCCO_SOC (Digital)",
+     "",
+     "VCCIO_USB2, VCCREG_USB2",
+     "SOC/2",
+     3.3,
+     "+/-2%",
+     "+/-1%",
+     0.031,
+     0.031,
+     0.031,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "1V0 (Digital)",
+     "",
+     "VCCO 1.0V",
+     "SOC/3",
+     1.0,
+     "+/-2%",
+     "+/-1%",
+     1.289,
+     1.289,
+     1.331,
+     0.0,
+     0.0,
+     0,
+     1,
+     1,
+     0,
+     2,
+     0
+    ],
+    [
+     "1V2_VCCO (Digital)",
+     "",
+     "VCCO 1.2V",
+     "SOC/3",
+     1.2,
+     "+/-2%",
+     "+/-1%",
+     0.002,
+     0.002,
+     0.008,
+     0.0,
+     0.0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    [
+     "0V8_SOC (Digital)",
+     "",
+     "VCC_MIPI, VCC_LPD, VCC_FPD, VCC_USB2, VCC_PAUX, VCC_USB3, VCC_SOC, VCC_IO",
+     "SOC/4",
+     0.8,
+     "+/-17mV",
+     "+/-1%",
+     11.395,
+     3.828,
+     16.32,
+     0.0,
+     0.0,
+     1,
+     1,
+     2,
+     0,
+     2,
+     0
+    ],
+    [
+     "0V88_SOC (Digital)",
+     "",
+     "VCC_MMD",
+     "SOC/5",
+     0.88,
+     "+/-2%",
+     "+/-1%",
+     2.747,
+     2.747,
+     3.267,
+     0.0,
+     0.0,
+     1,
+     1,
+     3,
+     0,
+     3,
+     0
+    ],
+    [
+     "1V5_SOC (Digital)",
+     "",
+     "VCCAUX_SMON, VCCAUX_LPD, VCCAUX, VCCAUX_PLL",
+     "SOC/5",
+     1.5,
+     "+/-2%",
+     "+/-1%",
+     1.529,
+     0.548,
+     1.841,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "1V8_VCCO (Digital)",
+     "",
+     "VCCO 1.8V",
+     "PL/1",
+     1.8,
+     "+2/-4%",
+     "+/-1%",
+     0.001,
+     0.001,
+     0.005,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "0V8 (Digital)",
+     "",
+     "VCCINT, VCC_RAM",
+     "PL/2",
+     0.8,
+     "+/-17mV",
+     "+/-1%",
+     2.623,
+     0.666,
+     4.766,
+     0.0,
+     0.0,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ],
+    [
+     "0V92 (Analog)",
+     "",
+     "VGTYP_AVCC",
+     "PL/3",
+     0.92,
+     "+/-2%",
+     "+/-1%",
+     0.315,
+     0.0,
+     0.35,
+     0.0,
+     0.0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    [
+     "1V5 (Analog)",
+     "",
+     "VGTYP_AVCCAUX",
+     "PL/4",
+     1.5,
+     "+/-2%",
+     "+/-1%",
+     0.005,
+     0.0,
+     0.005,
+     0.0,
+     0.0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     1
+    ],
+    [
+     "1V2 (Analog)",
+     "",
+     "VGTYP_AVTT",
+     "PL/5",
+     1.2,
+     "+/-2%",
+     "+/-1%",
+     0.514,
+     0.0,
+     0.533,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1
+    ],
+    [
+     "0V8_AIE (Digital)",
+     "",
+     "VCC_AIE",
+     "AIE",
+     0.8,
+     "+/-17mV",
+     "+/-1%",
+     0.0,
+     0.0,
+     2.411,
+     0.0,
+     0.0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  "note": ""
+ }
+}

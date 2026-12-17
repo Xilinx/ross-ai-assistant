@@ -80,10 +80,34 @@ echo "  dest     = $DEST_DIR"
 SETUP_HELPER="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/setup_yocto_env.sh"
 
 mkdir -p "$DEST_DIR"
-CDPATH= cd -- "$DEST_DIR"
+CDPATH= cd -P -- "$DEST_DIR"
+
+# The launcher searches upward for .repo/repo/main.py. Seed a nested
+# checkout with the repo implementation so init cannot select the parent.
+if [[ ! -f .repo/repo/main.py && "$PWD" != / ]]; then
+  ancestor=$(dirname -- "$PWD")
+  while :; do
+    if [[ -f "$ancestor/.repo/repo/main.py" ]]; then
+      mkdir -p .repo
+      if [[ -e .repo/repo || -L .repo/repo ]]; then
+        echo "ERROR: incomplete repo implementation in $PWD/.repo/repo" >&2
+        exit 1
+      fi
+      cp -a -- "$ancestor/.repo/repo" .repo/
+      echo "Initialized a separate repo launcher in $PWD/.repo"
+      break
+    fi
+    [[ "$ancestor" == / ]] && break
+    ancestor=$(dirname -- "$ancestor")
+  done
+fi
 
 if ! "$REPO_BIN" init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" -m "$MANIFEST_FILE"; then
   echo "ERROR: repo init failed; check the error above or pass -b <branch> explicitly." >&2
+  exit 1
+fi
+if [[ ! -f .repo/manifest.xml || ! -f .repo/repo/main.py ]]; then
+  echo "ERROR: repo init did not initialize a client in $PWD" >&2
   exit 1
 fi
 if [[ "$MANIFEST_BRANCH" == HEAD ]]; then
@@ -93,5 +117,13 @@ fi
 "$REPO_BIN" sync -j"$(nproc)"
 
 echo "Sources ready in: $(pwd)"
-printf "Next (in the shell that will run Yocto commands): source %q %q %q\n" \
-  "$SETUP_HELPER" "$(pwd -P)/edf-init-build-env" "$(pwd -P)/build"
+case "${MANIFEST_FILE##*/}" in
+  default-obmc*.xml)
+    printf 'Next: cd %q and source ./setup with the requested machine and build directory %q.\n' \
+      "$PWD/sources/openbmc" "$PWD/build"
+    ;;
+  *)
+    printf "Next (in the shell that will run Yocto commands): source %q %q %q\n" \
+      "$SETUP_HELPER" "$PWD/edf-init-build-env" "$PWD/build"
+    ;;
+esac

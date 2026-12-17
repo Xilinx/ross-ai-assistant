@@ -18,8 +18,11 @@ catalog IPs it names) and its option value lists, then scores each CED:
   text        word overlap between the request and the CED's name, description and keywords
 
 and writes the ranking with a verdict per CED: STRONG (supported, coverage >= 0.8), PARTIAL
-(supported, coverage >= 0.4), WEAK. Requests that name an IP's example design are reported as
-IP_EXAMPLE with the catalog IP, for ipiasm::example_reference. Prints one line per result.
+(supported, coverage >= 0.4), WEAK. Without a board, CEDs whose support is open (board-based, no
+board chosen) rank below the supported ones and above the unsupported ones. Requests that name
+an IP's example design are reported as IP_EXAMPLE with the catalog IP, for
+ipiasm::example_reference. Prints one line per result; a CED whose support is open or false ends
+its line with support_reason="<why>".
 """
 import argparse
 import importlib.util
@@ -56,7 +59,8 @@ FUNCTIONS = [
     (r'\bila\b', ['axis_ila']),
     (r'\bzynq ?ultrascale\+?|\bmpsoc\b|\bkria\b|\bk26\b|\bk24\b', ['zynq_ultra_ps_e']),
     (r'\bzynq[- ]?7000\b|\bzynq-?7\b', ['processing_system7']),
-    (r'\bversal\b|\bcips\b', ['versal_cips']),
+    # Versal Gen 2 parts configure the processing system with ps_wizard instead of CIPS.
+    (r'\bversal\b|\bcips\b|\bps[ _]?wizard\b', ['versal_cips', 'ps_wizard']),
     (r'\bnoc\b', ['axi_noc']),
     (r'\bai ?engine\b|\baie\b', ['ai_engine']),
     (r'\bemc\b|\bflash\b', ['axi_emc']),
@@ -254,7 +258,11 @@ def main():
             'search': 'ced-skill' if entry else 'local',
             'automation_rules': rules, 'repo': ced.get('repo'),
         })
-    results.sort(key=lambda r: (-r['score'], r['ced'] or ''))
+    # Without a board, a board-based CED's support is open (None) and Vivado may refuse to
+    # instantiate it on the part, so it ranks below every CED that lists the part. With a board
+    # set, support is never open and the order stays by score alone.
+    tier = {True: 0, None: 1, False: 2}
+    results.sort(key=lambda r: (0 if a.board else tier[r['supported']], -r['score'], r['ced'] or ''))
     example = None
     if EXAMPLE_REQUEST.search(a.text or ''):
         named = [g[0] for g in wanted_ips(a.text) if g]
@@ -271,7 +279,8 @@ def main():
     for r in results[:3]:
         print(f'CED {r["verdict"]} {r["ced"]} score={r["score"]} supported={"?" if r["supported"] is None else int(r["supported"])} '
               f'covered={",".join(r["covered"]) or "-"} missing={",".join(r["missing"]) or "-"} '
-              f'options={json.dumps(r["options"], separators=(",", ":"))[:160]}')
+              f'options={json.dumps(r["options"], separators=(",", ":"))[:160]}'
+              + ('' if r['supported'] else f' support_reason={json.dumps(r["support_reason"])}'))
     if best and best['verdict'] == 'STRONG':
         print(f"NEXT: puts [ipiasm::ced_reference {best['ced']} {os.path.dirname(os.path.abspath(a.out))} "
               "{<option> <value>}], write ced_checklist.json from the request and the board's reference "

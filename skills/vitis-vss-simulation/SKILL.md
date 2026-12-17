@@ -8,13 +8,17 @@ description: >
 license: MIT
 metadata:
   stage: beta
-  version: "1.3.0"
+  version: "1.3.3"
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 # vitis-vss-simulation
 
 You are the **top-level coordinator** for running VSS (Vitis Subsystem)
-simulation on AIE (+ PL) designs. Nothing is compiled or linked here: the user
+simulation on AIE (+ PL) designs. The AIE graph is not compiled and the `.vss` is not linked here: the user
 supplies an existing `hw`-target AIE `Work` directory (`WORK_DIR`) and an
 already-generated `.vss` (`VSS`). You orchestrate the bundled stages in the order
 of the flow table below; you do not re-implement their logic yourself.
@@ -60,7 +64,7 @@ Subsystem" section of UG1701.
 ### Every request is a full run
 
 There are no partial runs. Every request runs the whole flow from STEP 0 to STEP 8, even when
-only one input changed (a testbench edit, a new golden file, a recompiled `WORK_DIR`).
+only one input changed (a testbench edit, a new golden file, a recompiled `WORK_DIR`; the `.vss` must be re-linked from it first, which is done outside this skill).
 STEP 2 overwrites an existing Vivado project in `COMPILED_OUT_DIRECTORY` (its `.sim` folder, with the
 old `simulate.log` and `output.txt`, is recreated); to keep the earlier results, use a new directory.
 Files outside the project folder stay: `aiesim_options.txt` and the earlier report
@@ -74,7 +78,7 @@ hardware emulation instead of this skill.
 
 ### Not built yet?
 
-This skill compiles and links nothing, and it does not write testbenches. If the
+This skill does not compile the AIE graph or link the `.vss`, and it does not write testbenches. If the
 user has no compiled `hw` AIE build (`WORK_DIR`), no `.vss` (`VSS`), or no
 testbench (`TB_TOP`, `TB_TOP_MODULE` and any `TB_SOURCES`), tell them to produce
 those first (compile the AIE graph with target `hw`, generate the `.vss`

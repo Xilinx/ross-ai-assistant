@@ -1,4 +1,8 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 # AIE API Reference (detailed)
 
 A detailed reference for the AIE API (`aie::` namespace, from
@@ -23,11 +27,12 @@ It also covers **data-movement / shuffle / de-interleave** primitives
 (pooling, conv, stride-2 resample) where the output straddles even/odd lanes or
 a tap is not vector-aligned. It also covers the **matrix-multiply** primitive
 `aie::mmul` (GEMM / matmul / linear / 1x1-conv), which is the one non-vector
-datapath here. The structure is generic and can be extended to other op
-families.
+datapath here. It also covers the **MX6 / MX9 block-floating-point** API
+(`aie::block_vector`, fifo streams, MX `mmul`). The structure is generic
+and can be extended to other op families.
 
 This reference is part of the `/vai-custom-op` skill (kernel authoring, see Phase 2c)
-and complements `/vai-aie-compiler-oriented-optimizations` (compiler/pipelining
+and complements `/vai-aie-compiler-optimizations` (compiler/pipelining
 hints). It is not an exhaustive signature dump -- for the full overload set of
 any primitive, [discover it from the headers](#if-its-not-here-discover-from-the-headers).
 
@@ -35,7 +40,7 @@ any primitive, [discover it from the headers](#if-its-not-here-discover-from-the
 
 ## How to use this reference
 
-1. Start from your **math pattern**, not an API name -> [Pattern -> API](#pattern--api).
+1. Start from your **math pattern**, not an API name -> [Pattern -> API](#pattern---api).
 2. Confirm dtype support / vectorization / accumulator in the
    [API catalog](#api-catalog).
 3. Sanity-check against the [precision & vectorization rules](#precision--vectorization-rules).
@@ -92,7 +97,7 @@ Generic rules that decide *how* you call these primitives, independent of family
   load + a `vshift`, so it is not free. Where possible, keep the base
   vector-aligned and derive shifted lanes with `shuffle_*` from vectors you have
   already loaded, or lay out an L1 scratch with a left pad so the shifted base
-  stays aligned (see the [de-interleave example](#windowed--strided-de-interleave-examples)).
+  stays aligned (see the [de-interleave example](#windowed--strided-de-interleave-example)).
 
 ---
 
@@ -116,6 +121,8 @@ Map the math you need to the idiomatic primitive. (`acc` = `aie::accum<accfloat,
 | **shifted / halo tap** (offset not vector-aligned) | **`aie::load_unaligned_v<N>(ptr)`** or `shuffle_*` of a loaded vec | `load_v` at a misaligned addr (reads wrong data) |
 | **shift lanes by n, fill vacated lanes** (pad/halo carry) | **`aie::shuffle_up_fill(v, fill, n)` / `shuffle_down_fill`** | scratch store at +/-1 offset (unaligned) |
 | **pad sentinel** for max/min windows (`-inf`/`+inf`) | **`aie::broadcast<bf16,N>((bfloat16)-3.0e38f)`** | per-lane scalar store of the pad |
+| **bf16/fp32 -> MX6/MX9** | **`acc.from_vector(v); acc.to_vector<mx6>()`** after `aie::set_rounding(...)` | manual exponent/mantissa bit packing |
+| **MX GEMM tile** | **MX6: `aie::mmul<4,16,16,mx6,mx6>` + `.mul(a, aie::op_transpose(b))`; MX9: raw `mac_4x16_16x16T` with shuffled operands, B from two `v128mx9` halves (shuffled once and reused across A tiles; `aie::mmul<4,16,16,mx9,mx9>` re-shuffles B every call)** | decode to float, then bf16 `mmul` |
 
 ---
 
@@ -279,6 +286,25 @@ the L2->L1 DMA (one `load_v` each); cap live accumulators at ~4 and loop
 sub-blocks rather than growing them; roll the reduction loop
 (`#pragma clang loop unroll(disable)`) to keep operand loads out of the stack;
 fold bias as one extra reduction tile `mac`'d against a constant-`1.0` operand.
+
+---
+
+## MX (block floating point) primitives
+
+Only on targets with MX hardware. MX types have **no elementwise API** -- everything else goes through
+the accumulator. Format, layout rules and optimization techniques: kernel skill
+section 14.
+
+| API | what | notes | header |
+|---|---|---|---|
+| `aie::block_vector<T,N>` (`T` = `mx6`, `mx9`) | MX vector, N/16 blocks | `size()`, `blocks()`, `memory_bytes()` are constexpr; `.to_native()` -> `v128mx6` etc.; no `v[i]` | `block_vector.hpp` |
+| `acc.from_vector(v)` + `acc.to_vector<mx6>()` | encode float/bf16 -> MX | 64 lanes per op; uses the global rounding mode (reset = floor), so call `aie::set_rounding` first. Raw: `to_v64mx6(v64accfloat)`, `to_v64mx9` | `accum.hpp` |
+| `aie::accum<accfloat,N> acc(bv)` | decode MX -> fp32 | **MX6: do not use** (fails to link). Decode as `X x I^T` with your own MX identity B | `detail/*/accum.hpp` |
+| `fifo_state_t f; f.pos = 0; fifo_ld_fill(p,f); v = fifo_ld_pop(p,f);` (`p` a `v64mx9_unaligned*` / `v128mx6_unaligned*`) | fifo load | the way to load MX; `fifo_ld_pop_{1d,2d,3d}_byte` for strided tiles | `block_vector.hpp` |
+| `aie::block_vector_output_buffer_stream<T,N> wr(p); wr << bv;` | fifo store | flushes at scope exit. Raw: `fifo_st_push(p,v,f)` + **`fifo_st_flush(p,f)` after every push** (required for MX9, safe for MX6). **For MX9 use the raw form** -- the mx9 stream wrote register-image bytes | `block_vector.hpp` |
+| `bv.extract<M>(i)` / `bv.insert(i, sub)` / `::concat(a,b)` | partition moves | 64-lane MX6 pieces can't be fifo-loaded; extract them from `v128mx6` | `block_vector.hpp` |
+| `aie::mmul<4,16,16,mx6,mx6>` / `<8,16,16,mx6,mx6>` / `<4,16,16,mx9,mx9>` | `C(4x16 or 8x16 fp32) = A x B^T` | `.mul/.mac(a, aie::op_transpose(b))`; A = `block_vector<mx6,64/128>` or `block_vector<mx9,64>`, B = `block_vector<mx*,256>`; 1024 MACs/instr. The `mx9` form shuffles A and B inside every call (5 shuffles per MMUL); use the raw intrinsic to reuse a shuffled B | `detail/*/mmul_mx_mx.hpp` |
+| `mul/mac/msc_4x16_16x16T`, `mac_..._conf`, `addmac_..._conf` | raw MX MMUL | `_conf(A, B, acc, zero_acc, sub_mul, sub_acc)`; `addmac` adds a second acc (bias). MX9 operands must be pre-shuffled (`shuffle(a, T64_4x2)`, `shuffle(b0, b1, T64_8x2_lo/_hi)`) | intrinsics |
 
 ---
 

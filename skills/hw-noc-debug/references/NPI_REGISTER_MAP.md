@@ -12,8 +12,10 @@ SPDX-License-Identifier: MIT
 > interpretation from this file.
 
 > **Use this file only for:** understanding register layout, checking offsets
-> mentioned in design collateral, and interpreting `findings[].error_registers`
-> when `sysdbg_noc(..., verbose=true)` is saved for extra context.
+> mentioned in design collateral, and interpreting `result.issues[].error_registers`
+> (a list keyed by `register_name`, with `raw_value` and `active_bits`) or, for
+> modules-only findings, `result.modules[].properties[]`, when
+> `sysdbg_noc(..., verbose=true)` is saved for extra context.
 
 ## Register Offset Summary
 
@@ -82,15 +84,18 @@ Or by running `report_noc -json` (built-in Vivado 2026.1+ command).
 
 **Address:** Base + offset (NMU: +0x30, NSU: +0x44)
 
-**Bits:**
-- Bit 0: First error captured
-- Bit 1-31: Various error types
+**Bits:** one read bit and one write bit per error family. Take the names from the
+analyzer, never from a bit number. For example NMU `axi_rules_rd` is bit 0 and
+`axi_rules_wr` is bit 16. Families and their rules: [NOC1_AXI_RULES.md](NOC1_AXI_RULES.md).
 
 **Write-1-to-clear:** Writing 0xFFFFFFFF clears all bits
 
-**Critical:** NoC captures **only the first error** until ISR cleared.
+**Critical:** `REG_1ST_ERR_NUM` and `REG_1ST_ERR_INFO_*` (NSU: `REG_ERR_LOG_INFO_*`) hold
+**only the first error** until ISR is cleared. ISR bits are sticky and accumulate per
+family, so ISR can show a family the latched error does not explain. That is another,
+unlatched violation.
 
-In `sysdbg_noc` output, ISR data appears in `findings[].isr.active_bits`.
+In `sysdbg_noc` output, ISR data appears in `result.issues[].isr.active_bits` (and as the keys of `result.modules[].properties[REG_ISR].details`).
 
 ---
 
@@ -98,7 +103,7 @@ In `sysdbg_noc` output, ISR data appears in `findings[].isr.active_bits`.
 
 **CRITICAL: NMU and NSU use DIFFERENT bit field layouts!**
 
-`sysdbg_noc` decodes these automatically into `findings[].err_num.decode`.
+`sysdbg_noc` decodes these automatically into `result.issues[].err_num.decode`.
 
 **NMU Layout:**
 ```

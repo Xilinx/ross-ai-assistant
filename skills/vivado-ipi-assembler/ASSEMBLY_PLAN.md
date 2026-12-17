@@ -212,7 +212,12 @@ each role's `role`, `apply_via`, `requested` and `sha256` so the plan compiles o
 The compiler fails with `PROVEN_CONFIG_FAIL` when that file exists but is not referenced,
 when it or a cell changed or disagrees with the embedded cells,
 when a proven dict is not applied verbatim, or when a proven role is created without
-provenance. Values are changed by re-proving in scratch, never by editing the plan.
+provenance. Values are changed by re-proving in scratch, never by editing the plan or
+`proven_ip_config.json`: export the fixed cell to a new fragment name and rerun
+`proven_to_plan.py` (build-stages.md step 5) to regenerate the merged file and the plan. If
+the fragment you are replacing proved more than one role, export every role it held, not
+only the one you fixed; `proven_to_plan.py` keeps only the roles in the fragments you list,
+so leaving one out drops it from the merged proof.
 
 ## Allowed operation types
 
@@ -325,11 +330,30 @@ Run the reviewed initial stage to verify the existing BD and its declared board
 checks before selecting later stages. This records only those actual checks; it
 does not adopt unverified cell, connection or address state as completed work.
 
-Completion is keyed by canonical plan hash, raw plan-file SHA-256/path (managed
-execution), project directory/name, BD identity, Vivado release, part, board part,
-and loaded library signatures. The CLI-generated script carries source-hash and
-stage headers, checked before sourcing; the plan is hashed before compilation,
-after compilation, and after execution. Changes invalidate all prior completion.
+Completion is keyed by the plan file's path (managed execution), project
+directory/name, BD identity, Vivado release, part, board part, and loaded library
+signatures; a change to any of them invalidates all prior completion. The
+CLI-generated script carries source-hash and stage headers, checked before sourcing;
+the plan is hashed before compilation, after compilation, and after execution.
+
+**Editing the plan during a build.** Each completed stage is recorded with a digest
+of the plan's environment check and every compiled operation up to the end of that
+stage, and each operation that ran with a digest of its compiled body and accepted
+results. A later call compares them with the plan as it is now:
+
+| Edit | Result |
+|---|---|
+| Formatting, or an operation of a stage that has not run | Built stages stay complete; run the stage |
+| The operation that failed, or operations added to the failed stage | The failed stage reruns in place |
+| An operation that already ran in the failed stage, changed or removed | `PLAN_EDIT_FAIL`, naming the operations |
+| An operation of a completed stage, changed or removed | That stage and every later one are no longer complete: `PLAN_PREREQUISITE_FAIL:<stage> requires <prior>, and this design's <first changed> stage was built from an earlier version of the plan` |
+| Operations added to a completed stage | That stage may be run again in place; rerun each later stage after it |
+
+Nothing undoes what an operation built, so the two refusals have two repairs: restore
+the operations (the stages count as built again), or build the edited plan in a new
+project from its first stage. A plan the checker refuses runs nothing and leaves the
+built stages as they are in that Vivado session. The `check_window_reachability`
+operation the plan checker derives is not part of a stage's digest.
 Repository/board-content changes outside these identities are not automatically
 fingerprinted; record those fingerprints in the authoritative plan and rerun
 affected feasibility/readback checks. `begin_design` clears in-memory completion on
@@ -341,7 +365,9 @@ plan and the per-operation captures) with the completion exactly as that call le
 including completion a failure wiped. When a named stage starts with no matching
 in-memory completion, for example in a new Vivado session, it resumes the
 `completed_stages` of the **newest** receipt for that plan, and only if that receipt
-records the same plan hash, plan path/SHA-256, DesignSpec SHA-256 and context. Older
+records the same plan path, stage names and context; each resumed stage is then held to
+its recorded digest (`stage_prefix`, `stage_ran`) by the rules above. A receipt without
+those fields resumes only the exact plan and DesignSpec it was written for. Older
 receipts are never merged in. An unreadable newest receipt counts as a wipe. When
 `plan_execution_status` observes a changed plan, spec or context, it writes an
 `*.invalidated.result.tcldict` receipt so no later process resumes the discarded
@@ -398,6 +424,7 @@ checks were inferred. Native validation and all final contract gates still apply
 | `compiled_artifact`, `compilation_cache_hit` | Actual compiled Tcl file and whether it was reused after integrity verification |
 | `skipped_operations` | Previously successful CONFIG calls verified unchanged during this invocation |
 | `plan_hash`, `context` | Canonical hash and observed context when available |
+| `stage_prefix`, `stage_ran` | Digest each completed stage was built under; per stage, the digest of each operation that ran |
 
 Every managed invocation archives its result before returning, including compiler,
 operation and preflight failures. A later call never overwrites earlier evidence.

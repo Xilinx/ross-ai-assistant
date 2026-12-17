@@ -170,6 +170,8 @@ class StructuredSession:
         command = ('set __ipcfg_request_seq ' + str(self.native_serial) + '\n' + prefix + '\nset __ipcfg_reply '
                    + expression + '\nset __ipcfg_reply_seq ' + str(self.native_serial)
                    + '\nputs "__IPCFG__[binary encode base64 -maxlen 0 [encoding convertto utf-8 $__ipcfg_reply]]"')
+        if self.ended:
+            raise ValueError(self.ended)
         started = time.monotonic()
         result = await self.upstream.call_tool('vivado_execute', {'session_id': self.sid, 'command': command})
         data = payload(result)
@@ -184,8 +186,27 @@ class StructuredSession:
         output = data.get('output', '')
         matches = re.findall(r'__IPCFG__([A-Za-z0-9+/=]+)', output)
         if result.isError or data.get('exit_code', 0) != 0 or not matches:
-            raise ValueError('NATIVE_ERROR: ' + output[-700:] + '; evidence=' + str(path))
+            raise ValueError(self.native_failure(data, output, path))
         return base64.b64decode(matches[-1]).decode()
+
+    # Set once Vivado has exited under this session: every later native call fails with it.
+    ended = None
+
+    def native_failure(self, data, output, path):
+        """The error text for a failed native call; marks the session ended when Vivado exited.
+
+        A failed call's reason is in the server's `error` and `recovery_hint` when `output` is
+        empty. Forwarding only `output` turned a Vivado crash into "NATIVE_ERROR: ;" in the IP
+        configurator's copy of this code, and Gemma 4 retried 150 times on a session that no
+        longer existed (DSP Macro, 2026-11-29)."""
+        detail = output[-700:] or ' '.join(str(data.get(k) or '') for k in ('error', 'recovery_hint')).strip()[-900:]
+        if data.get('error_type') == 'VIVADO_EXITED':
+            self.ended = ('SESSION_ENDED: Vivado exited while it ran a configurator command, so this session '
+                          'is gone and nothing more can run in it. Call vivado_start for a new session, then '
+                          'begin again; if the crash followed a selection, choose differently. Server: '
+                          + detail + '; evidence=' + str(path))
+            return self.ended
+        return 'NATIVE_ERROR: ' + detail + '; evidence=' + str(path)
 
     DETACHED_WAIT_SECONDS = 900
     DETACHED_POLL_SECONDS = 5
@@ -215,6 +236,8 @@ class StructuredSession:
                                   'detached_evidence': str(evidence), 'result': result.model_dump(mode='json')})
         output = data.get('output', '')
         matches = re.findall(r'__IPCFG__([A-Za-z0-9+/=]+)', output)
+        if data.get('error_type') == 'VIVADO_EXITED':
+            raise ValueError(self.native_failure(data, output, path))
         if result.isError or not matches:
             raise ValueError('NATIVE_ERROR: detached command did not complete: '
                              + output.split('__IPCFG_FAILED__')[-1][-600:] + '; evidence=' + str(path))

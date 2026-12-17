@@ -1,0 +1,480 @@
+{
+  "schema_version": 1,
+  "generated": "2026-09-28T14:00:00+04:00",
+  "tool": {
+    "name": "PDM",
+    "engine_version": "2026.2.0",
+    "requested_engine_version": null,
+    "version_match": true
+  },
+  "source": {
+    "kind": "part_selection",
+    "path": null,
+    "part_requested": "VP1702",
+    "origin": "part"
+  },
+  "cost_model": {
+    "seconds_per_point": 2.638,
+    "points_per_call": 110,
+    "execution_limit_s": 600.0,
+    "grid_points": 24,
+    "measured_pass_seconds": 63.3
+  },
+  "scenarios": [],
+  "advisor": [],
+  "gaps": [
+    {
+      "what": "cpm5_config",
+      "reason": "populated but exposes no writable fields",
+      "watts_at_baseline": null
+    },
+    {
+      "what": "Embedded processor block (R3)",
+      "reason": "the engine reports no block that models it on this part",
+      "values_tried": [],
+      "watts_at_baseline": null
+    }
+  ],
+  "assumptions": [],
+  "device": {
+    "part": "XCVP1702-VSVA3340-2LP-E-S",
+    "family": "Versal Premium Series",
+    "architecture": "Versal",
+    "capability_signature": "bram/bram_config+clock/clock_config+io/io_config+logic/logic_config",
+    "power_read_path": "scalar",
+    "total_scope": "die",
+    "split_available": true,
+    "tj_min_c": 0.0,
+    "tj_max_c": 100.0,
+    "sku_lock": {
+      "base_device": {
+        "value": "XCVP1702",
+        "source": "user"
+      },
+      "package": {
+        "value": "VSVA3340",
+        "source": "user"
+      },
+      "speed_grade": {
+        "value": "-2LP",
+        "source": "user_confirmed"
+      },
+      "temp_grade": {
+        "value": "E",
+        "source": "user_confirmed"
+      }
+    }
+  },
+  "baseline": {
+    "total_w": 71.052,
+    "static_w": 20.259,
+    "dynamic_w": 50.793,
+    "tj_c": 100.0,
+    "process": "Typical",
+    "drift_tolerance_w": 0.005,
+    "fingerprint": {
+      "blocks_w": {
+        "logic": 12.5,
+        "io": 9.1
+      },
+      "record_counts": {
+        "logic/logic_config": 379,
+        "io/io_config": 72
+      }
+    }
+  },
+  "breakdown": [
+    {
+      "block": "logic",
+      "watts": 12.5,
+      "pct_dynamic": 24.6
+    },
+    {
+      "block": "io",
+      "watts": 9.1,
+      "pct_dynamic": 17.9
+    }
+  ],
+  "controls": [
+    {
+      "id": "logic.toggle_rate",
+      "label": "Logic toggle rate",
+      "block": "logic",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 0,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 2.348,
+      "stops": [
+        {
+          "x": 0.019,
+          "label": "0.019",
+          "total_w": 71.052,
+          "static_w": 19.895,
+          "dynamic_w": 51.157
+        },
+        {
+          "x": 0.1,
+          "label": "0.1",
+          "total_w": 71.9,
+          "static_w": 20.132,
+          "dynamic_w": 51.768
+        },
+        {
+          "x": 0.25,
+          "label": "0.25",
+          "total_w": 73.4,
+          "static_w": 20.552,
+          "dynamic_w": 52.848
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "io.output_load",
+      "label": "IO output load",
+      "block": "io",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 1,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 1.9,
+      "stops": [
+        {
+          "x": 5,
+          "label": "5",
+          "total_w": 70.2,
+          "static_w": 19.656,
+          "dynamic_w": 50.544
+        },
+        {
+          "x": 10,
+          "label": "10",
+          "total_w": 71.052,
+          "static_w": 19.895,
+          "dynamic_w": 51.157
+        },
+        {
+          "x": 15,
+          "label": "15",
+          "total_w": 72.1,
+          "static_w": 20.188,
+          "dynamic_w": 51.912
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "thermal.tj",
+      "label": "Junction temperature",
+      "block": "Environment",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 3,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 11.0,
+      "stops": [
+        {
+          "x": 25,
+          "label": "25 C",
+          "total_w": 60.052,
+          "static_w": 9.3,
+          "dynamic_w": 50.752
+        },
+        {
+          "x": 50,
+          "label": "50 C",
+          "total_w": 62.9,
+          "static_w": 11.2,
+          "dynamic_w": 51.7
+        },
+        {
+          "x": 75,
+          "label": "75 C",
+          "total_w": 66.4,
+          "static_w": 14.6,
+          "dynamic_w": 51.8
+        },
+        {
+          "x": 100,
+          "label": "100 C",
+          "total_w": 71.052,
+          "static_w": 20.259,
+          "dynamic_w": 50.793
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no operating condition supplied"
+    },
+    {
+      "id": "process.corner",
+      "label": "Process corner",
+      "block": "Environment",
+      "kind": "segmented",
+      "field_type": "string",
+      "range_source": "valid_values",
+      "baseline_index": 0,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 2.4,
+      "stops": [
+        {
+          "x": "Typical",
+          "label": "Typical",
+          "total_w": 71.052,
+          "static_w": 20.259,
+          "dynamic_w": 50.793
+        },
+        {
+          "x": "Maximum",
+          "label": "Maximum",
+          "total_w": 73.452,
+          "static_w": 22.659,
+          "dynamic_w": 50.793
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no operating condition supplied"
+    }
+  ],
+  "combination": {
+    "threshold_w": 0.1,
+    "spot_checks": [
+      {
+        "pair": "logic.toggle_rate x io.output_load",
+        "measured_w": 73.9,
+        "additive_w": 74.4,
+        "interaction_w": -0.5
+      }
+    ],
+    "clusters": [
+      {
+        "id": "pl",
+        "axes": [
+          "logic.toggle_rate",
+          "io.output_load"
+        ],
+        "grid": {
+          "0-0": {
+            "total_w": 70.0,
+            "static_w": 20.0,
+            "dynamic_w": 50.0
+          },
+          "0-1": {
+            "total_w": 70.5,
+            "static_w": 20.0,
+            "dynamic_w": 50.5
+          },
+          "0-2": {
+            "total_w": 71.0,
+            "static_w": 20.0,
+            "dynamic_w": 51.0
+          },
+          "1-0": {
+            "total_w": 71.0,
+            "static_w": 20.0,
+            "dynamic_w": 51.0
+          },
+          "1-1": {
+            "total_w": 71.5,
+            "static_w": 20.0,
+            "dynamic_w": 51.5
+          },
+          "1-2": {
+            "total_w": 72.0,
+            "static_w": 20.0,
+            "dynamic_w": 52.0
+          },
+          "2-0": {
+            "total_w": 72.0,
+            "static_w": 20.0,
+            "dynamic_w": 52.0
+          },
+          "2-1": {
+            "total_w": 72.5,
+            "static_w": 20.0,
+            "dynamic_w": 52.5
+          },
+          "2-2": {
+            "total_w": 73.0,
+            "static_w": 20.0,
+            "dynamic_w": 53.0
+          }
+        }
+      },
+      {
+        "id": "env_tj",
+        "axes": [
+          "thermal.tj"
+        ]
+      },
+      {
+        "id": "env_process",
+        "axes": [
+          "process.corner"
+        ]
+      }
+    ]
+  },
+  "audit": [
+    {
+      "id": "IMP",
+      "status": "OK",
+      "claim": "model still matches the import",
+      "value": {
+        "kind": "watts",
+        "w": 71.052
+      }
+    },
+    {
+      "id": "logic.toggle_rate",
+      "status": "OK",
+      "claim": "sweep restored baseline",
+      "value": {
+        "kind": "pair",
+        "a_label": "span",
+        "a_w": 2.348,
+        "b_label": "drift",
+        "b_w": 0.0
+      }
+    },
+    {
+      "id": "R1",
+      "rid": "R1",
+      "status": "OK",
+      "claim": "requirement modelled and read back",
+      "value": {
+        "kind": "text",
+        "text": "logic holds 50000 LUT / 50000 FF with clock clk_a"
+      }
+    },
+    {
+      "id": "R2",
+      "rid": "R2",
+      "status": "OK",
+      "claim": "requirement modelled and read back",
+      "value": {
+        "kind": "text",
+        "text": "junction temperature reads 100 C"
+      }
+    },
+    {
+      "id": "R3",
+      "rid": "R3",
+      "status": "REVIEW",
+      "claim": "no block models this requirement",
+      "value": {
+        "kind": "text",
+        "text": "listed in gaps[]"
+      }
+    }
+  ],
+  "variant": "estimate",
+  "model_inputs": {
+    "static_only": false,
+    "utilisation": [
+      {
+        "resource": "logic/logic_config",
+        "record": "1",
+        "clock_ref": "clk_a @ 300 MHz"
+      }
+    ]
+  },
+  "requirements": [
+    {
+      "rid": "R1",
+      "claim": "50k LUTs and 50k registers at 300 MHz",
+      "source": "question: logic",
+      "source_type": "user",
+      "target_block": "logic",
+      "expected_value": "50000 LUT / 50000 FF @ 300 MHz",
+      "status": "modelled"
+    },
+    {
+      "rid": "R2",
+      "claim": "Junction temperature",
+      "source": "question: operating conditions",
+      "source_type": "default",
+      "target_block": null,
+      "expected_value": "100 C",
+      "status": "modelled"
+    },
+    {
+      "rid": "R3",
+      "claim": "Embedded processor block",
+      "source": "question: inventory",
+      "source_type": "user",
+      "target_block": null,
+      "expected_value": null,
+      "status": "gap"
+    }
+  ],
+  "budget_w": 80.0,
+  "verdict": {
+    "status": "AT_RISK",
+    "basis": "71.052 W against an 80.0 W budget; 8.948 W margin, inside the 20% band",
+    "margin_w": 8.948
+  },
+  "rails": {
+    "available": true,
+    "consolidation": "None",
+    "characteristics": {
+      "columns": [
+        "Rail",
+        "Voltage (V)",
+        "Current (A)",
+        "Power (W)"
+      ],
+      "rows": [
+        [
+          "rail_a",
+          0.8,
+          60.0,
+          48.0
+        ],
+        [
+          "rail_b",
+          1.8,
+          5.0,
+          9.0
+        ]
+      ]
+    },
+    "delivery": {
+      "columns": [
+        "Rail",
+        "Regulator",
+        "Efficiency (%)",
+        "Input power (W)"
+      ],
+      "rows": [
+        [
+          "rail_a",
+          "reg_1",
+          88.0,
+          54.5
+        ],
+        [
+          "rail_b",
+          "reg_2",
+          90.0,
+          10.0
+        ]
+      ]
+    },
+    "note": "Column names are read from the engine."
+  },
+  "model_replay": {
+    "total_w": 71.052,
+    "steps": 4,
+    "session": "replay"
+  }
+}

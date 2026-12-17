@@ -1,7 +1,9 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 <
     ir_version: 7,
-    opset_import: ["" : 13, "mydomain" : 1]
+    opset_import: ["" : 13]
 >
 test(float[24,512,32] in) => (float[24,512,32] negated) {
-    negated = mydomain.mynegate<data_type = "float32", shape = [24,512,32]>(in)
+    negated = Neg(in)
 }

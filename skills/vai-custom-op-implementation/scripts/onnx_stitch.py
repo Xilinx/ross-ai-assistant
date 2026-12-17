@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (C) 2022 - 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2022 - 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Replace a subgraph in an ONNX model with a custom op node.
 

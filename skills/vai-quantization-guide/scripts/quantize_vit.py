@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
 """Pipeline to quantize a ViT model for NPU deployment.
 
 Produces a model matching MX9MHA TGs with:
@@ -60,7 +61,6 @@ def main():
     args = parser.parse_args()
 
     scripts_dir = Path(__file__).parent
-    scripts_parent_dir = scripts_dir.parent
     inp = Path(args.input).resolve()
     out = Path(args.output).resolve()
 
@@ -76,13 +76,7 @@ def main():
         print("=" * 60)
         _run(
             sys.executable,
-            str(
-                scripts_parent_dir
-                / "skills"
-                / "experimental-methods"
-                / "vai-mha-mx9"
-                / "mha_mx9_quantize.py"
-            ),
+            str(scripts_dir / "mha_pattern_quantize.py"),
             "--input",
             str(inp),
             "--output",
@@ -104,6 +98,7 @@ def main():
                 if not add_names:
                     add_names = _detect_residual_adds(str(split_model))
             cfg = {
+                "preset": "VINT8",
                 "global_config": {
                     "input_tensors": {"spec": "XInt8Spec"},
                     "weight": {"spec": "XInt8Spec"},
@@ -112,9 +107,7 @@ def main():
                 "exclude": {"node_names": add_names},
                 "extra_options": {
                     "UseRandomData": True,
-                    "MatMulToGemm": True,
                     "ConvertClipToRelu": False,
-                    "DedicatedQDQPair": True,
                 },
             }
             quark_cfg = str(tmpdir / "quark_config.json")
@@ -137,6 +130,8 @@ def main():
             str(int8_model),
             "--config",
             str(quark_cfg),
+            # This pipeline owns the FFN precision (VINT8 in the ViT context).
+            "--no-auto-exclude-token-linear",
         )
 
         # --- Stage 3: BFP insertion ---
@@ -145,13 +140,7 @@ def main():
         print("=" * 60)
         _run(
             sys.executable,
-            str(
-                scripts_parent_dir
-                / "skills"
-                / "experimental-methods"
-                / "vai-mha-mx9"
-                / "mha_mx9_quantize.py"
-            ),
+            str(scripts_dir / "mha_pattern_quantize.py"),
             "--input",
             str(int8_model),
             "--output",
@@ -165,13 +154,7 @@ def main():
         print("=" * 60)
         strip_args = [
             sys.executable,
-            str(
-                scripts_parent_dir
-                / "skills"
-                / "experimental-methods"
-                / "vai-mha-mx9"
-                / "strip_attention_qdq.py"
-            ),
+            str(scripts_dir / "strip_attention_qdq.py"),
             str(mx9_model),
             str(out),
             "--ln-precision",

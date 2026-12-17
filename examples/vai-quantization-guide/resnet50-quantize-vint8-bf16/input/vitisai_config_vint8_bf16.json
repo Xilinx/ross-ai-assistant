@@ -7,8 +7,7 @@
         "keep_outputs": true,
         "optimize_level": 2,
         "enable_f32_to_bf16_conversion": true,
-        "device": "ve2",
-        "group_args": "mixed_precision"
+        "device": "ve2-xc2ve3858"
       }
     }
   ],

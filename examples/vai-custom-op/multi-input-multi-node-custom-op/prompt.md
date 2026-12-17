@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 Quick-start prompt for the **custom op** skill (`/vai-custom-op`): hand it a
 nine-node graph with **three real inputs**, plus a
 `vitisai_config.json`, and let it generate everything else — kernel, tiling, op
-config, the rewritten model, and the `custom_ops` section of the compile config.
+config, the PDLL pattern, and the `custom_ops_patterns` section of the compile
+config.
 
 The only two files you are provided with are in [`input/`](input/).
 
@@ -36,7 +37,7 @@ Reshape / Slice / Exp / Mul / Add / Concat chain that follows it.
 - **`scale` fans out to both `Mul_1` and `Mul_2`**, so whatever packing the
   skill picks has to serve both branches.
 - **Device**: `ve2`, from the supplied `vitisai_config.json`. The skill does not
-  change the model-wide knobs; it only appends the `custom_ops` section.
+  change the model-wide knobs; it only appends the `custom_ops_patterns` section.
 - **Board**: the prompt does not name a board, so it works unchanged whatever
   your setup is. Export `BOARDHOST` and `BOARD_USER`, plus either
   `BOARD_PASSWORD` or `BOARD_KEY`, and the skill picks them up when it calls

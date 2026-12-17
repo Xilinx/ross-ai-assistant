@@ -27,7 +27,12 @@ SKILL_SCRIPTS = {
 }
 NAMESPACE = {"vivado-ip-configurator": "ipcfg", "vivado-ipi-assembler": "ipiasm"}
 
-HEADER = """# Function index: {skill}
+HEADER = """<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+
+# Function index: {skill}
 
 Generated from the code by `vivado-ipi-assembler/tests/support/build_function_index.py`;
 do not edit by hand. This is the complete list of what this skill can call. Read it

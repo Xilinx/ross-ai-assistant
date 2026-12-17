@@ -19,6 +19,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import spec_baseline  # noqa: E402  (a sibling script, found through the path set above)
+
 
 ALLOWED_PROCS = {
     "ipiasm::set_clock_contracts",
@@ -61,6 +64,10 @@ ALLOWED_PROCS = {
     "ipiasm::connect_board_intf",
     "ipiasm::externalize_oos",
     "ipiasm::connect_intf",
+    "ipiasm::create_hier",
+    "ipiasm::connect_hier_control",
+    "ipiasm::hier_ini",
+    "ipiasm::check_ini_partition",
     "ipiasm::disconnect_intf_edge",
     "ipiasm::connect_net",
     "ipiasm::declare_open",
@@ -106,6 +113,7 @@ ALLOWED_PROCS = {
     "ipcfg::run_automation",
     "ipcfg::preset_drift",
     "ipiasm::check_required_reachability",
+    "ipiasm::check_window_reachability",
     "ipiasm::enforce_window_scope",
     "ipiasm::check_visibility",
     "ipiasm::check_required_dram_masters",
@@ -122,6 +130,7 @@ OBJECT_GETTERS = {
     "port": "get_bd_ports",
 }
 DEFAULT_EXPECT = (
+    "HIER:OK", "INI:OK", "PARTITION:OK",
     "BRAM:OK", "CELL_CONFIG:OK", "SOURCE_FILES:OK", "INTERFACE_ROUTES:OK",
     "CLOCK_CONTRACTS:SET", "CLOCK_CONTRACTS:OK",
     "FEASIBILITY:OK",
@@ -659,6 +668,17 @@ def check_parameter_coverage(spec: dict, plan: dict) -> None:
 
 
 PROVEN_FILE = "proven_ip_config.json"
+PROVEN_REPAIR = ("; repair: do not edit proven_ip_config.json or the proven ops by hand. Fix the "
+                 "configuration in the open scratch design, re-export it with ipcfg::export_proven "
+                 "to a new fragment name (fragments are write-once); if the fragment being replaced "
+                 "proved more than one role, export every role it held, including the ones you did "
+                 "not change, since proven_to_plan.py keeps only the roles in the fragments you list "
+                 "and drops any role left out. Then regenerate the merged config and plan with "
+                 "python3 scripts/proven_to_plan.py --fragments <out>/proven/<fragments>.json "
+                 "--snapshot <out>/binding_snapshot.json --template <out>/assembly_plan.template.json "
+                 "--merged <out>/proven_ip_config.json --spec <out>/design_spec.json (list the new "
+                 "fragment in place of the one it replaces, keeping every other still-active fragment "
+                 "listed; a role is proven in one fragment only) and bind and compile again")
 
 
 def _canonical_sha256(value: object) -> str:
@@ -698,16 +718,22 @@ def check_proven_provenance(plan: dict, plan_dir: Path) -> None:
         except (OSError, ValueError) as exc:
             raise PlanError(f"PROVEN_CONFIG_FAIL:cannot read {path}: {exc}") from exc
         if _canonical_sha256(proven) != reference.get("sha256"):
-            raise PlanError(f"PROVEN_CONFIG_FAIL:{path} changed since proven_to_plan.py wrote the plan")
+            raise PlanError(f"PROVEN_CONFIG_FAIL:{path} changed since proven_to_plan.py wrote the plan; "
+                            "never edit it by hand: rerun scripts/proven_to_plan.py --fragments <out>/proven/*.json "
+                            "--snapshot <out>/binding_snapshot.json --template <out>/assembly_plan.template.json "
+                            f"--merged {path} --spec <out>/design_spec.json, then bind the plan again "
+                            "(to change a proven value, re-prove it in Stage 2 and export a new fragment)")
         on_file = {}
         for cell in proven.get("cells", []):
             body = {key: value for key, value in cell.items() if key != "sha256"}
             if _canonical_sha256(body) != cell.get("sha256"):
-                raise PlanError(f"PROVEN_CONFIG_FAIL:proven cell {cell.get('role')!r} was edited after merge")
+                raise PlanError(f"PROVEN_CONFIG_FAIL:proven cell {cell.get('role')!r} was edited after merge"
+                                + PROVEN_REPAIR)
             on_file[cell.get("role")] = {key: cell[key] for key in cells.get(cell.get("role"), {})
                                          if key in cell}
         if on_file != cells:
-            raise PlanError(f"PROVEN_CONFIG_FAIL:plan's embedded proven cells disagree with {path}")
+            raise PlanError(f"PROVEN_CONFIG_FAIL:plan's embedded proven cells disagree with {path}"
+                            + PROVEN_REPAIR)
     seen: dict[str, set] = {role: set() for role in cells}
     for entry in plan.get("stages", []):
         for operation in entry.get("operations", []):
@@ -727,11 +753,12 @@ def check_proven_provenance(plan: dict, plan_dir: Path) -> None:
                 raise PlanError(f"PROVEN_CONFIG_FAIL:{op_id} cites unknown proven role {role!r}")
             cell = cells[role]
             if record.get("sha256") != cell["sha256"]:
-                raise PlanError(f"PROVEN_CONFIG_FAIL:{op_id} cites a different proof of {role}")
+                raise PlanError(f"PROVEN_CONFIG_FAIL:{op_id} cites a different proof of {role}"
+                                + PROVEN_REPAIR)
             if proc in {"ipcfg::require", "ipiasm::check_cell_config"}:
                 if len(args) < 2 or args[1] != cell.get("requested", {}):
                     raise PlanError(f"PROVEN_CONFIG_FAIL:{op_id} does not apply the proven values of {role} "
-                                    "verbatim; to change a value, re-prove it in Stage 2")
+                                    "verbatim" + PROVEN_REPAIR)
             seen[role].add(proc)
     for role, cell in cells.items():
         needed = set()
@@ -781,11 +808,42 @@ def created_cells(plan: dict) -> set[str]:
     return created
 
 
+ROLE_ROW = re.compile(r"^\|\s*`?(\w+)`?\s*\|\s*`?([^`|]+?)`?\s*\|\s*$")
+
+
+def role_table_roles(prose: str) -> list[str]:
+    """Roles of the rows the Stage 8 address context reads from each `| role | cell |` table.
+
+    As the lab hands plan.md to Stage 8: a header line that is `|role|cell|`
+    once spaces are dropped and case is ignored, then the separator line, then
+    two-column rows up to the first line that is not one. Rows of other tables
+    and prose are never role rows.
+    """
+    found: list[str] = []
+    lines = prose.splitlines()
+    for start, line in enumerate(lines):
+        if line.replace(" ", "").lower() != "|role|cell|":
+            continue
+        for row in lines[start + 2:]:
+            match = ROLE_ROW.match(row)
+            if not match:
+                break
+            found.append(match.group(1))
+    return found
+
+
 def check_role_table(prose: str, roles: list[str], plan: dict) -> None:
-    """Every required role has one `| role | \\`cell\\` |` row naming a distinct created cell."""
+    """Every required role has one `| role | \\`cell\\` |` row naming a distinct created cell,
+    and the `| role | cell |` table has no row for a role outside `roles`."""
     created = created_cells(plan)
     mapping: dict[str, str] = {}
     problems: list[str] = []
+    unlisted = list(dict.fromkeys(role for role in role_table_roles(prose) if role not in roles))
+    if unlisted:
+        problems.append(f"the | role | cell | table has rows for {' '.join(unlisted)}, which "
+                        "::addrmap::required_roles does not list, and the Stage 8 address context refuses an "
+                        "unknown role; remove those rows (describe other cells outside the table) or use a "
+                        f"listed role ({' '.join(roles)})")
     for role in roles:
         named_cells = []
         for line in prose.splitlines():
@@ -855,6 +913,10 @@ STAGE_CHECKS = (
     ("connect", "attach_noc_port_clocks", "the plan creates a NoC, whose port aclks follow the peers"
      " this stage wires", lambda d: d["noc"]),
     ("connect", "check_undriven_clocks", "the plan creates cells", lambda d: d["ip"]),
+    ("connect", "check_ps_noc_masters", "the plan creates a processing system and a NoC; the PS interleaves"
+     " its coherent NoC ports, so once one is wired all of them reach one NoC, and Vivado validates a partial"
+     " set with only BD 41-2670 warnings (final_contract_gate re-checks their memory routes after qos)",
+     lambda d: d["ps"] and d["noc"]),
     ("qos", "check_noc_pre_address", "the plan creates a NoC", lambda d: d["noc"]),
     ("qos", "check_memory_subsystem", "the plan attaches board memory to a NoC", lambda d: d["memory"]),
 )
@@ -1165,6 +1227,97 @@ def final_gate_gaps(spec: dict, plan: dict) -> list[str]:
     return gaps
 
 
+WINDOW_REACHABILITY_ID = "window_reachability"
+
+
+def with_window_reachability(stages: list) -> list:
+    """The plan's stages plus one derived ipiasm::check_window_reachability operation.
+
+    Each ipiasm::check_window_scope operation says which address spaces hold a slave segment
+    after addressing. That is only possible when each of those spaces can address the segment
+    before addressing, and the plan's own reachability check takes globs, which pass when a
+    space reaches any one matching segment. So the compiler derives the exact check from the
+    window operations: one {segment, allowed spaces} pair per window, run as the last operation
+    of the stage before the first window check (or just before that check when it is in the
+    first stage). A plan that already calls ipiasm::check_window_reachability, or has no
+    window check, is returned unchanged. The input list is not modified.
+    """
+    windows, first = [], None
+    for index, entry in enumerate(stages):
+        if not isinstance(entry, dict) or not isinstance(entry.get("operations"), list):
+            return stages
+        for position, op in enumerate(entry["operations"]):
+            if not isinstance(op, dict) or op.get("op") != "call":
+                continue
+            if op.get("proc") == "ipiasm::check_window_reachability" or op.get("id") == WINDOW_REACHABILITY_ID:
+                return stages
+            args = op.get("args")
+            if op.get("proc") != "ipiasm::check_window_scope" or not isinstance(args, list) or len(args) < 2:
+                continue
+            if not isinstance(args[0], str) or not isinstance(args[1], (str, list)):
+                continue
+            windows += [args[0], args[1]]
+            if first is None:
+                first = (index, position)
+    if first is None:
+        return stages
+    derived = {"id": WINDOW_REACHABILITY_ID, "op": "call", "proc": "ipiasm::check_window_reachability",
+               "args": [windows], "expect": ["REACH:OK"]}
+    index, position = first
+    result = [dict(entry) for entry in stages]
+    if index > 0:
+        result[index - 1]["operations"] = list(result[index - 1]["operations"]) + [derived]
+    else:
+        operations = list(result[0]["operations"])
+        result[0]["operations"] = operations[:position] + [derived] + operations[position:]
+    return result
+
+
+def _overmap_limit(value: object) -> int | None:
+    """The non-negative integer a plan gave as an overmap limit, or None when it gave none."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        value = _number_text(value) if isinstance(value, str) else None
+    return value if value is not None and value >= 0 else None
+
+
+def check_overmap_limits(stages: list) -> None:
+    """Refuse an overmap check that states no limit, on its own or inside the validate bundle.
+
+    Without an integer limit ipiasm::check_overmap returns OVERMAP_FAIL whatever a design with a
+    processing system holds, so such an operation can only fail, and it fails in the address
+    stage of the delivery build. ipiasm::validate_bundle runs the same check with its fifth
+    argument as the limit, so a bundle that leaves it out fails the same way in the validate
+    stage. A bundle is held to it when the plan shows the design has a processing system: the
+    bundle names one (second argument) or the plan has a check_overmap operation.
+    """
+    missing = []
+    bundles = []
+    has_overmap = False
+    for entry in stages:
+        for op in entry.get("operations", []) if isinstance(entry, dict) else []:
+            if not isinstance(op, dict) or op.get("op") != "call":
+                continue
+            args = op.get("args") or []
+            if op.get("proc") == "ipiasm::check_overmap":
+                has_overmap = True
+                if _overmap_limit(args[0] if args else None) is None:
+                    missing.append(str(op.get("id", "check_overmap")))
+            elif op.get("proc") == "ipiasm::validate_bundle":
+                names_ps = len(args) > 1 and isinstance(args[1], str) and args[1].strip() != ""
+                if _overmap_limit(args[4] if len(args) > 4 else None) is None:
+                    bundles.append((str(op.get("id", "validate_bundle")), names_ps))
+    if missing:
+        raise PlanError(f"OVERMAP_LIMIT_FAIL:{', '.join(missing)}: ipiasm::check_overmap needs one argument, the most "
+                        "processing-system windows the DesignSpec lets fabric masters hold (0 when its "
+                        "visibility rules and windows allow none); with no limit it always fails")
+    unbounded = [op_id for op_id, names_ps in bundles if names_ps or has_overmap]
+    if unbounded:
+        raise PlanError(f"OVERMAP_LIMIT_FAIL:{', '.join(unbounded)}: ipiasm::validate_bundle runs ipiasm::check_overmap "
+                        "as one of its checks and needs the same limit as its fifth argument (want_mc, ps_cell, "
+                        "required_irqs, force_noc, overmap_limit); the compiler cannot assume the "
+                        "processing system will be the only address-space owner")
+
+
 def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False) -> str:
     if not isinstance(plan, dict):
         raise PlanError("plan root must be an object")
@@ -1173,6 +1326,10 @@ def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False)
     stages = plan.get("stages")
     if not isinstance(stages, list) or not stages:
         raise PlanError("stages must be a non-empty list")
+    # The digest below is of the plan as written; the derived operation is part of how the
+    # compiler builds any plan with window checks, so it does not change a plan's identity.
+    written_stages = stages
+    stages = with_window_reachability(stages)
 
     lines = []
     context = plan.get("binding_context", {})
@@ -1230,6 +1387,17 @@ def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False)
     compiled_stages = []
     stage_names = set()
     operation_ids = set()
+    # Stage identity. A built stage stays built while its own operations and those of every
+    # stage before it are what they were, so each stage carries a digest of the environment
+    # check plus all operations up to its end ("prefix"), and each operation a digest of its
+    # compiled body and accepted results. The executor compares them with what it recorded
+    # when the stage ran: an edit to a later stage then leaves the earlier stages complete.
+    # The window reachability operation the compiler derives is left out of the prefix: it is
+    # a read-only early check whose arguments follow the later window checks, and counting it
+    # would make every edit of those checks look like a change to the stage before them.
+    written_operations = {id(operation) for entry in written_stages if isinstance(entry, dict)
+                          for operation in (entry.get("operations") or []) if isinstance(operation, dict)}
+    running = hashlib.sha256(environment_script.encode("utf-8"))
     for stage_index, entry in enumerate(stages):
         if not isinstance(entry, dict):
             raise PlanError(f"stage {stage_index} must be an object")
@@ -1245,6 +1413,7 @@ def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False)
         if not isinstance(entry.get("checkpoint", False), bool):
             raise PlanError(f"stage {stage_name} checkpoint must be boolean")
         compiled_operations = []
+        running.update(f"stage\0{stage_name}\0{int(entry.get('checkpoint', False))}\n".encode("utf-8"))
         for op_index, operation in enumerate(operations):
             if not isinstance(operation, dict):
                 raise PlanError(f"{stage_name}[{op_index}] must be an object")
@@ -1270,15 +1439,26 @@ def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False)
             prefixes = _validate_expect(operation.get("expect", list(DEFAULT_EXPECT)), op_id)
             compiled_operation = {"id": op_id, "body": "\n".join(body),
                                   "expect": prefixes, "op": op}
+            # create_bd_design compiles to "create" or "verify it exists" by how the plan is
+            # run; its identity is the create form either way.
+            identity = _compile_create_bd(operation, verify_existing=False) if op == "create_bd_design" else body
+            compiled_operation["digest"] = hashlib.sha256(json.dumps(
+                ["\n".join(identity), prefixes], ensure_ascii=False).encode("utf-8")).hexdigest()[:20]
+            if id(operation) in written_operations:
+                running.update(f"{op_id}\0{compiled_operation['digest']}\n".encode("utf-8"))
+            else:
+                compiled_operation["derived"] = True
             if dispatch and op == "create_bd_design":
                 compiled_operation["selected_body"] = "\n".join(_compile_create_bd(operation, verify_existing=True))
             if op == "call":
                 compiled_operation["call"] = [operation["proc"], operation.get("args", [])]
             compiled_operations.append(compiled_operation)
         compiled_stages.append({"name": stage_name, "operations": compiled_operations,
-                                "checkpoint": entry.get("checkpoint", False)})
+                                "checkpoint": entry.get("checkpoint", False),
+                                "prefix": running.copy().hexdigest()[:32]})
     if stage is not None and stage not in stage_names:
         raise PlanError(f"unknown stage {stage!r}")
+    check_overmap_limits(written_stages)
     _check_memory_plan(stages)
     _check_board_hooks_order(stages)
     _check_reads_after_create(stages)
@@ -1289,6 +1469,7 @@ def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False)
                                       allow_nan=False).encode()).hexdigest()
     selected = [entry for entry in compiled_stages if stage is None or entry["name"] == stage]
     names = [entry["name"] for entry in compiled_stages]
+    stage_prefixes = {entry["name"]: entry["prefix"] for entry in compiled_stages}
     if dispatch:
         return ("# Generated by compile_assembly_plan.py; do not edit.\n"
                 + f"return [ipiasm::_dispatch_plan {_brace(digest)} {_brace(names)} "
@@ -1297,7 +1478,8 @@ def compile_plan(plan: object, stage: str | None = None, dispatch: bool = False)
             + "# Procedures: " + " ".join(sorted({op.get("proc", "")
                 for entry in stages for op in entry["operations"] if op.get("proc")})) + "\n"
             + f"return [ipiasm::_execute_plan {_brace(digest)} {_brace(names)} "
-            + f"{_brace(stage or '')} {_brace(selected)} {_brace(environment_script)}]\n")
+            + f"{_brace(stage or '')} {_brace(selected)} {_brace(environment_script)} {{}} "
+            + f"{_brace(stage_prefixes)}]\n")
 
 
 OPERATION_SHAPES = {
@@ -1411,6 +1593,9 @@ def main(argv: list[str] | None = None) -> int:
             spec_source = spec_path.read_bytes()
             if spec_digest and hashlib.sha256(spec_source).hexdigest() != spec_digest:
                 raise PlanError("PARAMETER_COVERAGE_FAIL:DesignSpec differs from the bound plan")
+            lost = spec_baseline.check(spec_path)
+            if lost:
+                raise PlanError(spec_baseline.failure(lost))
             check_parameter_coverage(json.loads(spec_source), plan)
             check_stage_gates(json.loads(spec_source), plan)
             check_reachability_coverage(json.loads(spec_source), plan)

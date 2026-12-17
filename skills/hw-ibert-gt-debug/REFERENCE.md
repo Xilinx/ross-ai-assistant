@@ -56,6 +56,8 @@ SPDX-License-Identifier: MIT
 
 `ibert_name` (on every `chipscope_ibert` action and both scan tools) selects the IBERT core; without it the first core is used.
 
+**vivado-mcp equivalent of `delete_link`:** `remove_hw_sio_link $link` (and `remove_hw_sio_scan $scan` for a scan object) — not `delete_hw_sio_link`/`delete_hw_sio_scan`, which don't exist in Hardware Manager Tcl.
+
 ### Eye Scan Parameters (chipscope_ibert_eye_scan)
 
 | Parameter | Type | Default | Description |
@@ -91,7 +93,7 @@ SPDX-License-Identifier: MIT
 | Horizontal Opening | % | ≥ 50% |
 | Vertical Opening | % | ≥ 70% |
 | Open Percentage | % | ≥ 50% |
-| BER at center | ratio | < 1e-12; with 0 errors, proven only after 1e12 bits (SKILL.md, Judging BER) |
+| BER at center | ratio | < 1e-12; with 0 errors, proven at 95% confidence only after 3e12 bits (1/N only reaches ~63% confidence; see SKILL.md, Judging BER) |
 
 **Note**: Both vivado-mcp and chipscope-mcp provide percentage-based eye metrics. vivado-mcp uses HORIZONTAL_PERCENTAGE, VERTICAL_PERCENTAGE, and OPEN_PERCENTAGE properties. chipscope-mcp provides equivalent percentage values in scan results.
 
@@ -119,6 +121,8 @@ chipscope_ibert(action='link_properties', link_name='<link>')
 ---
 
 ## Report JSON Schema
+
+**Note**: SKILL.md's Step 7 "Generate report_data.json" already includes this schema inline for convenience; this copy exists for general reference.
 
 ```json
 {
@@ -158,33 +162,7 @@ chipscope_ibert(action='link_properties', link_name='<link>')
 
 ## Report Template (REPORT.md)
 
-```markdown
-# IBERT Link Scan Report
-
-**Device:** <part> | **Date:** <timestamp>
-
-## IBERT Cores
-
-| Core | Type | GT Groups | Channels |
-|------|------|-----------|----------|
-| <name> | <GTY/GTYP/GTM> | <n> | <n> |
-
-## Link Status
-
-| Link | TX | RX | Pattern | Loopback | PLL | BER | Line Rate |
-|------|----|----|---------|----------|-----|-----|-----------|
-| <name> | <ch> | <ch> | <pat> | <lb> | <locked?> | <ber> | <rate> Gbps |
-
-## Eye Scan Results
-
-| Link | Eye Width (UI) | Eye Height (mV) | BER Center | Assessment |
-|------|---------------|-----------------|------------|------------|
-| <link> | <width> | <height> | <ber> | <PASS/MARGINAL/FAIL> |
-
-## Recommendations
-
-- <recommendation>
-```
+See SKILL.md's "Generate REPORT.md" section (Step 7) for the current REPORT.md template; do not use a different schema here.
 
 ---
 

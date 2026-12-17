@@ -1,10 +1,10 @@
 ---
 name: hwemu-edf-copy-prebuilt
 description: >
-  EDF flow step 1 — stage the QEMU prebuilt into base_camp_images/.
+  EDF flow STEP 2 — stage the QEMU prebuilt into base_camp_images/.
   Consumes QEMU_PREBUILT.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # HW Emulation (EDF flow) — Copy the QEMU prebuilt files
@@ -26,6 +26,6 @@ cp -prf <QEMU_PREBUILT>/. base_camp_images/.
 ```
 
 This stages the board boot image, the rootfs `.wic`, `combined.qemuboot.conf`,
-`qemu-ospi.bin`, etc. into `base_camp_images/`. The prebuilt names most images twice: a
+`qemu-ospi.bin` (`qemu-qspi.bin` on vck190), etc. into `base_camp_images/`. The prebuilt names most images twice: a
 **dated file** (for example `BOOT-versal-<board>-multidomain-<timestamp>.bin`) and an
 **undated soft link** to it. The copy keeps both (`cp -p` keeps the links).

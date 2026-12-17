@@ -54,7 +54,7 @@ Results measured on both architectures for `to_vector<int16>(2)`, i.e. x/4:
 | `symmetric_zero` | -2 | -1 | -1 | 0 | 0 | 1 | 1 | 2 |
 
 - Saturation `saturate` clamps to [-32768, 32767]. `symmetric` clamps to [-32767, 32767]. `none` wraps.
-- **Power-up state is `floor` and no saturation** (measured). Always set both in the constructor:
+- **Power-up state is `floor` and no saturation** (measured). For fixed-point outputs, always set both at the top of `run()` (they are tile state, so not in the constructor; float kernels need neither):
   `aie::set_rounding(...)` and `aie::set_saturation(...)`, as in `cpp.md`.
 - Golden model for `conv_even`, which is Python's `round()` on the exact rational value:
   ```python
@@ -119,7 +119,7 @@ State across `run()` calls (sliding windows, IIR, phase accumulators):
 | Method | When | How |
 |---|---|---|
 | Buffer margin | buffer input, history ≤ a few hundred samples | `input_buffer<T, extents<inherited_extent>, margin<M>>`. The buffer then holds M old samples followed by the new ones. The first call sees M zeros. Use M ≥ history, rounded up to 32 B / `sizeof(T)` so that vector loads stay aligned |
-| Internal delay line | stream input, or a small history | class member `aie::vector<T, L> hist;` (or an aligned array), initialized in the constructor and updated at the end of `run()` |
+| Internal delay line | stream input, or a small history | class member: an aligned array `alignas(32) T hist[L];` (not an `aie::vector` member: the header does not include the AIE API), zeroed in the constructor, loaded with `aie::load_v<L>(hist)` and written back with `aie::store_v` at the end of `run()` |
 | Scalars (phase, counters) | any | class members. Never use `static` locals: they are shared by every instance on the tile |
 
 ## Step 5: Loop and code
@@ -209,7 +209,7 @@ Header (port and LUT):
     static constexpr unsigned MARGIN = 16;   // >= NTAPS-1, rounded up to 32 bytes of int16
     static constexpr unsigned LANES  = 16;   // legal for int16 x int16 sliding_mul on AIE and AIE-ML
     static constexpr unsigned TAPS_SIZE = 16;
-    alignas(32) int16 (&TAPS)[TAPS_SIZE];    // TAPS[p] = c[NTAPS-1-p], zero padded
+    int16 (&TAPS)[TAPS_SIZE];                // TAPS[p] = c[NTAPS-1-p], zero padded
     void run(input_buffer<int16, extents<inherited_extent>, margin<MARGIN>>& sig_i,
              output_buffer<int16>& sig_o);
 ```
@@ -240,11 +240,11 @@ use more `aie::sliding_mac` calls on further coefficient/data offsets, or split 
 ### Sliding window with an internal delay line (stream I/O)
 
 ```cpp
-// hpp: aie::vector<int16, LANES> hist;   constructor: hist = aie::zeros<int16, LANES>();
+// hpp: alignas(32) int16 hist[LANES];   constructor: zero hist;   run(): aie::load_v<LANES>(hist) ... aie::store_v(hist, v)
 void fir8s::run(input_stream<int16>* sig_i, output_stream<int16>* sig_o)
 {
     const aie::vector<int16, 16> taps = aie::load_v<16>(TAPS);
-    aie::vector<int16, LANES> lo = hist;
+    aie::vector<int16, LANES> lo = aie::load_v<LANES>(hist);
     for (unsigned i = 0; i < NSAMP_SIG_I / LANES; i++)
         chess_prepare_for_pipelining chess_loop_range(NSAMP_SIG_I / LANES, )
     {
@@ -255,7 +255,7 @@ void fir8s::run(input_stream<int16>* sig_i, output_stream<int16>* sig_o)
         writeincr(sig_o, y.extract<8>(1));
         lo = hi;
     }
-    hist = lo;                                       // state for the next run()
+    aie::store_v(hist, lo);                          // state for the next run()
 }
 ```
 
@@ -306,7 +306,7 @@ cross-lane sum. Masks: `aie::lt/le/gt/ge/eq/neq(a, b)` return `aie::mask<L>`, an
 - Declare and register the LUT as in `hpp.md` (reference member + `REGISTER_PARAMETER`). The graph
   passes a `std::vector<T>` with the values (`graph.md`).
 - Make the size a multiple of the vector size and pad with zeros. Load with `aie::load_v<L>(LUT + k*L)`,
-  which needs 32 B alignment (`alignas(aie::vector_decl_align)`).
+  which needs a 32 B aligned address: keep every offset a multiple of the vector size (otherwise use `aie::load_unaligned_v`).
 - Sequential access (oscillators, window functions, twiddles): step a vector pointer through it, no gather.
 - Random index per lane: element-wise reads (`v[l] = LUT[idx[l]]`) become scalar code. Use them only
   outside the hot loop, or restructure the algorithm. AIE has `aie::sincos` for sin/cos. AIE-ML does not,

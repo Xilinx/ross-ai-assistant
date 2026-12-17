@@ -1,0 +1,7 @@
+What the user reported (not measured by the skill):
+
+- Board: custom Versal carrier card. Boot mode pins set for JTAG.
+- The boot ROM error code read on the bench is 0x107.
+- "I checked REF_CLK with a scope and it is fine."
+- Power rails were not checked.
+- POR_B timing relative to REF_CLK was not checked.

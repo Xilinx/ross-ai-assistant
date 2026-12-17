@@ -72,3 +72,18 @@ installation root lets the wrapper find its `bin/sdtgen` directly.
 | Custom SDT repo has errors | Fall back to the installed repo; report which file failed |
 
 Diagnostic patterns are hints, not proof of a root cause or guaranteed messages in every release. Read the full tool log before recommending re-export or a version change. Exporting-tool version checks use `sysdef.xml` or `xsa.xml`; unavailable metadata is reported as a skipped check.
+
+
+## Vitis ZOCL node or reserved memory is missing
+
+Use the Vitis link XSA for the intended target and the domain YAML from the
+matching `v++ package` output. For emulation, use the `hw_emu` XSA.
+Pass native `-- -zocl "legacy false domain-yaml <file> vpp_hier_name <name>"`. The hierarchy defaults to `VitisRegion`. Legacy Tcl `-zocl 1` enables the basic
+node. The YAML form adds the memory-region references in `pl.dtsi`. Pass the
+same file as `gen-machine-conf --hw-description <sdt-dir> parse-sdt --domain-file <file>` to define those
+regions in the Linux DTS. Compile the merged Linux DTS, then decompile the
+final DTB with `dtc -I dtb -O dts` and match the ZOCL node's `memory-region`
+phandles to the expected reserved-memory nodes before running XRT.
+
+If SDTGen reports a `.Xil` permission error, invoke it from a writable working
+directory with a writable `.Xil` location and use a writable output directory.

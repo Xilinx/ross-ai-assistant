@@ -52,7 +52,6 @@ This fixed wait assumes the board-matched FSBL initializes within four seconds.
 It does not prove DDR initialization succeeded. If later downloads fail or console
 output reports an FSBL error, preserve the failure and diagnose the firmware/board
 before retrying. Do not repeatedly reset or silently lengthen the delay to hide errors.
-The helper does not claim U-Boot readiness without console evidence.
 
 ## Board and target prerequisites
 
@@ -72,9 +71,9 @@ The helper reads `BOOT_MODE_USER` at `0xFF5E0200` and requires the active boot m
 `BOOT_MODE_USER & 0xF` as the ZynqMP FSBL reads it (`CRL_APB_BOOT_MODE_USER_BOOT_MODE_MASK`
 in `xfsbl_hw.h`), to be JTAG (0). This accepts the switch-selected JTAG mode and a software
 override to JTAG. It does not change boot mode. On the selected PSU, it enables PMU debug
-visibility using the operation in Vitis
-`scripts/vitis/util/zynqmp_utils.tcl:disable_pmu_gate`: read `0xFFCA0038`, OR with
-`0x1C0`, write only if necessary, and verify those bits. Other bits are preserved.
+visibility by setting bits `0x1C0` of `0xFFCA0038`, the same bits targeted by
+Vitis `disable_pmu_gate`. The shipped helper reads the register, writes only if
+those bits need setting, and reads it back to verify them. Other bits are preserved.
 This is normal ZynqMP debug setup; a denied access or failed readback stops the flow.
 Do not bypass device security restrictions or confuse the PMU container with its
 MicroBlaze processor.
@@ -87,38 +86,16 @@ targets before deciding how to resume; do not blindly rerun the helper and reset
 
 ## Invocation
 
-```text
-xsdb  scripts/zynqmp_jtag_boot.tcl SERVER CABLE PMUFW FSBL UBOOT BL31 [--dtb DTB [DTB_ADDR]]
-```
+After artifact validation, use the [ZynqMP command in SKILL.md](../SKILL.md)
+and follow step 5 there when reporting the result.
 
-Validate artifacts before invoking XSDB. Example (replace the
-cable and firmware paths with the discovered values):
+Loading TF-A last sets the PC to its ELF entry point. The final `con` starts the
+firmware handoff. Do not reset A53 again after FSBL initialization.
 
-```bash
-xsdb <skill-dir>/scripts/zynqmp_jtag_boot.tcl \
-  tcp:board-host:3121 '<observed-cable-context>' \
-  /deploy/pmufw.elf /deploy/fsbl.elf /deploy/u-boot.elf /deploy/bl31.elf
-```
-
-The sequence checks targets and JTAG mode, resets PSU, restores PMU debug visibility,
-loads and starts PMU firmware, loads and runs FSBL on A53 #0 for four seconds,
-then stops A53 #0. It loads the optional DTB, U-Boot,
-and TF-A in that order. Loading TF-A last sets the PC to its ELF entry point; the final
-`con` starts the firmware handoff. Do not reset A53 again after FSBL initialization.
-
-The helper prints the exact Tcl commands as it runs. Always display the actual shell
-invocation, component `dow` commands and final `con` in the response, plus the XSDB log.
-`IMAGES_LOADED` establishes completed downloads and successful resume only. It does not
-establish that U-Boot reached a prompt.
-
-## Failure and validation
+## Failure handling
 
 Check missing files and invalid ELF headers during artifact validation. Malformed
 options and DTB addresses are rejected by Tcl before connecting.
 Ambiguous/missing targets or unsuitable boot mode fail before reset when detectable.
 An FSBL resume or first-stop error prevents the later DTB/U-Boot/TF-A downloads.
 Preserve the error and log and disconnect without retrying resets automatically.
-
-The APU-only helper completed downloads and resume on ZCU104 (`xczu7`), EDF 2026.2,
-through a remote hw_server, including the Linux DTB
-at the default `0x100000` (`IMAGES_LOADED`). U-Boot console arrival was not checked.

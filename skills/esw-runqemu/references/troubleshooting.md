@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT
 
 ## Artifact and configuration failures
 
-- **No qemuboot configuration:** build the board boot target that emits it. Do not use only a
-  common-machine rootfs; it lacks the board QEMU DTBs, firmware, and boot configuration.
+- **No qemuboot configuration:** identify the recipe that deploys the board configuration.
+  For EDF this can come from the board boot build. The K24 OpenBMC image deploys
+  `obmc-phosphor-image-k24-bmc.qemuboot.conf` with its WIC.
 - **Missing `qb_default_kernel`, `qb_dtb`, or flash file:** keep the qemuboot file with its
   original deploy directory. Relative paths resolve from that directory. Rebuild the named
   board target only with user approval.
@@ -21,20 +22,33 @@ SPDX-License-Identifier: MIT
   `qb_default_fstype = wic.qemu-sd`. Create a `*.wic.qemu-sd` symlink to the raw WIC and pass
   that name without resolving the symlink; the suffix selects the SD transport.
 - **`Error listing disk image contents` / `Can't find executable 'mdir'`:** Versal SD boot
-  makes `runqemu` inspect partition 1 for `boot.bin`. Add
-  SDK mtools to `PATH`, or use `<evaluated COMPONENTS_DIR>/*/mtools-native/usr/bin`
+  makes the launcher inspect partition 1 for `boot.bin`. Use `wic`
+  from the matching SDK, or build `qemu-helper-native` in the matching Yocto
+  shell so the wrapper can find `wic` under its `RECIPE_SYSROOT_NATIVE/usr/bin`.
+  Add SDK mtools to `PATH`, or use `<evaluated COMPONENTS_DIR>/*/mtools-native/usr/bin`
   in a build environment; query `COMPONENTS_DIR`
   in the initialized Yocto shell rather than assuming `$BUILDDIR/tmp`. If it does not exist,
   build `mtools-native` in the clean Yocto environment after obtaining approval.
-- **`Invalid SD card size`:** use a positive power of two up to and including 2 GiB, or a
-  multiple of 512 KiB above 2 GiB. Round up to the next valid size (for example, 1536 MiB
-  becomes 2 GiB). Preserve the deliverable WIC, make a real QEMU-only copy, and extend it
-  with `qemu-img resize -f raw <copy>.wic.qemu-sd <bytes>`. Padding preserves existing
-  partitions; the backup GPT may no longer be at the physical end of the image.
 - **Missing `qemu-qspi.bin` or another `@DEPLOY_DIR_IMAGE@` file:** parse every deploy-relative
-  reference in `qb_opt_append` during preflight. For `QEMU_FLASH_TYPE = "qspi"`, build
-  `qemu-qspi` for the same board machine, then retry with the qemuboot file and all companion
-  artifacts kept in one deploy directory.
+  reference in `qb_opt_append` during preflight. For a missing QEMU flash image, use
+  the board machine's resolved `QEMU_FLASH_TYPE` and the filename referenced by
+  `qemuboot.conf`. Follow [QEMU flash target selection](../../esw-yocto-build/references/targets.md#selecting-a-qemu-flash-image-target).
+  Verify and build the direct `qemu-<flash-type>` target for a firmware-only check.
+  When building the full `packagegroup-boot-artifacts` group, check whether its task
+  graph includes `qemu-<flash-type>:do_deploy`. For other missing files, identify the
+  task that deploys the referenced artifact. Verify the files in the board's deploy
+  directory before retrying.
+
+## Invalid SD card size
+
+Use a positive power of two up to and including 2 GiB, or a
+multiple of 512 KiB above 2 GiB. Round up to the next valid size (for example, 1536 MiB
+becomes 2 GiB). Preserve the deliverable WIC, make a real QEMU-only copy, and extend it
+with `qemu-img resize -f raw <copy>.wic.qemu-sd <bytes>`. Padding preserves existing
+partitions; the backup GPT may no longer be at the physical end of the image.
+Calculate the next valid size in bytes from the image's exact size.
+The example in QEMU's `Invalid SD card size` message can be rounded
+(for example, 2 GiB for an image of 2 GiB + 4 KiB).
 
 ## SD boot.bin missing or mismatched
 
@@ -67,8 +81,9 @@ does not establish the behavior of OSPI/QSPI boot.
 
 ## Startup and console failures
 
-- **`runqemu` or QEMU binary missing:** source the EDF initializer or the EDF SDK environment
-  shipped with Vitis in the same shell. SDK runs need neither `BUILDDIR` nor BitBake;
+- **`runqemu` or QEMU binary missing:** initialize the matching build or SDK environment
+  in the same shell. For OpenBMC, run `source ./setup <machine> <absolute-build-dir>` from the OpenBMC source directory.
+  SDK runs need neither `BUILDDIR` nor BitBake;
   Vitis/Vivado environment variables alone are not an error. If native
   QEMU artifacts were never built, identify the exact missing recipe before proposing a build.
 - **No console after QEMU starts:** use `qemu-serial-port-tool <qemuboot.conf> --stdout` and
@@ -90,6 +105,16 @@ does not establish the behavior of OSPI/QSPI boot.
   the console initialization each boot, or restart with explicitly authorized `--writable` mode
   to persist account changes.
 
+### OSPI and UFS boot reaches emergency mode
+
+When the root filesystem mounts but systemd times out waiting for `/efi`
+and `/storage`, capture the timeout messages. If the console displays
+`Press Enter to continue`, press Enter once and check that both mounts
+complete and the serial login prompt appears. If either mount still fails,
+compare the partition labels and identifiers with the guest's fstab and
+verify QEMU uses the UFS sector size in the board configuration. Use the
+same sector size when inspecting the WIC partition table.
+
 ## Networking and shutdown
 
 - **Tap setup fails or requests root:** tap devices may be pre-created or created by
@@ -97,7 +122,8 @@ does not establish the behavior of OSPI/QSPI boot.
   Do not alter host networking without approval.
 - **No inbound access with slirp:** `runqemu` forwards guest ports 22 (SSH) and 23 (Telnet)
   by default. Read its `Port forward:` lines and verify the guest service is listening.
-  Other services require an additional forwarding rule with chosen host and guest ports.
+  Ask the user before adding a forward for another guest service unless they already
+  authorized it. Confirm the host and guest ports when asking.
 - **SSH works on a different port than expected:** read the `Port forward:` line. When a
   preferred `/tmp/qemu-port-locks/<port>.lock` cannot be acquired, `runqemu` selects the next
   available host port automatically.

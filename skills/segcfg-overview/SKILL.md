@@ -4,10 +4,14 @@ description: Explain Segmented Configuration concepts for AMD Versal devices —
 license: MIT
 compatibility: Applies to AMD Versal and Versal Gen 2 devices and their supported Vivado Segmented Configuration flows.
 metadata:
-   version: "1.0.0"
+   version: "1.0.2"
    stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 Explain the AMD Versal Segmented Configuration feature at a conceptual level and orient the user to the overall flow.
 

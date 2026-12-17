@@ -1,4 +1,8 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 # Custom Ops Flow
 
 ## Table of Contents
@@ -155,32 +159,8 @@ The `kernel` entry points to the C++ file that implements the functionality of t
 
 #### Matching an unmodified model with PDLL
 
-By default, the input model must already contain your custom op, which means editing the ONNX file to replace the original operation with, e.g., `mydomain.myop`.
-
-Alternatively, you can let the compiler create the custom op for you by matching a pattern in the *unmodified* model. Add a `match_on` entry pointing to a [PDLL](https://mlir.llvm.org/docs/PDLL/) pattern file:
-```yaml
-match_on:
-  original_model: <my_pattern.pdll>
-```
-
-The pattern is applied to the original model, before ONNX shape inference. Use `input_shape_inferred:` instead of `original_model:` to run it *after* shape inference, so the matched op (and hence the created custom op) carries statically-ranked types. This matters when the op you match has no `value_info` in the model and would otherwise be unranked.
-
-A pattern that rewrites a stock `SpaceToDepth` into `mydomain.myspacetodepth` looks like this:
-```
-#include "shared/custom_ops.pdll"
-
-Pattern match_spacetodepth with benefit(0) {
-    let s2d = op<onnx.SpaceToDepth>(input: Value<inType: Type>) {blocksize = attr<"2 : si64">} -> (outType: Type);
-    isTopLevel(s2d);
-    replace s2d with createCustomOp(s2d, (input), "mydomain.myspacetodepth");
-}
-```
-
-The `isTopLevel` constraint and the `createCustomOp` rewrite come from the compiler-provided include, which is resolved out of `<install-dir>/data/Transform/pdll`. The op name passed to `createCustomOp` must match the key used in [the Vitis AI configuration file](#vitis-ai-config).
-
-Constraining the match (here, `blocksize = 2`) keeps the rewrite limited to what your kernel actually implements; anything that does not match is left alone and falls back to the regular VAIML lowering.
-
-Because the model keeps its original, standard ONNX operation, it also stays runnable outside VAIML, and no custom-op schema registration is needed in ONNX Runtime (see [Using Custom Ops with ONNX Runtime](#using-custom-ops-with-onnx-runtime)). The [spacetodepth tutorial](/docs/30_custom_ops/tutorial/spacetodepth) is a worked example.
+Instead of editing the model, you can let the compiler create the custom op by matching a [PDLL](https://mlir.llvm.org/docs/PDLL/) pattern in the original model, referenced from a `custom_ops_patterns` entry of the [Vitis AI Config](#vitis-ai-config).
+See the [matching guide](matching.md) for how to write the pattern.
 
 #### Heap and stack size
 
@@ -271,8 +251,8 @@ In the above example, the dimension `N` is split into blocks of size 8.
 
 ##### Automatic padding for vectorization
 
-Using the vectorization feature requires the shape of the tensor, on the vectorized dimension, to be a multiple of the vectorization factor. ONNX tensors will automatically be padded to satisfy this requirement.
-In the above example, if the ONNX tensor has a shape of `[12, a, b, c]`, it will be padded to `[16, a, b, c]` so that the dimension `N` can be vectorized with a factor of 8.
+Using the vectorization feature requires the shape of the tensor, on the vectorized dimension, to be a multiple of the vectorization factor. The compiler pads the vectorized dimension automatically; without that padding the vectorized DDR layout cannot be materialized at all.
+In the above example, if the ONNX tensor has a shape of `[12, a, b, c]`, it will be padded to `[16, a, b, c]` so that the dimension `N` can be vectorized with a factor of 8. Any padding beyond that is declared by the tiling script.
 
 ##### Reducing layout discrepancies
 
@@ -301,7 +281,7 @@ test(float[2, 64] in) => (float[2, 64] result) {
 }
 ```
 
-> Note: The onnxtxt format is not supported as input format, we use it here for readability purposes. If you would like to convert an onnxtxt to onnx (or the other way around) you can use [this conversion script](/scripts/utils/convertonnx.py). Be aware that the format does have its limitations right now though, especially for `bfloat16` not every model can be parsed properly by the onnx python package.
+> Note: The onnxtxt format is not supported as input format, we use it here for readability purposes. If you would like to convert an onnxtxt to onnx (or the other way around), you can do so using `onnx.save(onnx.load(source), destination)`. Be aware that the format does have its limitations right now though, especially for `bfloat16` not every model can be parsed properly by the onnx python package.
 
 This model contains the custom operation `mydomain.myop`, which we want to run on AIE.
 Make sure that the model contains the data type and shape for all custom ops.
@@ -370,7 +350,7 @@ It is very important to start developing custom ops by extracting the subgraph w
 
 The extracted subgraph (Model A) serves as a golden reference that we can use to verify the custom op(s) against Model B.
 
-After creating both Model A and B, the actual custom op development can start. There is tooling (see [here](/scripts)) that automates the process of both compiling and running models on the board.
+After creating both Model A and B, the actual custom op development can start. There is tooling (in the `scripts/` directory) that automates the process of both compiling and running models on the board.
 
 The last step missing after having tested the custom op standalone is to integrate it into the final model. That last stage is beyond the scope of this document.
 
@@ -422,13 +402,13 @@ A normal compile already emits the artifacts required to run the simulator along
 # Source the venv
 source <ryzen_ai_dir>/lnx64/bin/activate
 
-# Compile the model with custom ops (model b)
-python scripts/compile.py CustomReduceMax_axis_2.onnx \
+# Compile the model with custom ops
+python scripts/compile.py ReduceMax_axis_2.onnx \
     --vitisai-config vitisai_config.json
 
 # Run the x86 simulation against that same cache, using the config copy
 # that sets "runner_type": "x86sim"
-python scripts/run.py CustomReduceMax_axis_2.onnx \
+python scripts/run.py ReduceMax_axis_2.onnx \
     --vitisai-config vitisai_config_x86sim.json \
     --input-dir reference_data --output-dir x86sim_outputs --num-runs 1
 ```
@@ -480,12 +460,12 @@ For more details, see the [kernel documentation](kernel_development.md).
 ```json
 "logging_level": "info"
 ```
-This enables the debug output from FlexML (where the custom ops are processed). Useful for debugging.
+This enables the debug output.
 
 ```json
 "keep_outputs": true
 ```
-Makes sure FlexML keeps all intermediate output files.
+Makes sure all intermediate output files are kept.
 Useful for debugging.
 
 ```json
@@ -513,7 +493,7 @@ When you provide a tiling script, this file is generated for you and contains th
 You can provide your own manually-written ADF header. To do so, its name needs to be supplied in the custom op config's optional `ml_adf_header` field, alongside the kernel YAML:
 ```yaml
 ml_adf_header: <my_header.h>
-kernel_yaml_dir: <dir_to_mydomain.mycustomop.yaml>
+kernel_yaml: <path_to_kernel.yaml>
 ```
 
 Providing ADF header yourself is possible if:

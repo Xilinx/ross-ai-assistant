@@ -4,7 +4,7 @@ description: Use for any request to add, insert, instantiate, create, configure,
 license: MIT
 compatibility: Requires Vivado 2026.1 or later and the stock Vivado MCP. The workflow runs inside Vivado on Vivado's bundled Python (lib/ipcfg_op.tcl, scripts/ipcfg_bridge.py); nothing else is installed. Vivado 2026.2 and later also supply their shipped IP database.
 metadata:
-  version: "1.0.3"
+  version: "1.0.7"
   stage: beta
 ---
 
@@ -37,6 +37,8 @@ Use any `added_task_requirements` returned by begin. Write in `ip` the same IP y
 
 For a named cell already present in the open design, the helper reads its VLNV from Vivado and ignores an incorrect IP guess.
 
+To move an existing design to another device, pass the new part in `part` and keep the move as a requirement (for example "move the design to <part> and upgrade its IP"). When the task names that part and asks to change, move or migrate the part or device, `begin` changes the project part, upgrades every IP, moves each customised named slot (such as a SYSMON rail's alarms) to the slot carrying the same name on the new part, and reapplies any setting the upgrade dropped. It reports this in `part_migration`, and the move requirement is checked against the project part. Otherwise the open project's part is kept and `part_migration` says so. State any `unmapped` or `lost` entries in the report.
+
 ```json
 {"op":"choose_ip","candidate_id":"i1"}
 ```
@@ -68,13 +70,15 @@ A `selection_bundle` represents every returned member of an explicitly counted f
 
 Several candidates may implement one requirement. For a vector, patch only requested zero-based indices: `"value":{"indices":{"0":250,"1":200}}`. Keep numeric values and Boolean enable vectors separate. For a propagated result select its candidate with `"mode":"assert"` and configure its owning source setting. For a source encoding whose documented meaning supplies an exact requested literal, `covers` may name that literal and `grounding` must state the returned source mapping. Do not use `covers` to excuse a missing mapping.
 
+A requirement that the block design must validate is checked by running `validate_bd_design` at apply and finish; keep it in the ledger and do not waive it. Its read-back is `valid` or the first error Vivado reported. An error that the cell's pins are not connected (a lone cell's clock: `[BD 41-758]` names the pins) is not a setting, and this skill does not wire cells: finish, and report that error and the pins that need a connection before the design validates. For a measurement slot named by what it measures (a SYSMON rail such as VCCO_502), put that name in the requirement: describe ranks first the slot whose value carries it.
+
 If a requirement is only external context and no IP setting implements it, describe it once and then waive it with a reason. Never waive requested behavior or a value:
 
 ```json
 {"op":"waive","requirement_id":"r3","reason":"board-level clock domain name; no IP parameter"}
 ```
 
-Follow returned repair data exactly. `unchanged_selections` means the selection changed nothing; inspect its alternatives. `value_mismatches` means the selected number differs from the task. `same_quantity_unselected` lists another setting, offered for the same requirement, that names the quantity you just set and still holds a different value (two lane-count parameters, for example): select it too when the task's value applies to it, in the same select. `replaced_selections` lists writes removed during failed-apply repair; resend any still needed in the same batch. `unretained_field_repairs` supplies the complete replacement selection batch for provisional nested fields. A repeated query or selection should not be repeated again.
+Follow returned repair data exactly. `unchanged_selections` means the selection changed nothing; inspect its alternatives. `value_mismatches` means the selected number differs from the task. `same_quantity_unselected` lists another setting, offered for the same requirement, that names the quantity you just set and still holds a different value (two lane-count parameters, for example): select it too when the task's value applies to it, in the same select. `replaced_selections` lists writes removed during failed-apply repair; resend any still needed in the same batch. `unretained_field_repairs` supplies the complete replacement selection batch for provisional nested fields. Select tries a named value of a dictionary field (a DDRMC5_CONFIG field, for example) in Vivado before recording it; when Vivado refuses it, nothing is recorded and the error lists its `valid_values`: select one of them, with `covers` and `grounding` when the task names a variant that is not listed. `legal_value_check` reports that trial. A repeated query or selection should not be repeated again.
 
 5. Apply after every requirement is selected, covered, or properly waived:
 
@@ -90,10 +94,12 @@ If apply pauses, nothing was written. Correct its listed coverage, value, or unc
 {"op":"finish"}
 ```
 
-`finish` saves and replies `session_preserved:true`, `next_op:"begin"`: begin the next named cell in the same request, or wait for the user's next prompt, on the same session. A later prompt about a cell configured earlier is a new `begin` for that cell. Call stop with Vivado close enabled only when the user says the design is done or asks to close Vivado; never stop it just because one cell is finished. Report configuration only from `saved_result.as_configured`, which is saved native readback. Claim full fidelity only when `full:true`. Report unresolved requirements, waivers, coverage gaps, rejected fields, or unapplied settings when present. Never report intended selections as saved results.
+`finish` saves and replies `session_preserved:true`, `next_op:"begin"`: begin the next named cell in the same request, or wait for the user's next prompt, on the same session. A later prompt about a cell configured earlier is a new `begin` for that cell. Call stop with Vivado close enabled only when the user says the design is done or asks to close Vivado; never stop it just because one cell is finished. Report configuration only from `saved_result.as_configured`, which is saved native readback. Claim full fidelity only when `full:true`. A coverage gap whose missing value is a fact the text states but no setting holds (a result bit range derived from configured widths) may be explained in finish's `context`, keyed by that exact value; it is then reported under `declared_coverage`. Never use context for a value a setting should hold. `narrowed_outputs` in an apply or finish reply means an output width is set below the IP's own `*_full_width`; DSP Macro then keeps the MSBs (a 37-bit User Defined P is the 38-bit result shifted right by one). When the task wants the exact, low or LSB-aligned bits, apply sends you back to `select`: keep Full Precision and tell the user which low bits the RTL takes (P[36:0] of a 38-bit P). Report unresolved requirements, waivers, coverage gaps, declared coverage, rejected fields, or unapplied settings when present. Never report intended selections as saved results.
 
 Every execute uses the same `session_id`. Supply `requirements` only in `begin`. A schema error lists unexpected and allowed fields; if `request_schema.corrected_request` is returned, resubmit it once. That correction only removes an exact copy of the immutable ledger and never changes selections or values. Otherwise resolve the listed fields without discarding requirements or guessing settings. Follow `next_op`. On an out-of-stage rejection, use the listed allowed operation; a second identical invalid request closes with a bounded partial result. Use `status` only to recover state or to collect a step that was still running. Never write other Tcl, edit the skill, inspect earlier runs, or read unrelated files.
 
 Local models served through the relay in `scripts/guard_mcp.py` (see [examples/README.md](examples/README.md)) send the same JSON objects as the whole `execute` command, without `ipcfg_op`; `seq` is optional there.
 
 When the `vivado-ipi-assembler` skill is building a whole block design, it drives this skill's bundled `ipcfg` Tcl library directly instead of this JSON workflow; follow [references/ipcfg-library.md](references/ipcfg-library.md) and [FUNCTIONS.md](FUNCTIONS.md) in that case.
+
+A cell that `vivado-ced-configurator` generated is an ordinary cell of its saved project. To change a setting in such a cell, start Vivado in that project's directory as in step 1 and begin the cell by its simple name. A cell inside a hierarchy (its name contains `/`, such as `tmr_0/MB1/axi_uartlite_0`) cannot be begun, because `begin` accepts only a simple name; report that setting as unresolved. Do not rebuild the design to change the setting.

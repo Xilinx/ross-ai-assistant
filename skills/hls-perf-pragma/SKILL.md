@@ -1,12 +1,12 @@
 ---
 name: hls-perf-pragma
-description: Vitis HLS Performance Pragma — calculate target_ti from a throughput target, cascade through architecture and loops, and present the pragma placement table for user confirmation. Run this before placing any #pragma HLS performance.
+description: "Vitis HLS Performance Pragma — calculate target_ti from a throughput target, cascade through architecture and loops, and present the pragma placement table for user confirmation. Run this before placing any #pragma HLS performance."
 license: MIT
 argument-hint: <throughput-target e.g. "140 FPS" | "500 Msps" | "1 GFLOPS" | "minimize II">
 metadata:
   stage: beta
   author: "Sai Akhil Ayyagari"
-  version: "1.0.0"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -255,11 +255,14 @@ Fill this table using the known or profiled trip counts (example shows 2-level n
    | Row_Loop        | loop     | <value>   | Position 2 (loop body)     |
    | Col_Loop        | loop     | <value>   | Position 2 (loop body)     |
 
-**Helper script** (optional): Use `../hls-scripts/detect_loops.sh` to extract loop labels:
+**Listing loop labels** (optional): this prints every loop label in the given sources, both `Row_Loop: for (...)` and a label on its own line followed by `for (...)`:
 ```bash
-#!/bin/bash
-# Usage: detect_loops.sh <source_file1> <source_file2> ...
-grep -Phn "^\s*(\w+):\s*for\s*\(" "$@" | awk -F: '{print $3}' | sed 's/:.*//'
+awk '
+  /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*for[ \t]*\(/ && !/^[ \t]*default[ \t]*:/ { l = $0; sub(/^[ \t]*/, "", l); sub(/[ \t]*:.*/, "", l); print l; pending = ""; next }
+  pending != "" && /^[ \t]*for[ \t]*\(/ { print pending }
+  { pending = "" }
+  /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*$/ && !/^[ \t]*default[ \t]*:/ { pending = $0; sub(/^[ \t]*/, "", pending); sub(/[ \t]*:.*/, "", pending) }
+' <source_file> ... | sort -u
 ```
 
 Print after Step 3:

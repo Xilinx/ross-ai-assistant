@@ -13,6 +13,9 @@ Find your client in [step 2](#2-configure-your-client) and follow that section. 
 
 The plugin contains skills only. The Vivado MCP Server or the Vivado AI Extension from the [Prerequisites](../../README.md#prerequisites) is still installed separately.
 
+> **Upgrading from `amd-ross-agentic-ai-assistant`?** Follow the [one-time migration](#plugin-rename-in-2026121)
+> before using the regular update steps.
+
 ## 1. Choose your install source
 
 For **Claude Code**, **Codex**, **ChatGPT workspace import**, or a **Cursor personal GitHub import**, skip cloning and go directly to your client below.
@@ -35,10 +38,10 @@ Add the public GitHub repository as a marketplace, then install its plugin. No m
 
 ```shell
 /plugin marketplace add Xilinx/ross-ai-assistant
-/plugin install amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
+/plugin install amd-ross-ai-assistant@amd-ross-ai-assistant
 ```
 
-The first command takes the GitHub `owner/repo`. The second takes `plugin@marketplace`; both names are `amd-ross-agentic-ai-assistant` in the shipped marketplace manifest. Choose the installation scope when prompted.
+The first command takes the GitHub `owner/repo`. The second takes `plugin@marketplace`; both names are `amd-ross-ai-assistant` in the shipped marketplace manifest. Choose the installation scope when prompted.
 
 Claude Code manages its own download in `~/.claude/plugins/cache/`. For local development only, clone the repository as described above and try it for one session without installing:
 
@@ -104,11 +107,13 @@ VS Code reads the clone where it lies.
 
 ### Codex
 
+Use Codex CLI 0.147 or later for the portable plugin package.
+
 Add the public GitHub repository as a marketplace, then install the plugin. No manual clone is needed. Run these commands in your terminal:
 
 ```bash
 codex plugin marketplace add Xilinx/ross-ai-assistant
-codex plugin add amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
+codex plugin add amd-ross-ai-assistant@amd-ross-ai-assistant
 ```
 
 The install command uses the plugin and marketplace names from this repository. Keep that selector unchanged when using the GitHub source.
@@ -146,7 +151,7 @@ Powers activate on context, keyed off the `keywords` in `plugin.json`, such as `
 devin plugins install --local /path/to/ross-ai-assistant
 ```
 
-A `--local` install links to the clone, so changes to it apply from the next session. Devin lists the skills as `/amd-ross-agentic-ai-assistant:<skill>`.
+A `--local` install links to the clone, so changes to it apply from the next session. Devin lists the skills as `/amd-ross-ai-assistant:<skill>`.
 
 ### Antigravity
 
@@ -155,15 +160,15 @@ Antigravity uses its own plugin manifest, and its schema does not allow the extr
 ```text
 Install the AMD Ross Agentic AI Assistant skills as an Antigravity plugin.
 
-1. Set DIR to ~/.gemini/config/plugins/amd-ross-agentic-ai-assistant
-   (on Windows, %USERPROFILE%\.gemini\config\plugins\amd-ross-agentic-ai-assistant).
+1. Set DIR to ~/.gemini/config/plugins/amd-ross-ai-assistant
+   (on Windows, %USERPROFILE%\.gemini\config\plugins\amd-ross-ai-assistant).
 2. If DIR does not exist, create its parent directories and clone
    https://github.com/Xilinx/ross-ai-assistant into it. If DIR already exists,
    update it in place instead: git -C DIR fetch origin, then
    git -C DIR reset --hard origin/main.
 3. Overwrite DIR/plugin.json so it contains exactly this and nothing else:
    {
-     "name": "amd-ross-agentic-ai-assistant",
+     "name": "amd-ross-ai-assistant",
      "description": "Agent Skills for Developing Products with AMD Embedded Technologies"
    }
    The repository ships a cross-client manifest with extra fields that
@@ -197,7 +202,54 @@ Each client keeps its own plugin state, with one exception: **Cursor also loads 
 
 For clients that read folders, one clone can serve several clients. GitHub marketplace installs manage their own downloads. Avoid adding a second copy of a plugin already supplied by your workspace or extension, and keep clients on the same release when comparing results.
 
+## Plugin rename in 2026.12.1
+
+The plugin and marketplace IDs both changed from `amd-ross-agentic-ai-assistant` to `amd-ross-ai-assistant`.
+The display name **AMD Ross Agentic AI Assistant** and GitHub repository are unchanged. Clients can treat the new
+ID as a separate installation. Uninstall the old plugin and reinstall under the new ID to avoid duplicate skills.
+If you installed individual skills or only use an MCP server, skip this migration.
+
+**Claude Code** — Run these commands in a terminal. For a project or local install, append `--scope project` or
+`--scope local` to the uninstall command. Uninstall in each applicable scope before removing the marketplace.
+
+```bash
+claude plugin uninstall amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
+claude plugin marketplace remove amd-ross-agentic-ai-assistant
+```
+
+Then follow [Claude Code](#claude-code) to add the marketplace again and install in the same scope.
+
+**Codex** — Close chats using the plugin and run these commands in a terminal.
+
+```bash
+codex plugin remove amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
+codex plugin marketplace remove amd-ross-agentic-ai-assistant
+```
+
+Then follow [Codex](#codex) to add the marketplace again and install the new plugin. For either CLI, if you use
+a local marketplace, update the clone to the new release and add its path instead of the GitHub source.
+
+**ChatGPT** — Ask your workspace admin to [sync the marketplace](#chatgpt-workspace-updates) and verify access
+to the new plugin. The old entry may remain marked **No longer in source**. Uninstall the old copy and install
+the new one from the workspace directory. Keep the marketplace intact.
+
+**Cursor personal marketplace** — Uninstall the old plugin in **Customize**. Install the new plugin if available
+or follow [Cursor updates](#cursor-updates) to install from a local folder.
+
+**Kiro** — Uninstall the old power in the Powers panel, update the clone and
+[import the power again](#kiro).
+
+**Local folders** — If the client reads the clone directly, [update that folder](#clients-installed-from-a-folder)
+and reload. If it stores an installed copy or still lists the old ID, uninstall it and repeat the
+[client setup](#2-configure-your-client). For Antigravity, move the old `amd-ross-agentic-ai-assistant` folder
+outside `~/.gemini/config/plugins/` before running the [install prompt](#antigravity) again.
+
+Update saved commands that use the old prefix, for example to `/amd-ross-ai-assistant:hls-optimize`.
+Start a fresh session and [verify](#3-verify) that each skill appears once.
+
 ## Updating to a new release
+
+If your installed plugin still uses the old ID, complete the [one-time migration](#plugin-rename-in-2026121) first.
 
 Use the update steps for your install source. Updating a separate clone does not update a cached marketplace installation.
 
@@ -217,8 +269,8 @@ If Cursor is loading the Claude Code installation, follow [Claude Code updates](
 Run these commands in your terminal to refresh the catalog and update the installed plugin:
 
 ```bash
-claude plugin marketplace update amd-ross-agentic-ai-assistant
-claude plugin update amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
+claude plugin marketplace update amd-ross-ai-assistant
+claude plugin update amd-ross-ai-assistant@amd-ross-ai-assistant
 claude plugin list
 ```
 
@@ -233,14 +285,14 @@ If the marketplace was originally registered from a local folder, run `git pull 
 Refresh the Git marketplace snapshot:
 
 ```bash
-codex plugin marketplace upgrade amd-ross-agentic-ai-assistant
+codex plugin marketplace upgrade amd-ross-ai-assistant
 ```
 
 Marketplace refresh and plugin installation are separate operations. To explicitly replace the installed cached copy with the refreshed version, close chats using the plugin and run:
 
 ```bash
-codex plugin remove amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
-codex plugin add amd-ross-agentic-ai-assistant@amd-ross-agentic-ai-assistant
+codex plugin remove amd-ross-ai-assistant@amd-ross-ai-assistant
+codex plugin add amd-ross-ai-assistant@amd-ross-ai-assistant
 codex plugin list
 ```
 
@@ -302,7 +354,7 @@ In order of likelihood:
 
 Two copies are loaded: the plugin and an `npx skills add` install, or a Cursor install alongside a Claude Code one, which Cursor also reads. Remove one.
 
-This matters beyond the clutter. In Claude Code the copy that is not the plugin takes the bare command name, so `/hls-optimize` runs that copy, and the plugin's copy answers only to `/amd-ross-agentic-ai-assistant:hls-optimize`. Because the skills call each other by bare name, the other copy keeps winning even after the plugin updates.
+This matters beyond the clutter. In Claude Code the copy that is not the plugin takes the bare command name, so `/hls-optimize` runs that copy, and the plugin's copy answers only to `/amd-ross-ai-assistant:hls-optimize`. Because the skills call each other by bare name, the other copy keeps winning even after the plugin updates.
 
 ### Skills missing
 

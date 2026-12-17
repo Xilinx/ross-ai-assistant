@@ -9,7 +9,7 @@ description: >
 license: MIT
 compatibility: Requires Python 3.10+ and the sibling vivado-ip-configurator launcher, which prefers Vivado's bundled Python before a host interpreter. Core schema/audit checks use the standard library and do not need a live Vivado session. Optional model advice requires its external review runner. Implementation handoff uses vivado-ipi-assembler.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
   stage: beta
 ---
 

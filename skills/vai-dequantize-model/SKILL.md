@@ -1,16 +1,21 @@
 ---
 name: vai-dequantize-model
 license: Apache-2.0 WITH LLVM-exception
-compatibility: Requires VitisAI 6.3+
+compatibility: Requires VitisAI 6.4+
 metadata:
-  version: 6.3.0
+  author: VAIML team
+  version: "6.4.0"
   stage: beta
 description: Strip quantization from an ONNX model to produce a non-quantized (float)
   version suitable for re-quantization. Removes QDQ pairs, Extended QDQ operators,
   and BFP quantization nodes while preserving the computational graph structure. Supports
-  legacy QDQ (vint8), Extended QDQ (EQDQ/bf16/fp16), and MX6/BFP quantization.
+  legacy QDQ (vint8), Extended QDQ (EQDQ/bf16/fp16), and MX6/BFP quantization. Use
+  when removing ONNX quantization before re-quantizing a model.
 ---
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
 
 # Dequantize Model Skill
 
@@ -34,13 +39,13 @@ version. This is useful for:
 This skill expects arguments in this form:
 
 ```
---input <quantized.onnx> --output <float_model.onnx> [--keep-weights] [--preserve-structure]
+--input <quantized.onnx> --output <float_model.onnx> [--keep-weights | --no-keep-weights]
 ```
 
 - `--input <path>`: **(MANDATORY)** Path to the quantized ONNX model (.onnx or .onnxtxt)
 - `--output <path>`: **(MANDATORY)** Path for the output non-quantized model
-- `--keep-weights`: **(OPTIONAL)** Preserve weight values as float32 (default: true)
-- `--preserve-structure`: **(OPTIONAL)** Keep graph topology unchanged except for Q/DQ removal
+- `--keep-weights`: **(OPTIONAL, default: true)** Preserve weight values as float32 (default: true)
+- `--no-keep-weights`: **(OPTIONAL)** Do not preserve weight values (they may be removed or re-quantized)
 
 ## Quantization Patterns to Remove
 
@@ -90,7 +95,7 @@ tensor → consumer
 
 **Input pattern**:
 ```
-tensor → BFPQuantizeLinear(params) → BFPDequantizeLinear(params) → consumer
+tensor → BFPQuantizeDequantize(params) → consumer
 ```
 
 **Output (dequantized)**:
@@ -126,10 +131,12 @@ float_ops → QuantizeLinear → output(int8)
    Only remove an initializer when ALL referencing nodes are removed.
 
 2. **Subgraph Q/DQ**: Q/DQ nodes may appear inside subgraphs (If, Loop).
-   Process all subgraphs recursively.
+   This case is not handled by the skill and its associated dequantization
+   script.
 
-3. **Fused ops**: Some quantized models have fused ops (e.g., QLinearConv).
-   These must be replaced with their float equivalents (Conv).
+3. **Fused ops**: Some quantized models have fused ops (e.g., QLinearConv),
+   however this case is not supported by the dequantization script used by
+   the skill.
 
 4. **Mixed domains**: A model may have both standard QDQ and EQDQ.
    Process both types.

@@ -1,0 +1,7 @@
+xsdb% jtag targets
+  1  Digilent JTAG-SMT2NC 210308A00000
+     2  xcvc1902 (idcode 14ca8093 irlen 6 fpga)
+     3  arm_dap (idcode 6ba00477 irlen 4)
+xsdb% targets -set -filter {name =~ "*Versal*"}
+xsdb% mrd -force 0xF11A0000 1
+F11A0000:   14CA8093

@@ -116,6 +116,18 @@ proc cedcfg::project {part board_part} {
     return [plain [list PROJECT:OK dir [file join $root proj] part $part board_part [get_property BOARD_PART [current_project]]]]
 }
 
+# Drop the project of a choice that built no design, so the next begin in this
+# directory can create proj again (#2148). A project holding a block design stays.
+proc cedcfg::discard_project {} {
+    if {[current_project -quiet] eq ""} {return "PROJECT:NONE"}
+    if {[llength [get_files -quiet *.bd]]} {error "PROJECT_FAIL:the project holds a block design"}
+    set dir [get_property DIRECTORY [current_project]]
+    if {[file tail $dir] ne "proj"} {error "PROJECT_FAIL:the open project is not proj"}
+    close_project
+    file delete -force $dir
+    return "PROJECT:DISCARDED"
+}
+
 proc cedcfg::load_repo {path} {
     if {![file isdirectory $path]} {error "REPO_FAIL:missing $path"}
     add_example_design_repo -repo_path $path
@@ -191,7 +203,11 @@ proc cedcfg::evaluate {vlnv state updaters} {
             set proc ${ns}::$name
             if {![llength [info procs $proc]]} {lappend errors [list $name missing_proc]; continue}
             set formal [info args $proc]
-            if {$formal ne [concat $inputs $outputs]} {lappend errors [list $name argument_mismatch $formal]; continue}
+            # A header still naming a variable (`$name`) could not be resolved from init.tcl, so its
+            # names cannot be checked here. Vivado built the proc from those same variables and the
+            # call below passes exactly its own args, so only a literal header is compared.
+            set dynamic [expr {[string first \$ [concat $inputs $outputs]] >= 0}]
+            if {!$dynamic && $formal ne [concat $inputs $outputs]} {lappend errors [list $name argument_mismatch $formal]; continue}
             set values [lmap a $formal {expr {[dict exists $state $a] ? [dict get $state $a] : ""}}]
             if {[catch {$proc {*}$values} result]} {
                 lappend errors [list $name error [string range $result 0 299]]

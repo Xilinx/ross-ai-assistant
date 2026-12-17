@@ -32,15 +32,20 @@ Claude Code and Codex can install the plugin directly from `Xilinx/ross-ai-assis
 
 Download the MCP binaries for your version from its [release notes](https://github.com/Xilinx/ross-ai-assistant/releases), which also list version-specific requirements. MCP binaries are also available from the [AMD Ross Agentic AI Assistant download page](https://www.amd.com/en/support/downloads/ross-agentic-ai.html).
 
-Choose **one** of the two Vivado options below, and add ChipScope MCP Server when required by your hardware-debug workflow.
+Choose **one** of the two Vivado options below, then add the other components that the skills you use require. The Vivado AI Extension ships only the Vivado MCP server; every other MCP server is installed separately.
 
 | Component | Description | Follow-up installation |
 |-----------|-------------|------------------------|
-| Vivado AI Extension (VS Code / Cursor) | Includes the Vivado MCP server, the skills in this repository, and the `amd-doc-search` MCP configuration | Install the extension with the [Vivado AI Extension setup guide](docs/getting-started/vivado-mcp.md#vs-code--cursor); no other installation needed |
+| Vivado AI Extension (VS Code / Cursor) | Includes the Vivado MCP server, the skills in this repository, and the `amd-doc-search` MCP configuration | Install the extension with the [Vivado AI Extension setup guide](docs/getting-started/vivado-mcp.md#vs-code--cursor). It supplies the Vivado MCP server and the skills; install the other components below that your skills require separately |
 | Vivado MCP Server (Linux or Windows) | The Vivado MCP server: Tcl command execution, project management, and synthesis/implementation | Register the server in your client with the [Vivado MCP Server setup guide](docs/getting-started/vivado-mcp.md), configure the [`amd-doc-search` MCP server](#install-the-amd-doc-search-mcp-server), then install the skills in this repo as a [plugin](#install-as-a-plugin) or [individually](#install-skills-interactive) |
 | ChipScope MCP Server (Linux or Windows) | Hardware debug: ILA capture, IBERT/GT scans, DDR calibration and margins, NoC analysis, system monitoring, and device/memory access | Follow the [ChipScope MCP Server setup guide](docs/getting-started/chipscope-mcp.md) for prerequisites, installation, and client configuration |
+| PDM MCP Server (Linux or Windows) | Power estimation in AMD Power Design Manager: power estimates, Vivado power report import, what-if analysis, and exports | Follow the [PDM MCP Server setup guide](docs/getting-started/pdm-mcp.md) for prerequisites, installation, and client configuration |
+| XSDB MCP Server (Linux or Windows) | Bare-metal debug over JTAG with XSDB: connect to `hw_server`, program a bitstream or PDI, download ELFs, set breakpoints, read and write memory and registers. Used by `hw-xsdb-debug` and `hw-boot-config-debug` | Follow the [XSDB MCP Server setup guide](docs/getting-started/xsdb-mcp.md) for prerequisites, installation, and client configuration |
+| Simulink Agentic Toolkit (MathWorks) | The MATLAB MCP server used by the Vitis Model Composer (`vmc-*`) skills. Requires MATLAB with Simulink and Vitis Model Composer 2026.1 or later (2026.2 with MATLAB R2026a) | Install SATK 2026.11.a or later with the Agentic Toolkit Installer from the [Simulink Agentic Toolkit repository](https://github.com/matlab/simulink-agentic-toolkit), then run `vmc-setup` to check it |
 
-Use the standalone Vivado MCP Server for CLI clients or the Vivado AI Extension for IDE setups. ChipScope MCP Server can be installed alongside either option. It launches `cs_server`, usually from a local Vivado installation; see the [ChipScope MCP Server setup guide](docs/getting-started/chipscope-mcp.md#prerequisites).
+MCP server installation guides: [Vivado MCP Server](docs/getting-started/vivado-mcp.md) · [ChipScope MCP Server](docs/getting-started/chipscope-mcp.md) · [PDM MCP Server](docs/getting-started/pdm-mcp.md) · [XSDB MCP Server](docs/getting-started/xsdb-mcp.md) · [`amd-doc-search` MCP server](#install-the-amd-doc-search-mcp-server) · [Simulink Agentic Toolkit (MATLAB MCP server)](https://github.com/matlab/simulink-agentic-toolkit)
+
+Use the standalone Vivado MCP Server for CLI clients or the Vivado AI Extension for IDE setups. ChipScope, PDM, and XSDB MCP Servers can be installed alongside either option. ChipScope MCP Server launches `cs_server`, usually from a local Vivado installation; see the [ChipScope MCP Server setup guide](docs/getting-started/chipscope-mcp.md#prerequisites).
 
 ### Install the amd-doc-search MCP server
 
@@ -56,11 +61,15 @@ For detailed installation instructions, see [https://ross.amd.com/chat#setup](ht
 
 This repository is also an agent plugin, which adds every skill in one step. Install from the public GitHub marketplace in Claude Code or Codex, import it into a ChatGPT workspace, or use a local folder in supported clients. Updates depend on the client: refresh the marketplace and update the installed plugin, sync the ChatGPT workspace import, or update the folder and reload the client.
 
-Once installed, invoke the skills by name, for example `/hls-optimize`, and they call each other by those same names. Some clients list them under the plugin's name, `amd-ross-agentic-ai-assistant`.
+> **Upgrading an older plugin?** The plugin and marketplace IDs changed in 2026.12.1.
+> [Uninstall the old plugin and reinstall `amd-ross-ai-assistant`](docs/getting-started/install-plugin.md#plugin-rename-in-2026121).
+
+Invoke a skill by name, for example `/hls-optimize`. Skills call each other by those same names.
+Some clients list them under the plugin's name, `amd-ross-ai-assistant`.
 
 > **Choose one install method.** If you install the plugin, do not also install the skills with `npx skills add` or by copying them. Every skill would then be loaded twice.
 
-The plugin contains skills only. Install and configure the MCP servers required by your selected skills separately; see [Prerequisites](#prerequisites) for the Vivado and ChipScope options.
+The plugin contains skills only. Install and configure the MCP servers required by your selected skills separately; see [Prerequisites](#prerequisites) for the setup guide of each MCP server.
 
 See [Install as a plugin](docs/getting-started/install-plugin.md) for the steps in your AI client and how to update.
 
@@ -112,6 +121,12 @@ cp -r /path/to/ross-ai-assistant/skills/hls-optimize ~/.claude/skills/
 
 The **Examples** column links to tasks you can run with each skill. [All examples](examples/README.md) lists them by tool, with what each one needs.
 
+### Setup
+
+| Skill | Description | Examples |
+|-------|-------------|----------|
+| [ross-setup](skills/ross-setup/) | Set up, upgrade, and repair the AMD MCP servers the Ross skills use: documentation search, Vivado, ChipScope, PDM, and XSDB | — |
+
 ### Vivado
 
 These skills require the [Vivado MCP Server](docs/reference/vivado-mcp-tools.md) for live Vivado interaction.
@@ -124,8 +139,10 @@ These skills require the [Vivado MCP Server](docs/reference/vivado-mcp-tools.md)
 | [vivado-ipi-assembler](skills/vivado-ipi-assembler/) | Assemble an IP Integrator block design, connect cells, assign addresses, and validate it | — |
 | [vivado-simulate-rtl](skills/vivado-simulate-rtl/) | Run and diagnose RTL simulation across XSim and supported third-party simulators | — |
 | [vivado-rtl-lint](skills/vivado-rtl-lint/) | Run Vivado's RTL linter and report design issues with prioritized, code-level fixes | [multi-violation](examples/vivado-rtl-lint/multi-violation/) |
+| [vivado-versal-rtl-coding-guidelines](skills/vivado-versal-rtl-coding-guidelines/) | Write or review Versal RTL against the architecture design advisories, covering DSP, memory, reset, CDC, and migration | — |
 | [vivado-rtl-elaboration-analysis](skills/vivado-rtl-elaboration-analysis/) | Diagnose synthesis elaboration errors and warnings and propose RTL fixes | — |
 | [vivado-timing-methodology-checks](skills/vivado-timing-methodology-checks/) | Analyze timing methodology violations and generate XDC fixes or waivers | [multi-violation](examples/vivado-timing-methodology-checks/multi-violation/) |
+| [vivado-timing-closure](skills/vivado-timing-closure/) | Close timing on a Versal design: run an implementation sweep, diagnose a miss from measured evidence, and report the verdict | — |
 | [vivado-convert-flat-to-dfx](skills/vivado-convert-flat-to-dfx/) | Convert a flat UltraScale+ or Versal design into a DFX-ready project | — |
 | [vivado-netlist-debug-insert](skills/vivado-netlist-debug-insert/) | Insert ILA debug cores on selected nets in a synthesized design and check capture memory usage | [vivado-netlist-debug-insert](examples/vivado-netlist-debug-insert/) |
 | [vivado-revision-control](skills/vivado-revision-control/) | Manage Vivado project files under revision control | [export-ipi-project](examples/vivado-revision-control/export-ipi-project/) |
@@ -141,7 +158,7 @@ Start with `hls-matlab-to-cpp`, `hls-architect`, or `hls-optimize`. These are th
 | [hls-optimize](skills/hls-optimize/) | Iteratively optimize an HLS kernel against performance and resource targets | [globaltonemapping](examples/globaltonemapping/), [hls-intro-matmul](examples/hls-intro-matmul/), [edge-detection](examples/edge-detection/) |
 | [hls-run-flow](skills/hls-run-flow/) | Run C simulation, synthesis, C/RTL cosimulation, and implementation | [HLS examples](examples/README.md#vitis-hls) |
 
-The other `hls-*` skills are helpers. The skills above, or your agent, load them as needed: report extraction (`hls-component-basic-info`, `hls-synth-report`, `hls-cosim-report`, `hls-impl-report`, `hls-dataflow-infos`), code checks (`hls-synthesizable`, `hls-dataflow`, `hls-array-to-stream`, `hls-burst-inference`, `hls-stencil-pattern`, `hls-line-buffer`), diagnosis and restructuring (`hls-ii-diagnose`, `hls-pipe-decomp`, `hls-flattenable`), and pragma guidance (`hls-perf-pragma`, `hls-pipeline`, `hls-pragma-scope`). You don't need to invoke them yourself.
+The other `hls-*` skills are helpers. The skills above, or your agent, load them when a task needs them. You don't need to invoke them yourself.
 
 ### Vitis
 
@@ -164,9 +181,21 @@ These skills cover embedded applications, AI Engine development, system integrat
 | [vitis-host-profile](skills/vitis-host-profile/) | Configure host profiling and analyze transfers, kernel overlap, and host/device pipelines | [host-transfer-timeline](examples/vitis-host-profile/host-transfer-timeline/) |
 | [vitis-classic-migration](skills/vitis-classic-migration/) | Migrate Vitis Classic embedded workspaces and XSCT scripts to Vitis Unified IDE | [classic-workspace-embedded](examples/vitis-classic-migration/classic-workspace-embedded/), [xsct-script-to-python](examples/vitis-classic-migration/xsct-script-to-python/) |
 
+### Vitis Model Composer
+
+These skills build and configure Vitis Model Composer designs in Simulink. They run through the MATLAB MCP server of the [Simulink Agentic Toolkit](#prerequisites), with Vitis Model Composer loaded in MATLAB. Start with `vmc-setup` to check that the toolkit is ready.
+
+| Skill | Description | Examples |
+|-------|-------------|----------|
+| [vmc-setup](skills/vmc-setup/) | Check that the Simulink Agentic Toolkit is installed and make the Vitis Model Composer skills available to your agent | [report-status](examples/vmc-setup/report-status/) |
+| [vmc-hub-configuration](skills/vmc-hub-configuration/) | Configure the Vitis Model Composer Hub block: device target, clock periods, subsystem scope, and export settings | [fir-dut](examples/vmc-hub-configuration/fir-dut/) |
+| [vmc-query-block-library](skills/vmc-query-block-library/) | Look up library blocks, their exact paths, and their mask parameters in the installed Vitis Model Composer | [cic-compiler-mask](examples/vmc-query-block-library/cic-compiler-mask/) |
+| [vmc-aie-block-library](skills/vmc-aie-block-library/) | Add and configure AI Engine blocks, such as FFT, FIR, and DDS, and choose their IO style, data types, and Super Sample Rate | [aie-fft](examples/vmc-aie-block-library/aie-fft/) |
+| [vmc-hdl-block-library](skills/vmc-hdl-block-library/) | Add and configure HDL blocks, fixed-point types, and Gateway In/Out boundaries for an HDL signal chain | [fir-chain](examples/vmc-hdl-block-library/fir-chain/) |
+
 ### Hardware Debug
 
-These skills debug live FPGA/SoC hardware through Vivado Hardware Manager or ChipScoPy MCP tools, depending on the skill.
+These skills debug live FPGA/SoC hardware through Vivado Hardware Manager, ChipScoPy or XSDB MCP tools, depending on the skill.
 
 | Skill | Description | Examples |
 |-------|-------------|----------|
@@ -177,6 +206,17 @@ These skills debug live FPGA/SoC hardware through Vivado Hardware Manager or Chi
 | [hw-noc-debug](skills/hw-noc-debug/) | Diagnose Versal NoC decode errors, timeouts, and AXI protocol failures | [write-decode-error](examples/hw-noc-debug/write-decode-error/), [write-timeout](examples/hw-noc-debug/write-timeout/), [axsize-violation](examples/hw-noc-debug/axsize-violation/), [burst-4k-crossing](examples/hw-noc-debug/burst-4k-crossing/) |
 | [hw-noc-perfmon](skills/hw-noc-perfmon/) | Measure NoC bandwidth and latency on live Versal hardware | [vck190-noc-bandwidth](examples/hw-noc-perfmon/vck190-noc-bandwidth/) |
 | [hw-pcie-link-debug](skills/hw-pcie-link-debug/) | Diagnose CPM5 PCIe link bring-up, training, and LTSSM state on Versal Premium | [cpm5-link-status](examples/hw-pcie-link-debug/cpm5-link-status/) |
+| [hw-sysmon](skills/hw-sysmon/) | Read temperature, supply voltages, and alarms from a live device and report its health | — |
+| [hw-xsdb-debug](skills/hw-xsdb-debug/) | Bring up and debug bare-metal programs over JTAG with XSDB on Zynq, Zynq UltraScale+, Versal, and MicroBlaze | [qemu-first-debug](examples/hw-xsdb-debug/qemu-first-debug/), [crash-root-cause](examples/hw-xsdb-debug/crash-root-cause/), [hang-or-slow](examples/hw-xsdb-debug/hang-or-slow/), [split-mode-r5](examples/hw-xsdb-debug/split-mode-r5/) |
+
+### Power Design Manager
+
+These skills require the [PDM MCP Server](docs/getting-started/pdm-mcp.md) and a PDM installation. Neither needs Vivado.
+
+| Skill | Description | Examples |
+|-------|-------------|----------|
+| [pdm-estimate-power](skills/pdm-estimate-power/) | Build a power and thermal budget for a part or specification and check it against a stated budget | [edge-vision-power-budget](examples/pdm-estimate-power/edge-vision-power-budget/) |
+| [pdm-what-if-analysis](skills/pdm-what-if-analysis/) | Import a Vivado power export or a saved PDM model and explore how temperature, voltage, process, clocks, and activity change the total | [edge-vision-xpe-whatif](examples/pdm-what-if-analysis/edge-vision-xpe-whatif/) |
 
 ### Vitis AI
 
@@ -188,7 +228,7 @@ These skills compile and optimize ONNX models for AMD NPU hardware with the VAIM
 | Quantize a model, including per-layer mixed precision | [vai-quantization-guide](skills/vai-quantization-guide/) | [Model quantization workflow](https://vitisai.docs.amd.com/projects/gen2/en/latest/docs/ai_workflows/quantization_guide.html) | [Model Quantization](https://vitisai.docs.amd.com/projects/gen2/en/latest/docs/model_quantization/model_quantization.html), [Mixed Precision Compilation](https://vitisai.docs.amd.com/projects/gen2/en/latest/docs/model_compilation/mixed_precision_compilation.html) | [resnet50-quantize-vint8-bf16](examples/vai-quantization-guide/resnet50-quantize-vint8-bf16/) |
 | Increase NPU offload, reduce inference time, or get a model to compile | [vai-flag-configuration](skills/vai-flag-configuration/) | [Compiler options workflow](https://vitisai.docs.amd.com/projects/gen2/en/latest/docs/ai_workflows/flag_configuration.html) | [Vitis AI EP Options](https://vitisai.docs.amd.com/projects/gen2/en/latest/docs/model_compilation/ep-options.html) | — |
 
-Helper skills (`vai-custom-op-candidates`, `vai-custom-op-implementation`, `vai-aie-kernel-development`, `vai-aie-compiler-oriented-optimizations`, `vai-partition-analysis`, `vai-fe-args`, `vai-dequantize-model`, `vai-ffn-quantization`, `vai-perf-analysis`, `vai-peak-bandwidth-analysis`) are loaded by the workflow skills, by the workers in `agents/`, or by your agent when a task needs them.
+The other `vai-*` skills are helpers. The workflow skills above, the workers in `agents/`, or your agent load them when a task needs them.
 
 ### Embedded Software
 

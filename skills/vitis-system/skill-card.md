@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT
 
 Compose a Vitis system in one skill — V++ link AIE + HLS components into a
 fixed XSA/VMA/VSS (integration), then package the binary containers into a deployable image
-such as an SD-card image, BOOT.BIN, or XCLBIN (system). In-IDE via the Vitis Python API
-(`runVitisPython`) or headless via `vitis -s`; compose-only by default, link/package on request.
+(BOOT.BIN, XCLBIN, or a PetaLinux SD-card image) (system). Headless via `vitis -s` on Linux
+(default; Windows `vitis.bat -s` is unverified, and linking or building an AIE project needs aietools, which
+the Windows install lacks) or optionally in the Vitis IDE; compose-only by default, link/package on request.
 
 ## Tested clients and models
 

@@ -97,7 +97,7 @@ The canonical commands for all HLS flows are:
 
 **Do not use** `vitis -s run.py`, `make csim`, `make csynth`, or `make cosim` — these either spawn a vitis-server (which hangs) or are not available in all designs.
 
-Reports land under `hls/hls/syn/report/` (csynth) and `hls/hls/csim/report/` (csim).
+Reports land under the `--work_dir` you passed: `<TOP_FUNCTION>/hls/syn/report/` (csynth, e.g. `<TOP_FUNCTION>/hls/syn/report/csynth.rpt`) and `<TOP_FUNCTION>/hls/csim/report/` (csim).
 
 Print after Step 3:
 ```

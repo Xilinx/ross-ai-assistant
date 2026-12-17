@@ -1,21 +1,25 @@
 ---
 name: vai-aie-kernel-development
 license: Apache-2.0 WITH LLVM-exception
-compatibility: Requires VitisAI 6.3+
+compatibility: Requires VitisAI 6.4+
 metadata:
-  version: 6.3.0
+  author: VAIML team
+  version: "6.4.0"
   stage: beta
 description: Comprehensive AIE kernel development guide covering architecture-level
   optimization techniques, result analysis, and compiler-independent patterns. Covers
   loop splitting for register pressure, in-place updates, signedness optimization,
   VLIW slot awareness, result analysis (disassembly, DM maps, calltree, profiling),
-  and general kernel coding practices. Ships aie_api_references.md, the detailed AIE
-  API primitive catalog (per-dtype support, vectorization, accumulator types, math-pattern
-  to API lookup). For Peano compiler-specific pragmas, loop hints, software pipelining
-  details, and optimization remarks, see the vai-aie-compiler-oriented-optimizations
-  skill.
+  MX6/MX9 microscaling datatypes and general kernel coding practices. Ships aie_api_references.md,
+  the detailed AIE API primitive catalog (per-dtype support, vectorization, accumulator
+  types, math-pattern to API lookup). For Peano compiler-specific pragmas, loop hints,
+  software pipelining details, and optimization remarks, see the vai-aie-compiler-optimizations
+  skill. Use when implementing or optimizing a custom AIE kernel.
 ---
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
 
 # AIE Kernel Development Guide
 
@@ -32,7 +36,7 @@ you are using Peano or any other AIE compiler backend.
 
 For Peano-specific compiler pragmas, loop hints, software pipelining
 (pre-RA vs post-RA), loop versioning, and reading optimization remarks,
-see the **vai-aie-compiler-oriented-optimizations** skill.
+see the **vai-aie-compiler-optimizations** skill.
 
 
 ## 1. Architecture Fundamentals
@@ -457,9 +461,122 @@ These rules apply to all AIE kernel code regardless of compiler:
 - Avoid `me_primitive` calls.
 
 
-## 14. Related Skills
+## 14. MX (Microscaling) Datatypes
 
-- **vai-aie-compiler-oriented-optimizations** -- Peano-specific pragmas
+Use MX only where the model carries Quark BFP nodes (see the implementation
+skill) and the target has MX hardware (`block_vector<mx6|mx9>` exists in its AIE
+API). Worked example: `tutorial/gemm` (steps 1 and 2). API table:
+[aie_api_references.md](aie_api_references.md#mx-block-floating-point-primitives).
+
+### Format
+
+- **Block** = 16 values + an 8-bit shared exponent `E` (the largest fp32
+  exponent in the block) + 8 guard bits `g`, one per pair (set when both values
+  are below `2^E`, giving that pair one extra bit).
+- **Element** = sign + magnitude. **MX6:** 4 bits, `±m·2^(E-130-g)`, `m≤15`.
+  **MX9:** 7 bits, `±m·2^(E-133-g)`, `m≤127`.
+- **Rounding:** to the nearest `m`; one above the max saturates (`E` is not
+  bumped); a value rounding to 0 keeps its sign; fp32 denormals become 0. One
+  outlier sets `E` for its block, so small neighbours round to 0 (worst for MX6).
+- **Memory per block** (what the fifo store writes; needed to pack weights on
+  the host): byte 0 = `E`, byte 1 = guard bits (bit p = pair p), then the 16
+  elements. MX6: 5 bits each, LSB-first (magnitude, then sign) = 10 B. MX9: one
+  byte each, `sign<<7 | magnitude`. The `struct mx6 { m[10]; exp; p; }`
+  declaration is not the memory order.
+
+| | bytes / 16 values | 64 values | per-instr MMUL tile | shuffles per MMUL |
+|---|---|---|---|---|
+| bf16 | 32 | 128 B | -- | -- |
+| MX6 | 12 | 48 B | 4x16x16 (8x16x16 = 2 instrs sharing B) | 0 |
+| MX9 | 18 | 72 B | 4x16x16 | A: 1, B: 4 |
+
+Registers: `v64/v128/v256mx6`, `v32/v64/v128/v256mx9`; the API wraps them as
+`aie::block_vector<mx6|mx9, N>` (`.to_native()` for raw intrinsics).
+
+### Core operations
+
+- **No elementwise MX ops** (no add/mul/compare/`v[i]`). Only convert, fifo
+  load/store, `extract` / `insert` / `concat`, and matrix multiply.
+- **Encode** through the accumulator: `acc.from_vector(v)`, then
+  `acc.to_vector<mx9>()` (raw `to_v64mx9(v64accfloat)`). It rounds with the
+  **global rounding mode, reset default floor**: set `aie::set_rounding(...)`
+  at kernel entry to match your reference.
+- **Decode** costs a matrix multiply by an identity B (`X x I^T`), so avoid it:
+  feed MX straight into MMUL and do elementwise work on the fp32 / bf16 side.
+  Build the identity from bf16 rows in memory (or pack it on the host). For MX6
+  do not use `aie::accum<accfloat,64> acc(bv)` (fails to link).
+- **Memory = fifo only.** MX blocks are not power-of-two sized: no `load_v` /
+  `store_v`, no plain pointer copies of MX registers, no reading `.mantissa` /
+  `.exponent` (that is the register layout, not the memory format).
+  - **Load:** a `v64mx9_unaligned*` / `v128mx6_unaligned*` pointer and
+    `fifo_state_t f; f.pos = 0;`. Call `fifo_ld_fill(p,f)` before the first pop
+    and at least every 8 pops (`v64mx9`) / 2 pops (`v128mx6`), then
+    `v = fifo_ld_pop(p,f)`. Native widths only (`v64mx9`, `v128mx6`); smaller
+    vectors come from `extract`.
+  - **Store:** `fifo_st_push(p,v,f)` and **`fifo_st_flush(p,f)` after every
+    push** (required for MX9: a 72 B push exceeds the 64 B store word and later
+    tiles are lost; harmless for MX6). Store MX9 only with the raw push:
+    `block_vector_output_buffer_stream<mx9,64>` writes register-image bytes.
+  - **Strided tiles:** `fifo_ld_pop_{1d,2d,3d}_byte(p, f, ...)` (pop, advance by
+    the vector's size, then add the offset). After such a jump, `fifo_ld_fill`
+    before the next pop and leave `f.pos` alone (resetting it hung the kernel).
+
+### Matrix multiply: only C = A x B^T
+
+- **Instructions:** `mul/mac/msc_4x16_16x16T(A, B[, acc])`, the `_conf`
+  variants `mac_4x16_16x16T_conf(A, B, acc, zero_acc, sub_mul, sub_acc)`, and
+  `addmac_..._conf` (adds a second accumulator, e.g. bias). Result:
+  `v64accfloat` (4x16); 1024 MACs per instruction. API:
+  `aie::mmul<4|8,16,16,mx6,mx6>` / `aie::mmul<4,16,16,mx9,mx9>` with
+  `m.mac(a, aie::op_transpose(b))`; the non-transposed form does not exist.
+- **Layout:** A = 4 rows x 16 K values. B = 16 blocks, block j = column j's 16 K
+  values, i.e. B stored transposed. Both operands' blocks run along K (= the BFP
+  `axis`), so lay weights out transposed on the host.
+- **Need a transposed result later** (e.g. V for P x V)? Swap the operands
+  (A = the weights, B = the activations), since (X W^T)^T = W X^T. A DMA can
+  move whole MX vectors but cannot transpose inside a block.
+- **MX6:** a `v128mx6` A load is 8 rows; `aie::mmul<8,16,16,mx6,mx6>` runs both
+  4-row halves against one B (with the raw intrinsic, fetch rows 4-7 by a second
+  fifo load 48 B further on). B is one `fifo_ld_pop` on a `v256mx6_unaligned*`
+  or `concat` of two `v128mx6`. Inserting 64-value pieces into
+  `block_vector<mx6,256>` does not compile, and `::update(v256mx6, i, v64mx6)`
+  corrupts the block exponents.
+- **MX9:** `aie::mmul<4,16,16,mx9,mx9>` re-shuffles A and all of B inside every
+  `mac` (5 shuffles per MMUL). To reuse a B tile across A tiles, call the raw
+  intrinsic and shuffle B once:
+  ```cpp
+  v128mx9 lo = ::concat(::shuffle(b0, b1, T64_8x2_lo), ::shuffle(b2, b3, T64_8x2_lo));
+  v128mx9 hi = ::concat(::shuffle(b0, b1, T64_8x2_hi), ::shuffle(b2, b3, T64_8x2_hi));
+  v256mx9 B  = ::insert(::insert(::undef_v256mx9(), 0, lo), 1, hi);
+  acc = ::mac_4x16_16x16T(::shuffle(a, T64_4x2), B, acc);   // b0..b3: the 4 raw 64-value pieces
+  ```
+- **Stack:** do not keep a `v256mx9` live across a loop (about 320 B of stack
+  each); reload it from L1. If instruction selection fails on `shuffle` of a
+  value fresh from `to_v64mx9` (seen in large functions), store it to L1 with
+  the fifo and reload it first.
+
+### Techniques that beat generic kernels
+
+1. **Pack static weights once**, on the host into the op's weight initializer
+   (verify against the bytes the kernel's own fifo-store encode writes), or on
+   the first call into a persistent L1 buffer. Never convert weights per call.
+2. **Reuse each B for 4 A tiles** so MAC latency and fifo loads hide behind each
+   other. The core has two load fifos: place the 4 A tiles of a K block next to
+   each other in L1 so one fifo reads them all and B uses the other (a third
+   stream spills fifo state to the stack every iteration).
+3. **Amortize MX9 shuffles.** One `vshuffle` issues per cycle, so shuffles per
+   MMUL bound the loop: 5 with no reuse, 3 with 2 A tiles per B, 2 with 4. With
+   4 A tiles and the post-RA pipeliner the loop is 9 cycles per 4 MMULs.
+4. **Fuse the epilogue in fp32:** bias (seed the accumulator or `addmac`),
+   activation and scaling on `v64accfloat`, then one `to_v64mx*` or bf16 narrow.
+5. **Convert bf16 inputs in place:** MX is smaller, so the MX copy fits in the
+   bf16 buffer. int8 -> MX9 grows the data (18 B vs 16 B per 16 values) and
+   needs a separate buffer; int8 -> MX6 still fits.
+
+
+## 15. Related Skills
+
+- **vai-aie-compiler-optimizations** -- Peano-specific pragmas
   (`AIE_PREPARE_FOR_POSTPIPELINING`, `AIE_LOOP_RANGE`, `AIE_LOOP_HINT`,
   etc.), software pipelining details (pre-RA vs post-RA), loop
   versioning (`VERSIONED_LOOP`), and reading optimization remarks.

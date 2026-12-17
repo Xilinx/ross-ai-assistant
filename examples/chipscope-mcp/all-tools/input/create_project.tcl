@@ -6,13 +6,14 @@
 #
 # Tools validated by this design (11 chipscope + 2 sysdbg):
 #   chipscope_session     - connect/disconnect/status/tree
-#   chipscope_scan        - reset/scan/status (CRITICAL: must reset after reprogram)
+#   chipscope_scan        - reset/scan/status (confirm debug_ready after program)
 #   chipscope_device      - list/select/program
-#   chipscope_memory      - read (via NoC → BRAM)
+#   chipscope_memory      - read (DDR at 0x50000000 through the NoC)
 #   chipscope_vio         - read/write output probes, read input probes
 #   chipscope_ila_core    - list/status/probes/trigger_immediate/arm/set_trigger
 #   chipscope_ila_capture - get_data/export (CSV/VCD)
-#   chipscope_sysmon      - read_all (built-in, no IP needed)
+#   chipscope_sysmon      - read_all (SysMon temperature is built into Versal; supply voltages
+#                           come from the CIPS measurement schedule set below)
 #   chipscope_noc         - discover (NMU/NSU elements from axi_noc)
 #   chipscope_ddr         - health/calibration/status (LPDDR4 via board automation)
 #   chipscope_ddr_eye_scan - read/write eye scan with margin data
@@ -30,19 +31,24 @@
 #   axi_lite_master (module_ref) → BRAM (AXI4-Lite direct)
 #     ├─ VIO controls: start_wr, start_rd, wr_addr, wr_data, rd_addr (out)
 #     │                rd_data, busy, done (in)
+#     │   (named nets, so the LTX probes read all_tools_bd_i/start_wr, ...)
 #     └─ ILA monitors: S_AXI bus (AW/W/B/AR/R channels)
+#
+#   proc_sys_reset_0 → pl0_resetn synchronized to pl0_ref_clk (lite master, BRAM, ILA)
 #
 # Board: xilinx.com:vck190:part0:3.3
 # Part:  xcvc1902-vsva2197-2MP-e-S
 #
 # Key Operational Notes:
-#   1. After programming, ALWAYS call chipscope_scan(action='reset') before rescanning
+#   1. Program with the PDI and LTX together (chipscope_device action='program' with
+#      ltx_path) to discover debug cores in one call
 #   2. DDR calibration takes ~2s after boot; check chipscope_ddr(action='health')
-#   3. SysMon is always available (built into Versal silicon, no IP needed)
+#   3. SysMon temperature is built into Versal; supply voltages come from the CIPS
+#      measurement schedule set below
 #
 # Usage:
-#   source <path>/all_tools_example.tcl
-#   # Wait for build to complete (~10 min)
+#   source <path>/create_project.tcl
+#   # Wait for build to complete (about 15 to 25 minutes)
 #   # PDI: all_tools_demo/all_tools_demo.runs/impl_1/all_tools_bd_wrapper.pdi
 #   # LTX: all_tools_demo/all_tools_demo.runs/impl_1/all_tools_bd_wrapper.ltx
 # ==============================================================================
@@ -74,7 +80,7 @@ create_bd_design "all_tools_bd"
 
 # --- CIPS (Versal PS) ---
 set cips [create_bd_cell -type ip -vlnv xilinx.com:ip:versal_cips:3.4 versal_cips_0]
-# Enable 2 FPD AXI NoC ports: one for BRAM/NoC, one for DDR
+# Board automation adds the AXI NoC for DDR
 apply_bd_automation -rule xilinx.com:bd_rule:cips -config { \
     board_preset {Yes} \
     boot_config {Custom} \
@@ -86,6 +92,18 @@ apply_bd_automation -rule xilinx.com:bd_rule:cips -config { \
     num_mc_lpddr {2} \
     pl_clocks {1} \
     pl_resets {1} \
+} [get_bd_cells versal_cips_0]
+
+# Add supply voltages to the SysMon measurement schedule (indices are for xcvc1902)
+set_property CONFIG.PS_PMC_CONFIG { \
+    SMON_MEAS36 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCCINT} {SUPPLY_NUM 0}} \
+    SMON_MEAS33 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCCAUX} {SUPPLY_NUM 1}} \
+    SMON_MEAS34 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCCAUX_PMC} {SUPPLY_NUM 2}} \
+    SMON_MEAS56 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCC_PMC} {SUPPLY_NUM 3}} \
+    SMON_MEAS57 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCC_PSFP} {SUPPLY_NUM 4}} \
+    SMON_MEAS58 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCC_PSLP} {SUPPLY_NUM 5}} \
+    SMON_MEAS60 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCC_SOC} {SUPPLY_NUM 6}} \
+    SMON_MEAS59 {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {ALARM_UPPER 2.00} {AVERAGE_EN 0} {ENABLE 1} {MODE {2 V unipolar}} {NAME VCC_RAM} {SUPPLY_NUM 7}} \
 } [get_bd_cells versal_cips_0]
 
 # --- DDR NoC is already created by board automation (axi_noc_0) ---
@@ -108,8 +126,12 @@ connect_bd_intf_net [get_bd_intf_pins axi_bram_ctrl_1/BRAM_PORTA] [get_bd_intf_p
 # Clock and reset for lite_master path
 connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins axi_lite_master_0/aclk]
 connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins axi_bram_ctrl_1/s_axi_aclk]
-connect_bd_net [get_bd_pins versal_cips_0/pl0_resetn] [get_bd_pins axi_lite_master_0/aresetn]
-connect_bd_net [get_bd_pins versal_cips_0/pl0_resetn] [get_bd_pins axi_bram_ctrl_1/s_axi_aresetn]
+# Synchronize pl0_resetn to pl0_ref_clk for the PL logic
+set rst [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 proc_sys_reset_0]
+connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins proc_sys_reset_0/slowest_sync_clk]
+connect_bd_net [get_bd_pins versal_cips_0/pl0_resetn] [get_bd_pins proc_sys_reset_0/ext_reset_in]
+connect_bd_net [get_bd_pins proc_sys_reset_0/peripheral_aresetn] [get_bd_pins axi_lite_master_0/aresetn]
+connect_bd_net [get_bd_pins proc_sys_reset_0/peripheral_aresetn] [get_bd_pins axi_bram_ctrl_1/s_axi_aresetn]
 
 # --- VIO (axis_vio) monitoring lite_master control signals ---
 set vio [create_bd_cell -type ip -vlnv xilinx.com:ip:axis_vio:1.0 axis_vio_0]
@@ -129,16 +151,17 @@ set_property -dict [list \
 connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins axis_vio_0/clk]
 
 # VIO outputs → lite_master inputs
-connect_bd_net [get_bd_pins axis_vio_0/probe_out0] [get_bd_pins axi_lite_master_0/start_wr]
-connect_bd_net [get_bd_pins axis_vio_0/probe_out1] [get_bd_pins axi_lite_master_0/start_rd]
-connect_bd_net [get_bd_pins axis_vio_0/probe_out2] [get_bd_pins axi_lite_master_0/wr_addr]
-connect_bd_net [get_bd_pins axis_vio_0/probe_out3] [get_bd_pins axi_lite_master_0/wr_data]
-connect_bd_net [get_bd_pins axis_vio_0/probe_out4] [get_bd_pins axi_lite_master_0/rd_addr]
+# Named nets give the LTX probes meaningful names (all_tools_bd_i/start_wr, ...)
+connect_bd_net -net start_wr [get_bd_pins axis_vio_0/probe_out0] [get_bd_pins axi_lite_master_0/start_wr]
+connect_bd_net -net start_rd [get_bd_pins axis_vio_0/probe_out1] [get_bd_pins axi_lite_master_0/start_rd]
+connect_bd_net -net wr_addr  [get_bd_pins axis_vio_0/probe_out2] [get_bd_pins axi_lite_master_0/wr_addr]
+connect_bd_net -net wr_data  [get_bd_pins axis_vio_0/probe_out3] [get_bd_pins axi_lite_master_0/wr_data]
+connect_bd_net -net rd_addr  [get_bd_pins axis_vio_0/probe_out4] [get_bd_pins axi_lite_master_0/rd_addr]
 
 # VIO inputs ← lite_master outputs
-connect_bd_net [get_bd_pins axi_lite_master_0/rd_data] [get_bd_pins axis_vio_0/probe_in0]
-connect_bd_net [get_bd_pins axi_lite_master_0/busy]    [get_bd_pins axis_vio_0/probe_in1]
-connect_bd_net [get_bd_pins axi_lite_master_0/done]    [get_bd_pins axis_vio_0/probe_in2]
+connect_bd_net -net rd_data [get_bd_pins axi_lite_master_0/rd_data] [get_bd_pins axis_vio_0/probe_in0]
+connect_bd_net -net busy    [get_bd_pins axi_lite_master_0/busy]    [get_bd_pins axis_vio_0/probe_in1]
+connect_bd_net -net done    [get_bd_pins axi_lite_master_0/done]    [get_bd_pins axis_vio_0/probe_in2]
 
 # --- ILA (axis_ila) monitoring AXI bus ---
 set ila [create_bd_cell -type ip -vlnv xilinx.com:ip:axis_ila:1.3 axis_ila_0]
@@ -150,7 +173,13 @@ set_property -dict [list \
 ] $ila
 
 connect_bd_net [get_bd_pins versal_cips_0/pl0_ref_clk] [get_bd_pins axis_ila_0/clk]
+connect_bd_net [get_bd_pins proc_sys_reset_0/peripheral_aresetn] [get_bd_pins axis_ila_0/resetn]
 connect_bd_intf_net [get_bd_intf_pins axi_bram_ctrl_1/S_AXI] [get_bd_intf_pins axis_ila_0/SLOT_0_AXI] -boundary_type upper
+
+# --- Address map: BRAM at 0x0 for the lite master, so VIO addresses like 0x10 hit BRAM ---
+assign_bd_address -offset 0x00000000 -range 8K \
+    -target_address_space [get_bd_addr_spaces axi_lite_master_0/m_axi] \
+    [get_bd_addr_segs axi_bram_ctrl_1/S_AXI/Mem0]
 
 # ==============================================================================
 # Validate and Generate

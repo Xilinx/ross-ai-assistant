@@ -175,7 +175,7 @@ proc lite::requirements_check {requirements} {
         if {$id in $ids} {error "REQUIREMENTS_FAIL:duplicate id $id"}
         lappend ids $id
         set key [dict get $r key]
-        if {$key ne "" && $key ne "__CELL_NAME__" && ![regexp {^CONFIG\.[A-Za-z0-9_]+$} $key]} {
+        if {$key ne "" && $key ni {__CELL_NAME__ __PROJECT_PART__ __BD_VALID__} && ![regexp {^CONFIG\.[A-Za-z0-9_]+$} $key]} {
             error "REQUIREMENTS_FAIL:invalid top-level key $key; use a separate subkey field"
         }
         lappend canonical [canonical_dict $r]
@@ -344,6 +344,92 @@ proc lite::stick_effect {vlnv target value trials} {
     return [list STICK:OK alone $alone trials $results]
 }
 
+# Whether Vivado accepts a selected batch, written as apply_config writes it, on a throwaway cell
+# of the same IP that carries this cell's user settings and is deleted before returning.
+# A dictionary-valued CONFIG (axi_noc2 DDRMC5_CONFIG) publishes no range for its fields: its
+# validator names a field's legal values only when a write refuses it, and stops at the first
+# refused field. Issue #548: a guessed LPDDR5X_SDRAM bundled with three other fields failed the
+# apply inside DEVICE_TYPE's validator, which never listed CONTROLLERTYPE's legal values.
+# So when the batch is refused, each of `fields` ({CONFIG.<key> <field> ...}) is also written
+# alone, which makes Vivado judge that field and list its legal values.
+# config: {CONFIG.<key> value ...}; nested: the keys whose value is a partial dict of fields.
+# The write is not quiet: -quiet drops Vivado's messages and reports a refused write as success.
+proc lite::value_check {cell config nested {fields {}}} {
+    set cell [identity $cell]
+    set object [get_bd_cells -quiet $cell]
+    if {[llength $object] != 1} {error "VALUE_CHECK_FAIL:cell missing or ambiguous"}
+    if {[dict size $config] < 1 || [dict size $config] > 32} {error "VALUE_CHECK_FAIL:1..32 keys"}
+    set properties [list_property $object]
+    set batch {}
+    dict for {key value} $config {
+        if {![regexp {^CONFIG\.[A-Za-z0-9_]+$} $key] || $key ni $properties} {error "VALUE_CHECK_FAIL:unknown property $key"}
+        if {$key in $nested} {
+            set original [get_property $key $object]
+            if {[catch {dict size $original}]} {set original {}}
+            dict for {subkey wanted} $value {
+                if {[dict exists $original $subkey] && [inner_dictionary [dict get $original $subkey]] &&
+                    ![catch {dict size $wanted}]} {
+                    set wanted [inner_merge [dict get $original $subkey] $wanted]
+                }
+                dict set original $subkey $wanted
+            }
+            set value $original
+        }
+        dict set batch $key $value
+    }
+    set overrides {}
+    foreach key $properties {
+        if {![regexp {^CONFIG\.[A-Za-z0-9_]+$} $key]} {continue}
+        set source {};catch {set source [get_property ${key}.VALUE_SRC $object]}
+        if {[string toupper $source] eq "USER"} {dict set overrides $key [get_property $key $object]}
+    }
+    if {![info exists ::ipcfg::native_log_path] || $::ipcfg::native_log_path eq ""} {catch {ipcfg::discover_native_log}}
+    set name lite_value_probe_[clock clicks]
+    if {[catch {lite::scratch cell -type ip -vlnv [get_property VLNV $object] $name} msg]} {error "VALUE_CHECK_FAIL:$msg"}
+    set context default;set status unknown;set detail {}
+    if {[catch {
+        set probe [get_bd_cells $name]
+        # Only the settings that differ are copied: a user value equal to the default can be one
+        # Vivado refuses to write (axi_noc2 holds DDRMC5_CONTROLLERTYPE NA until it is chosen).
+        set same {{a b} {
+            if {[lite::normal $a] eq [lite::normal $b]} {return 1}
+            if {[catch {lsort -stride 2 $a} a] || [catch {lsort -stride 2 $b} b]} {return 0}
+            return [expr {$a eq $b}]
+        }}
+        set differing {}
+        dict for {key value} $overrides {
+            if {![apply $same [get_property -quiet $key $probe] $value]} {dict set differing $key $value}
+        }
+        set context user
+        if {[dict size $differing]} {
+            # Quiet for the reason in lite::scratch; a refused copy leaves the default instance.
+            set_property -quiet -dict $differing $probe
+            dict for {key value} $differing {
+                if {![apply $same [get_property -quiet $key $probe] $value]} {set context default;break}
+            }
+        }
+        set start [ipcfg::_native_log_size]
+        set status [expr {[catch {set_property -dict $batch $probe}] ? "refused" : "accepted"}]
+        set detail [string range [ipcfg::_native_log_since $start] 0 3999]
+        if {$status eq "refused"} {
+            foreach {key subkey} $fields {
+                if {![dict exists $batch $key] || [catch {dict get [dict get $batch $key] $subkey} wanted]} {continue}
+                set value [get_property -quiet $key $probe]
+                if {[catch {dict set value $subkey $wanted}]} {set value [list $subkey $wanted]}
+                set start [ipcfg::_native_log_size]
+                catch {set_property $key $value $probe}
+                append detail \n [string range [ipcfg::_native_log_since $start] 0 1999]
+            }
+        }
+    } msg]} {
+        catch {delete_bd_objs -quiet [get_bd_cells -quiet $name]}
+        error "VALUE_CHECK_FAIL:$msg"
+    }
+    delete_bd_objs -quiet [get_bd_cells -quiet $name]
+    if {[llength [get_bd_cells -quiet $name]]} {error "VALUE_CHECK_FAIL:probe cell was not removed"}
+    return [list VALUE_CHECK:OK status $status context $context detail $detail]
+}
+
 proc lite::context_ranges {cell keys {proposed {}}} {
     variable root; variable serial; variable context_range_cache; variable context_range_unavailable
     set object [get_bd_cells $cell]
@@ -356,7 +442,11 @@ proc lite::context_ranges {cell keys {proposed {}}} {
             dict set overrides $key [get_property $key $object]
         }
     }
-    dict for {key value} $proposed {dict set overrides $key $value}
+    # The mirror gets the same merged container value apply_config writes, not the bare patch.
+    dict for {key value} $proposed {
+        set live {};catch {set live [get_property $key $object]}
+        dict set overrides $key [nested_patch $live $value]
+    }
     set identity [list [version] [get_property PART [current_project]] $cell $vlnv $overrides]
     set customizer [list [version] [get_property PART [current_project]] $vlnv]
     set unavailable [list $customizer *]
@@ -491,7 +581,14 @@ proc lite::named_in_text {value text} {
 }
 
 # Every pinned requirement text stays, and a value the text itself names stays wanted for it.
-proc lite::intent_change {pinned canonical} {
+# released: lower-case CONFIG keys lite::release_fields freed; every pinned row of a requirement
+# that pinned one of them may change or go, since the skill itself asked for that requirement
+# to be mapped again.
+proc lite::intent_change {pinned canonical {released {}}} {
+    set free {}
+    foreach r $pinned {
+        if {[dict exists $r key] && [string tolower [dict get $r key]] in $released} {lappend free [dict get $r text]}
+    }
     set wanted [dict create]
     foreach r $canonical {
         dict lappend wanted [dict get $r text] [string tolower [string trim [dict get $r wanted]]]
@@ -505,6 +602,7 @@ proc lite::intent_change {pinned canonical} {
     }
     foreach r $pinned {
         set text [dict get $r text]
+        if {$text in $free} {continue}
         if {![dict exists $wanted $text]} {return "requirement '$text' dropped"}
         set value [dict get $r wanted]
         if {[named_in_text $value $text] && [string tolower [string trim $value]] ni [dict get $wanted $text]} {
@@ -525,12 +623,15 @@ proc lite::register {cell requirements} {
             if {![dict exists $records $cell remap_allowed] || ![dict get $records $cell remap_allowed]} {
                 error "REQUIREMENTS_FAIL:immutable intent changed for $cell"
             }
-            set change [intent_change $pinned $canonical]
+            set released {}
+            if {[dict exists $records $cell released]} {set released [dict get $records $cell released]}
+            set change [intent_change $pinned $canonical $released]
             if {$change ne ""} {
                 error "REQUIREMENTS_FAIL:immutable intent changed for $cell: $change"
             }
             dict set records $cell requirements $canonical
             dict set records $cell remap_allowed 0
+            dict set records $cell released {}
             persist
         }
     } else {
@@ -558,12 +659,41 @@ proc lite::reset_cell {cell} {
     return [list RESET:OK cell [lindex $found 0]]
 }
 
+# The first error in Vivado's messages, with the lines that continue it, or else the first line
+# of `fallback`. A failed validate_bd_design returns only "[Common 17-39] 'validate_bd_design'
+# failed due to earlier errors"; the error that says what is wrong ([BD 41-758] for an unconnected
+# clock) went to the log, and the objects it names are on the lines after it.
+proc lite::first_error {log fallback} {
+    set found {}
+    foreach line [split $log \n] {
+        set line [string trim $line]
+        if {![llength $found]} {
+            if {[regexp {ERROR:\s*\[[^]]+\].*} $line text]} {lappend found $text}
+            continue
+        }
+        if {$line eq "" || [string index $line 0] eq "#" ||
+            [regexp -nocase {^(ERROR|CRITICAL[ _]WARNING|WARNING|INFO)\s*:} $line]} {break}
+        lappend found $line
+    }
+    if {[llength $found]} {return [join $found " "]}
+    return [lindex [split $fallback \n] 0]
+}
+
 proc lite::requirement_value {cell r} {
     set key [dict get $r key]
     if {$key eq ""} {error "unmapped requirement"}
     set objects [get_bd_cells -quiet $cell]
     if {[llength $objects] != 1} {error "cell missing or ambiguous"}
     if {$key eq "__CELL_NAME__"} {return [string trimleft $cell /]}
+    # A part move is a project fact (migrate_part), not a cell property.
+    if {$key eq "__PROJECT_PART__"} {return [get_property PART [current_project]]}
+    # Validation is a design fact: "valid", or the first error Vivado reported.
+    if {$key eq "__BD_VALID__"} {
+        if {![info exists ::ipcfg::native_log_path] || $::ipcfg::native_log_path eq ""} {catch {ipcfg::discover_native_log}}
+        set start [ipcfg::_native_log_size]
+        if {![catch {validate_bd_design -force} message]} {return valid}
+        return "invalid: [string range [first_error [ipcfg::_native_log_since $start] $message] 0 239]"
+    }
     if {$key ni [list_property $objects]} {error "missing property $key"}
     if {[dict exists $r read_key]} {set key [dict get $r read_key]}
     if {$key ni [list_property $objects]} {error "missing readback property $key"}
@@ -578,7 +708,61 @@ proc lite::requirement_value {cell r} {
 }
 
 proc lite::inner_dictionary {value} {
-    expr {[string length $value]<=240 && ![catch {dict size $value} size] && $size>1}
+    expr {[string length $value]<=240 && ([inner_pairs $value] ||
+        (![catch {dict size $value} size] && $size>1))}
+}
+
+# Whether an inner value is a list of {key value} pairs, the shape CIPS uses for each
+# SMON_MEAS slot. An even-length pair list also parses as a flat dict, with keys such as
+# "ALARM_ENABLE 1", so every reader checks this shape first.
+proc lite::inner_pairs {value} {
+    if {[catch {llength $value} n] || $n < 2} {return 0}
+    foreach pair $value {
+        if {[catch {llength $pair} m] || $m != 2} {return 0}
+    }
+    return 1
+}
+
+# An inner value of either shape as a flat key/value dict.
+proc lite::inner_flat {value} {
+    if {![inner_pairs $value]} {return $value}
+    set flat {}
+    foreach pair $value {dict set flat [lindex $pair 0] [lindex $pair 1]}
+    return $flat
+}
+
+# Merge the flat dict `wanted` into `original`, keeping original's shape and field order:
+# CIPS rejects a slot written back as a flat dict.
+proc lite::inner_merge {original wanted} {
+    if {![inner_pairs $original]} {return [dict merge $original $wanted]}
+    set merged {};set seen {}
+    foreach pair $original {
+        set key [lindex $pair 0]
+        if {[dict exists $wanted $key]} {set pair [list $key [dict get $wanted $key]];lappend seen $key}
+        lappend merged $pair
+    }
+    dict for {key value} $wanted {if {$key ni $seen} {lappend merged [list $key $value]}}
+    return $merged
+}
+
+# Return `patch` laid over the live container value `original` when `patch` is a
+# partial nested update (a dict whose every subkey already exists in `original`),
+# merging each slot with inner_merge; otherwise return `patch` unchanged.
+# A partial nested patch written as the whole property drops every other slot,
+# and CIPS warns [PS 86-43] about each field of a slot written in flat form.
+proc lite::nested_patch {original patch} {
+    if {[catch {dict size $original}] || [catch {dict size $patch}] || ![dict size $patch]} {return $patch}
+    foreach subkey [dict keys $patch] {
+        if {![dict exists $original $subkey]} {return $patch}
+    }
+    dict for {subkey wanted} $patch {
+        set current [dict get $original $subkey]
+        if {[inner_dictionary $current] && ![catch {dict size $wanted}]} {
+            set wanted [inner_merge $current [inner_flat $wanted]]
+        }
+        dict set original $subkey $wanted
+    }
+    return $original
 }
 
 proc lite::readback {cell requirements} {
@@ -612,8 +796,9 @@ proc lite::readback {cell requirements} {
             if {!$ok && [dict exists $r subkey] && [inner_dictionary $actual] && ![catch {dict size $want} size] && $size} {
                 # A merged inner-dictionary write passes when every requested key reads back as requested.
                 set ok 1
+                set fields [inner_flat $actual]
                 dict for {k v} $want {
-                    if {![dict exists $actual $k] || [normal [dict get $actual $k]] ne [normal $v]} {set ok 0}
+                    if {![dict exists $fields $k] || [normal [dict get $fields $k]] ne [normal $v]} {set ok 0}
                 }
             }
             dict set observations $id [dict create pass $ok wanted $want actual $actual]
@@ -638,6 +823,21 @@ proc lite::prepare {hint cell requirements} {
     }
     dict set records $cell vlnv $vlnv
     return $cell
+}
+
+# Allow one remap of the requirements that pinned any of `fields` (CONFIG keys) on a cell whose
+# last apply succeeded. Called by the structured session when that apply narrowed an output the
+# task needs exact: its own instruction is to select full precision instead, which changes
+# exactly those pinned values. Other requirements stay immutable. Returns RELEASED:<n> fields,
+# or RELEASED:NONE for a cell that has no pinned ledger.
+proc lite::release_fields {cell fields} {
+    variable records
+    set cell [identity $cell]
+    if {![dict exists $records $cell requirements]} {return RELEASED:NONE}
+    dict set records $cell remap_allowed 1
+    dict set records $cell released [lmap f $fields {string tolower $f}]
+    persist
+    return "RELEASED:[llength $fields] cell $cell"
 }
 
 proc lite::configure {hint cell config requirements} {
@@ -809,7 +1009,7 @@ proc lite::apply_config {hint cell config requirements {register_requirements 1}
                 }
                 if {[inner_dictionary [expr {[dict exists $original $subkey] ? [dict get $original $subkey] : ""}]] &&
                     ![catch {dict size $wanted}]} {
-                    set wanted [dict merge [dict get $original $subkey] $wanted]
+                    set wanted [inner_merge [dict get $original $subkey] $wanted]
                 }
                 dict set original $subkey $wanted
             }
@@ -863,8 +1063,10 @@ proc lite::finish {cell args} {
     set ledger {}
     foreach r $pinned {
         set observation [dict get $rb observations [dict get $r id]]
+        # Each requirement is judged by its own read-back. A batch-level capture failure still
+        # blocks FULL below and is listed in failures.
         set outcome unapplied
-        if {[dict get $observation pass] && [dict get $records $cell capture_ok]} {set outcome applied}
+        if {[dict get $observation pass]} {set outcome applied}
         lappend ledger [dict get $r text] [dict get $r key] $outcome
     }
     set report [ipcfg::coverage_report $ledger]
@@ -947,7 +1149,7 @@ proc lite::nested_schema {hint cell} {
             if {![dict exists $current $subkey]} {set scope native_same_name_candidate}
             set entry [dict create default $value mapping_scope $scope]
             # Small inner dictionaries are written by merging requested keys; deeper levels stay opaque.
-            if {![catch {dict size $value} size] && $size>1} {dict set entry shape dictionary}
+            if {[inner_dictionary $value]} {dict set entry shape dictionary}
             dict set selected $subkey $entry
         }
         if {[dict size $selected]} {
@@ -1444,6 +1646,39 @@ proc lite::gates {hint keywords {limit 6} {offset 0}} {
 }
 
 
+# Ports an IP publishes as conditionally present, ranked against keywords as lite::gates
+# ranks them. Read from the IP definition's component.xml, so it needs no customizer: the
+# fallback when dump_param_deps cannot build one in batch mode (measured on 2026.2: the
+# dsp_macro and c_addsub XGUI create_gui fails, "Cannot initialize customizer").
+#   vlnv      exact VLNV; keywords as for lite::gates; limit 1..12.
+# Returns PORTS:OK matched <n> ports <names> more <0|1>, or PORTS:UNAVAILABLE reason <text>.
+# The presence expressions name generated model parameters, never user CONFIG names, so the
+# caller must still prove which setting adds a pin (lite::port_effect).
+proc lite::published_ports {vlnv keywords {limit 4}} {
+    set keywords [keywords_check $keywords]
+    if {![string is integer -strict $limit] || $limit<1 || $limit>12} {error "PORTS_FAIL:limit 1..12"}
+    set def [lindex [get_ipdefs -all -quiet $vlnv] 0]
+    if {$def eq ""} {return [list PORTS:UNAVAILABLE reason "unknown IP $vlnv"]}
+    set xml [get_property -quiet XML_FILE_NAME $def]
+    if {$xml eq "" || ![file isfile $xml]} {return [list PORTS:UNAVAILABLE reason {no component.xml}]}
+    set ch [open $xml];set text [read $ch];close $ch
+    set ranked {}
+    foreach chunk [lrange [split [regsub -all {<spirit:port>} $text "\x01"] "\x01"] 1 end] {
+        set chunk [lindex [split [regsub {</spirit:port>} $chunk "\x02"] "\x02"] 0]
+        if {![regexp {<spirit:name>([A-Za-z0-9_]+)</spirit:name>} $chunk -> port]} {continue}
+        if {![regexp {xilinx:isEnabled[^>]*xilinx:resolve="dependent"} $chunk]} {continue}
+        set score 0
+        foreach keyword $keywords {
+            if {[string equal -nocase $keyword $port]} {incr score 100}
+            if {[string first [string tolower $keyword] [string tolower $port]]>=0} {incr score}
+        }
+        if {$score>0} {lappend ranked [list $score $port]}
+    }
+    set matches [lmap entry [lsort -integer -decreasing -index 0 $ranked] {lindex $entry 1}]
+    return [list PORTS:OK matched [llength $matches] ports [lrange $matches 0 [expr {$limit-1}]] \
+        more [expr {[llength $matches]>$limit}]]
+}
+
 proc lite::ip_name {hint} {
     set name [string trim $hint]
     # Catalog identity is a name, not vendor/library/version tokens. Accept the
@@ -1524,6 +1759,167 @@ proc lite::restore_part {part} {
     set_property part $part [current_project]
     if {[get_property PART [current_project]] ne $part} {error "PART_FAIL:project part did not change"}
     return [list PART:RESTORED part $part previous $before]
+}
+
+# Fields of a nested container (e.g. CIPS PS_PMC_CONFIG) whose value is itself a dict
+# carrying NAME. On such IPs the slot number is a per-device index and NAME is the rail
+# or channel it measures, so the same NAME lives in a different slot on another part.
+proc lite::named_slots {value} {
+    set slots {}
+    if {[catch {dict size $value}]} {return {}}
+    dict for {field inner} $value {
+        set fields {}
+        foreach pair $inner {
+            if {[llength $pair] != 2} {set fields {};break}
+            dict set fields [lindex $pair 0] [lindex $pair 1]
+        }
+        if {[dict exists $fields NAME]} {dict set slots $field $fields}
+    }
+    return $slots
+}
+
+# Default values of every nested container of an IP, read from a throwaway cell of the
+# same VLNV: the cell's own *_INTERNAL view already holds the user's values. The cell is
+# built in a scratch block design because some IPs (CIPS) allow one instance per design;
+# that design is removed from the project afterwards and the caller's design made current.
+proc lite::container_defaults {vlnv containers} {
+    variable serial
+    set home [current_bd_design]
+    set dir [file join [file normalize [get_property DIRECTORY [current_project]]] .ipcfg_defaults]
+    set name ipcfg_defaults_[incr serial]
+    create_bd_design -dir $dir $name
+    set defaults {}
+    try {
+        set probe [create_bd_cell -type ip -vlnv $vlnv probe]
+        foreach key $containers {
+            if {![catch {get_property ${key}_INTERNAL $probe} value]} {dict set defaults $key $value}
+        }
+    } finally {
+        set file [get_files -quiet $name.bd]
+        close_bd_design [get_bd_designs $name]
+        if {$file ne ""} {remove_files -quiet $file}
+        file delete -force [file join $dir $name]
+        catch {file delete $dir}
+        current_bd_design $home
+    }
+    return $defaults
+}
+
+# Move a design that already has IP cells to another part and upgrade its IP.
+#   part   the installed target part.
+# Changing the part of a design with a customised IP is not a property write: Vivado
+# upgrades every IP and, if one upgrade fails, resets that IP to its defaults. Measured
+# on 2026.2: a CIPS with SMON alarms in a slot that the new part maps to another rail
+# fails its upgrade and loses all of PS_PMC_CONFIG. So, per cell:
+#   1. snapshot user-set CONFIG values and nested container fields;
+#   2. reset each customised NAME-carrying slot to its default, freeing the slot;
+#   3. close the BD, set the part, upgrade_ip, reopen the BD;
+#   4. put each slot's settings into the slot carrying the same NAME on the new part;
+#   5. reapply any snapshot value the upgrade dropped, one write per field.
+# Returns PART:MIGRATED (or PART:MIGRATED_PARTIAL with the fields it could not carry
+# over) plus previous part, relocated slots, restored fields, unmapped slots and the
+# upgrade error text. Writes the project; saves the BD before and after.
+proc lite::migrate_part {part} {
+    set project [current_project -quiet]
+    if {$project eq ""} {error "PART_FAIL:no open project"}
+    if {![llength [get_parts -quiet $part]]} {error "PART_FAIL:$part is not installed"}
+    set before [get_property PART $project]
+    if {$before eq $part} {return [list PART:UNCHANGED part $part]}
+    set bd [current_bd_design -quiet]
+    if {$bd eq ""} {error "PART_FAIL:open the block design first"}
+    set bd_file [get_files -quiet $bd.bd]
+    set snapshot {};set moves {}
+    # Cell objects go stale when the BD closes for the upgrade, so cells are tracked by path.
+    foreach path [lmap c [get_bd_cells -quiet -hierarchical -filter {TYPE == ip}] {string range $c 0 end}] {
+        set cell [get_bd_cells $path]
+        set vlnv [get_property VLNV $cell];set user {};set containers {}
+        foreach key [list_property $cell CONFIG.*] {
+            if {[string match *_INTERNAL $key] || [string match *_APPLIED $key]} {continue}
+            if {![catch {get_property ${key}_INTERNAL $cell}]} {
+                # A container's visible value already lists only the fields the user set.
+                lappend containers $key
+            } elseif {[catch {get_property $key.VALUE_SRC $cell} src] || [string tolower $src] ne "user"} {
+                # Only user-set scalars are carried over; part-dependent defaults follow the new part.
+                continue
+            }
+            dict set user $key [get_property $key $cell]
+        }
+        set defaults {}
+        foreach key $containers {
+            if {[dict size [named_slots [dict get $user $key]]]} {
+                set defaults [container_defaults $vlnv $containers];break
+            }
+        }
+        foreach key $containers {
+            if {![dict exists $defaults $key]} {continue}
+            set reset {}
+            dict for {slot fields} [named_slots [dict get $user $key]] {
+                if {![dict exists $defaults $key $slot]} {continue}
+                set default [dict get $defaults $key $slot]
+                if {$default eq [dict get [dict get $user $key] $slot]} {continue}
+                lappend moves [dict create cell $path key $key slot $slot name [dict get $fields NAME] \
+                    value [dict get [dict get $user $key] $slot]]
+                dict set reset $slot $default
+                dict unset user $key $slot
+            }
+            if {[dict size $reset]} {set_property $key $reset $cell}
+        }
+        dict set snapshot $path $user
+    }
+    save_bd_design
+    close_bd_design $bd
+    set_property part $part $project
+    set upgrade_error ""
+    if {[catch {upgrade_ip [get_ips -quiet]} message]} {set upgrade_error [string range $message 0 1023]}
+    open_bd_design $bd_file
+    if {[get_property PART $project] ne $part} {error "PART_FAIL:project part did not change"}
+    set relocated {};set unmapped {}
+    foreach move $moves {
+        set cell [get_bd_cells -quiet [dict get $move cell]];set key [dict get $move key]
+        set target ""
+        if {![catch {get_property ${key}_INTERNAL $cell} now]} {
+            dict for {slot fields} [named_slots $now] {
+                if {[dict get $fields NAME] eq [dict get $move name]} {set target $slot;break}
+            }
+        }
+        if {$target eq ""} {lappend unmapped [dict remove $move value];continue}
+        set result ok
+        if {[catch {set_property $key [dict create $target [dict get $move value]] $cell} message]} {
+            set result [string range $message 0 511]
+        }
+        lappend relocated [dict create cell [dict get $move cell] name [dict get $move name] \
+            from [dict get $move slot] to $target result $result]
+    }
+    set restored {};set lost {}
+    dict for {path user} $snapshot {
+        set cell [get_bd_cells -quiet $path]
+        if {$cell eq ""} {lappend lost [dict create cell $path reason {cell missing after upgrade}];continue}
+        dict for {key value} $user {
+            if {[catch {get_property $key $cell} now]} {lappend lost [dict create cell $path key $key];continue}
+            if {[catch {dict size $value}] || [catch {get_property ${key}_INTERNAL $cell}]} {
+                if {$now eq $value} {continue}
+                set write [list $key $value]
+            } else {
+                # Nested containers merge on write, so only the dropped fields are written back.
+                set missing {}
+                dict for {field inner} $value {
+                    if {![dict exists $now $field] || [dict get $now $field] ne $inner} {dict set missing $field $inner}
+                }
+                if {![dict size $missing]} {continue}
+                set write [list $key $missing]
+            }
+            if {[catch {set_property [lindex $write 0] [lindex $write 1] $cell} message]} {
+                lappend lost [dict create cell $path key $key reason [string range $message 0 511]]
+            } else {
+                lappend restored [dict create cell $path key $key]
+            }
+        }
+    }
+    save_bd_design
+    set failed [expr {[llength $unmapped] || [llength $lost] ||
+        [llength [lsearch -all -inline -not -glob [lmap r $relocated {dict get $r result}] ok]]}]
+    return [list [expr {$failed ? "PART:MIGRATED_PARTIAL" : "PART:MIGRATED"}] part $part previous $before \
+        relocated $relocated restored $restored unmapped $unmapped lost $lost upgrade_error $upgrade_error]
 }
 
 proc lite::display_names {} {

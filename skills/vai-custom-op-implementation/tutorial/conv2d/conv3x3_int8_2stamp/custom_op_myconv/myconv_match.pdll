@@ -1,0 +1,19 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that binds the `mydomain.myconv` node of the model to the
+// custom op implemented by myconv.yaml.
+//
+// There is no stock ONNX op computing the same thing, so the model uses the
+// custom `mydomain.myconv` node, which the ONNX frontend imports as an
+// onnx.Custom op with `domain_name = "mydomain"` and `function_name =
+// "myconv"`. The node attributes (other than these names) are forwarded to
+// the custom op.
+#include "shared/custom_ops.pdll"
+
+Pattern match_myconv with benefit(0) {
+    let custom = op<onnx.Custom>(ifm: Value<ifmType: Type>, wts: Value<wtsType: Type>, bias: Value<biasType: Type>) {domain_name = attr<"\"mydomain\"">, function_name = attr<"\"myconv\"">} -> (outType: Type);
+    isTopLevel(custom);
+    // This creates the `mydomain.myconv` custom op, implemented by the op
+    // YAML given as the last argument.
+    replace custom with createPythonCustomOp(custom, (ifm, wts, bias), "mydomain.myconv", "myconv.yaml");
+}

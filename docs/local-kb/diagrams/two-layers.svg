@@ -27,9 +27,9 @@
   <rect x="360.0" y="142" width="300" height="128" rx="10" ry="10" fill="#e3f0e6" stroke="#1e5c33" stroke-width="2"/>
   <text x="510" y="164" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="700" fill="#173d24">RAG DATABASE (Docker)</text>
   <text x="510" y="184" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="600" fill="#173d24">Weaviate</text>
-  <text x="510" y="204" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="400" fill="#173d24">+ EmbeddingGemma / Qwen3-Embedding</text>
+  <text x="510" y="204" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="400" fill="#173d24">+ embedding model (llama.cpp)</text>
   <text x="510" y="224" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="400" fill="#173d24">+ MCP server</text>
-  <text x="510" y="244" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#3a6b47">127.0.0.1:8080/mcp/doc-search</text>
+  <text x="510" y="244" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#3a6b47">http://&lt;host&gt;:&lt;port&gt;/mcp/doc-search</text>
   <rect x="370.0" y="276" width="280" height="34" rx="17" ry="17" fill="#eef2f5" stroke="#5b6b7a" stroke-width="1.5"/>
   <circle cx="422" cy="295.0" r="9" fill="none" stroke="#33424f" stroke-width="2"/>
   <line x1="415.7" y1="301.3" x2="428.3" y2="288.7" stroke="#33424f" stroke-width="2"/>

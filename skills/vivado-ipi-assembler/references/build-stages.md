@@ -82,6 +82,17 @@ implementation choices in a scratch project before declaring the plan executable
    Default-cell discovery alone does not prove configured capabilities. Record additional
    configured experiments and any unsupported plan operation explicitly; do not claim
    readiness with an unresolved required IP, RTL integration operation or board pin mapping.
+   **Find each cell's parameters from the spec's own words.** Before writing a configured
+   experiment, look up every DesignSpec parameter requirement of that cell, in the probe
+   script, with `puts [ipcfg::describe_params <cell> {<requirement as the spec words it>}]`
+   (for example `{number of GPIO bits}`, `{SCL clock frequency}`). On Vivado 2026.2 and later
+   it prints `DESCRIBE:OK discovery=database`: candidates from the release IP database,
+   matched on display labels and help text, each with its live value. Use the returned
+   `CONFIG.*` keys in `ipcfg::create_cell_cfg` / `ipcfg::require`; do not guess parameter
+   names, read IP documentation, or scan `list_property` for them. `DESCRIBE:NONE` means
+   rephrase once in the IP's own words; `DESCRIBE:LIVE` (Vivado 2026.1, no database) is a
+   name-pattern match only. The database never proves a value legal: the configured
+   experiment's readback does.
    The plan format, allowed procedures and default expected results:
    `python3 scripts/compile_assembly_plan.py --list-ops` (do not read the compiler source).
    **Exact derived clocks are proven by search, not by a schema probe.** When the spec
@@ -152,8 +163,36 @@ implementation choices in a scratch project before declaring the plan executable
    A refusal here (a board-owned key in a fragment, a role without a cell, a changed hash)
    is repaired in the scratch design that is still open: fix it, prove it again, export to
    a new fragment name, rerun. Closing scratch first turns each such refusal into a full
-   scratch rebuild. Never hand-edit a proven op: the compiler rejects a changed hash.
-6. Only after `ASSEMBLY_PLAN:OK`: preserve the evidence outside the scratch project, then
+   scratch rebuild. Never hand-edit a proven op or `proven_ip_config.json`: the compiler
+   rejects a changed hash with `PROVEN_CONFIG_FAIL`, and the repair is the same: fix it in
+   scratch, export to a new fragment name, and rerun `proven_to_plan.py` with that fragment
+   in place of the old one. If the fragment being replaced proved more than one role (one
+   `ipcfg::export_proven` call with several entries), export every role it held, including
+   the ones you did not touch, into the new fragment, and keep every other still-active
+   fragment listed: `proven_to_plan.py` keeps only the roles in the fragments you list, so a
+   role left out of the new export disappears from the merged proof even though its old
+   operations still reference it.
+6. **Rehearse the plan** while the scratch project is open: `ipiasm::rehearse_plan
+   <abs-out>/assembly_plan.json` (several minutes; if the MCP call times out, wait with
+   `python3 scripts/await_result.py <abs-out> rehearse_plan`). It builds every stage on a
+   throwaway BD named after the plan's, then deletes that BD and restores the library state.
+   A plan seeded with `instantiate_ced` is rebuilt from the CED's saved seed: the first
+   instantiation (`ced_reference`, or the first rehearsal) writes it with `write_bd_tcl` under
+   the CED cache, keyed by the CED, its options, the board part, the part and the Vivado
+   build, so a change to any of them instantiates the CED afresh. The delivery build always
+   runs the CED itself.
+   A plan that assigns no addresses itself (a project script does, between two stages) has
+   the windows its own `check_window_scope` / `check_visibility` operations name placed
+   before the first stage that checks them, and every other reachable segment excluded, so
+   its address and validate stages run too; `REHEARSAL_FAIL:<stage> ADDRESS_REHEARSAL_FAIL`
+   lists each window that cannot be placed. Every plan that only compiled failed its first
+   live build: a reset sync on
+   a `locked` pin the configured clock generator lacks, a reset pin of a cell a later stage
+   creates, clock contracts on outputs nothing drives yet, `fanout_domain` before
+   `build_clocks`, no `reference_search.json` beside the spec. On `REHEARSAL_FAIL:<stage>`
+   read that stage's message, fix the plan (inspect the scratch cells for pin names), rerun
+   the plan checker and rehearse again until `REHEARSAL:OK`.
+7. Only after `REHEARSAL:OK`: preserve the evidence outside the scratch project, then
    `close_project` and delete the owned `<out>/.ipiasm/<token>_probe/` directory
    (`file delete -force <absolute-dir>`), touching nothing else. No `*.xpr` may remain
    anywhere under `<out>`. Keep the Vivado process for the clean delivery project. Recheck
@@ -164,9 +203,10 @@ implementation choices in a scratch project before declaring the plan executable
 `plan.md` (when the user names a role list, such as a Tcl `required_roles` proc, a `| role | cell |`
 table with one row per listed role: the role name exactly as listed in the first column and, in the
 second, the backticked instance name of the cell the plan creates for it, never a VLNV, and each
-role mapped to a different cell), the
+role mapped to a different cell, and no row for a role the list does not name: describe other
+cells outside that table), the
 [required artifacts](../ASSEMBLY_PLAN.md#required-greenfield-artifacts), `assembly_plan.json` compiling to
-`ASSEMBLY_PLAN:OK` (the compiler checks every call's argument count against the helper; when a
+`ASSEMBLY_PLAN:OK` and `REHEARSAL:OK` (the compiler checks every call's argument count against the helper; when a
 role list is named, pass it with `--roles-from <abs-path-to-the-roles-tcl>` and, if `plan.md`
 is not beside the plan, `--role-table <out>/plan.md`, so the compiler checks the role table
 against the cells the plan creates; fix the table or the cells on `ROLE_TABLE_FAIL`), the
@@ -199,6 +239,7 @@ NoC check. With `--spec`, the compiler refuses a stage that lacks a needed check
 | `connect` | `check_camera_isp_format` | the plan creates a MIPI CSI-2 receiver and an ISP |
 | `connect` | `attach_noc_port_clocks`, before `check_undriven_clocks` | the plan creates a NoC |
 | `qos` | `check_noc_pre_address` | the plan creates a NoC |
+| stage before the first window check | `check_window_reachability`, added by the plan checker (do not write it) | the plan has `check_window_scope` operations |
 
 `check_clock_contracts` is the exception: it reads values Vivado sets only when the design
 validates (a clock wizard's input frequency, a reset synchronizer's `C_EXT_RESET_HIGH`), and
@@ -261,7 +302,8 @@ script must:
 - be sourced once with `verbosity: full`.
 
 Do not issue dozens of one-line writes interactively. If a stage fails, use focused queries
-to identify the violated contract, **edit that same stage script**, and re-source it **once**.
+to identify the violated contract, **edit that same stage script**, and re-source it once per
+repair; keep repairing while each repair makes progress (SKILL.md, step 5).
 Do not create `repaired_*`, `*_v2`, or additional stage files for the same gate. Do not
 `close_bd_design`, `open_bd_design`, or `open_project` as part of a repair — the BD stays
 open; fix the script and rerun it. Record the repair and its evidence in `plan.md`.
@@ -318,7 +360,9 @@ bind with `connect_board_intf`, memory with `attach_board_memory <noc> <n> <Desi
 — pass the spec's memory regions as `{name <n> base <addr> size <bytes>}` dicts and the
 helper picks each `MC_CHAN_REGION` selector from the IP's own legal address ranges, in the
 same bind (explicit `{MC_CHAN_REGION<i> <value> ...}` pairs are also accepted). The board
-preset owns DDRMC5_CONFIG. `ipiasm::region_selectors <noc> <regions>` previews the choice
+preset owns DDRMC5_CONFIG. Vivado drops some of its sub-keys when the NoC is later resized;
+the library writes them back itself (`add_noc_si`, every `checkpoint`, `validate`), so a plan
+never orders or counts its NoC resizes around the bind. `ipiasm::region_selectors <noc> <regions>` previews the choice
 (`REGION_SELECT:OK selectors={..} ranges={..}`)), then the remaining
 spec'd IPs with `create_cell` / `instantiate_n` (config intent fed verbatim to
 vivado-ip-configurator). Pin spec values with `ipcfg::require`. A value the board file
@@ -372,6 +416,13 @@ evidence. Maintain `parameter_coverage` as documented in
 ASSEMBLY_PLAN.md. Missing parameters, stale source values and missing readback operations
 fail compilation. Review the mapping against the requirement source: structural coverage
 does not prove that a chosen property implements the intended function.
+
+Coverage is measured against the spec beside the plan, so the compiler also checks that spec
+against `spec_baseline.json`, the requirement list recorded at the first scratch bind
+(`scripts/spec_baseline.py`). A block, interface, parameter value, clock domain or required
+functional contract that is gone or changed fails compilation with `SPEC_BASELINE_FAIL`,
+naming each one; additions and wording edits (`reason`, `note`, `description`) pass. Restore
+the requirement and make the plan meet it.
 
 Use `ipiasm::check_cell_config <cell> {CONFIG.KEY value ...}` in the cell stage for actual
 readback. It returns `CELL_CONFIG:OK` or `CELL_CONFIG_FAIL`; empty maps, nonexistent properties
@@ -429,7 +480,7 @@ check requires every output of every in-design interrupt contract to appear in `
 ```tcl
 ipiasm::stage clocks
 ipiasm::preflight_clock_plan <frequency-checks> <reset-domains>   ;# CLOCK_PREFLIGHT:OK|FAIL, read-only, run FIRST
-ipiasm::wire_clk_rst_auto <clk_source_pin> <clkrst_rule>      ;# preferred
+ipiasm::wire_clk_rst_auto <clk_sink_pin> <clkrst_rule> {Clk /cell/source}
 ipiasm::set_clock_contracts <bound-frequency-checks> <bound-reset-domains> <source-files> <scratch-fingerprint>
 ipiasm::register_clock_contracts {{id <id> cell /<cell> expected <hz>} ...} <out>/clock_fingerprint.tcldict
                                               ;# same registration; drivers, references and reset domains traced live
@@ -531,7 +582,7 @@ ipiasm::connect_axi_auto <master_pin> <slave_pin> <axi4_rule>   ;# falls back to
 ipiasm::build_control_fanout <M_AXI> {<S_AXI_LITE> ...} <sc_cell>  ;# one control master → many slaves
 ipiasm::add_noc_si <noc> <dest> <master_pin> <rd_MBs> <wr_MBs>    ;# grow a NoC for a PL master; gives the port its own aclk on the master's clock
 ipiasm::attach_aie_config <aie> <noc_master>; ipiasm::check_aie_config   ;# AIE:OK|AIE_FAIL|AIE:NA
-ipiasm::check_required_reachability {<space-glob> <segment-glob|DRAM> ...}   ;# REACH:OK|FAIL|NA
+ipiasm::check_required_reachability {<space-glob> <segment-glob|DRAM> ...}   ;# REACH:OK|FAIL|NA; a segment is <cell>/<interface>/<segment>, a bare <cell> means <cell>/*
 ipiasm::check_irq_paths {{<sink> <want> ?<label>?} ...}   ;# IRQ_PATHS:OK, when the spec has interrupt contracts
 ipiasm::check_camera_isp_format                ;# FORMAT:OK, only when a camera receiver feeds an ISP
 ipiasm::attach_noc_port_clocks                 ;# NOC_CLK:|NOC_CLK_FAIL, every wired NoC port on its peer's clock
@@ -545,13 +596,39 @@ its peer runs on, and ports whose peers run on different clocks never share one 
 `attach_noc_port_clocks`: it reads each wired port's peer and gives the port an `aclk`
 on that clock. Listing every port on `aclk0` fails `validate_bd_design` with
 "Error resolving clock-association", and the NoC never elaborates.
+A checkpoint refuses a stage whose board-owned values still differ from the board file after
+that restore (`CHECKPOINT_FAIL:<stage> BOARD_FAIL:...`): something wrote over them by hand.
 The connection stage's requirements are the DesignSpec, the plan and any RTL top the user
 names. Read those directly; do not search the workspace or the skills for them.
 The PS drives its coherent (CCI) NoC manager ports in interleaving mode, so if one is used
-all of them must connect to the same NoC instance with the same routes (PG450, *PS NoC
-Interfaces*; PG352, *NoC Interfaces*). The PS marks these ports `CONFIG.MY_CATEGORY ps_cci`;
+all of them must connect to the same NoC instance (PG450, *PS NoC Interfaces*; PG352, *NoC
+Interfaces*). Memory is striped across them, so each needs a route to the same memory (any one
+port of each controller). The check follows INI links to the controllers they end at, so ports
+striped over several INIs into one controller, as in the VEK385 "No PL" CED, are the same memory;
+keep a CED's striping rather than moving every port onto one INI. PL routes may be split across ports: the PL-via-NoC
+window is not striped and leaves on one port (AM011, *Striping NoC Interfaces*), and an NMU
+reaches at most 16 NSUs. The PS marks these ports `CONFIG.MY_CATEGORY ps_cci`;
 connect each one as you connect the first, and require `PS_NOC:OK`. Vivado accepts a partial
 set with only `BD 41-2670` incomplete-path warnings, so never explain those warnings away.
+A request that names the PS's NoC path once ("PS FPD AXI NoC goes to DDR") means every port in
+that set, not the first: a ps_wizard with `PS_USE_FPD_AXI_NOC` enables several such ports. A plan
+that creates a processing system and a NoC must run `check_ps_noc_masters` in its connect stage,
+after the ports are wired; the compiler refuses one that does not. Routes are written in qos, so
+`final_contract_gate` runs the check again and proves the memory routes before export.
+
+**PS BSCAN to MDM (MicroBlaze V with a Versal CIPS).** An MDM at its default `C_USE_BSCAN 4` has no
+BSCAN port, and the CIPS has no `BSCAN_USER2` pin until its PS config enables one. Nothing connects
+them unless the design does. When the DesignSpec or the reference routes the PS BSCAN through the
+MDM to the MicroBlaze V (the PS debug path), build the link in this order, after the cells exist:
+```tcl
+set_property -dict [list CONFIG.PS_PMC_CONFIG {PS_USE_BSCAN_USER2 1}] [get_bd_cells <cips>]
+set_property CONFIG.C_USE_BSCAN 2 [get_bd_cells <mdm>]
+connect_bd_intf_net [get_bd_intf_pins <cips>/BSCAN_USER2] [get_bd_intf_pins <mdm>/BSCAN]
+```
+`PS_USE_BSCAN_USER2` is a sub-key of `CONFIG.PS_PMC_CONFIG`. A top-level `CONFIG.PS_USE_BSCAN_USER2`
+is not a parameter: Vivado warns `BD 41-1276` and creates no pin. In `ipcfg`, address the same
+setting as the nested path `CONFIG.PS_PMC_CONFIG(PS_USE_BSCAN_USER2)`. Check that both pins exist,
+record the link as a DesignSpec connection, and confirm it in the readback and in `validate_bd_design`.
 
 When an RTL file instantiates the block design's wrapper, its named port connections are the
 boundary contract. Automation names exported ports after their board interface or pin, so
@@ -650,6 +727,19 @@ enabled; otherwise it "is carried through the implementation flow but ignored by
 of this warning, and never stop a stage over it. Record it as an expected advisory warning
 in the stage evidence, and raise it as a question only if the requirements also enable
 segmented configuration.
+
+**A CED's INIs and `[BD 41-3992]`.** An INI needs a single driver or a single load
+(`[BD 41-2200]`, or `[BD 41-2202]` under `INI_STRATEGY auto`). The VEK385 No PL CED drives
+each `Master_NoC/M0<n>_INI` from five PS ports, including the display controller on
+`S10_AXI`, into a `NoC_C0_C1` INI that ends only at `MC_0`, and marks every route
+`initial_boot true` because its PS enables the display before PL configuration. Adding a PL
+destination to one of those INIs gives it several drivers and several loads, and Vivado
+then also reports the DC-to-DDR path as missing `initial_boot` (`[BD 41-3992]`, for `MC0_0`
+and `MC1_0`). Setting `initial_boot` on the new route does not clear it (2026.2). Leave the
+CED's INIs as they are and route new traffic over an INI pair of its own (`NUM_NMI` + 1 on
+the NoC the masters enter, `NUM_NSI` + 1 on the target NoC, connect the two). Those routes
+need no `initial_boot`. `set_qos` refuses a route that would make an INI multi-driver and
+multi-load.
 Confirm the unused source has no required initialization, background, or runtime workload;
 otherwise size that traffic explicitly. Before activating it, remove its unused declaration,
 provision workload bandwidth, and rerun the QoS/NoC checks and native validation.
@@ -677,7 +767,7 @@ ipiasm::restrict_master <dma_cell> {<seg-globs>}   ;# say what a data mover is f
 ipiasm::enforce_window_scope <name> <slave_seg> {<exact allowed spaces>} <offset> <range>
 # WINDOW_SCOPE:OK required=N present=N extra=0 moved=0
 ipiasm::check_noc_post_address                ;# NOC_POST:OK — functional masters now hold DDR
-ipiasm::check_overmap <spec_max_ps_windows>   ;# explicit DesignSpec visibility limit
+ipiasm::check_overmap <spec_max_ps_windows>   ;# explicit DesignSpec visibility limit; the plan checker refuses it without one
 ipiasm::check_noc_legality                    ;# NOCLEGAL:OK (forces validation when needed)
 ipiasm::checkpoint address
 ```
@@ -692,10 +782,44 @@ Treat only spec-declared software or hardware windows as fixed.
 **Addressing chooses offsets; it does not decide visibility.** `assign_bd_address` maps
 every slave into every master that can reach it, so each PL master comes out holding an
 aperture onto the processing system's internals. Deciding what a master has no business
-reaching stays manual — `restrict_master`, then `check_overmap` to confirm. Skipping it is
+reaching stays manual — `restrict_master`, then `check_overmap` to confirm.
+`ipiasm::validate_bundle` runs `check_overmap` again, so give it the same limit as its fifth
+argument (`want_mc ps_cell required_irqs force_noc overmap_limit`); the plan checker refuses a
+bundle without one in a design with a processing system. At runtime, `validate_bundle` and
+`final_contract_gate` need no overmap limit if the PS is the only master. Skipping it is
 not cosmetic: the same experiment on a design carrying no exclusions left its PL masters
 addressing many unintended processing-system windows and can cause a
 SmartConnect route conflict.
+
+**A fixed window Vivado left excluded.** When a slave is reachable through two master ports
+whose apertures differ (one interconnect fed from one port directly and from another port's
+fanout by a cascade, for example), automatic assignment places it for one port and excludes
+it in the address spaces behind the other (`BD 41-1743`: no possible intersection between the
+route's network apertures and the slave's free apertures). An explicit `assign_bd_address`
+in such a space then returns success and sets the offset, but the mapping stays excluded, so
+the window is missing from the space. `ipiasm::add_addr_seg`, and so `enforce_window_scope`,
+include the mapping after assigning it, which makes the window live (measured on Vivado
+2026.2 on a window excluded this way). An `ADDR_FAIL ... stayed excluded after
+include_bd_addr_seg` means that did not help; it quotes Vivado's message for the route when
+the log holds one. Do not move the window or drop a master from the allow-list to get past
+it; both are the DesignSpec's.
+
+**A fixed window outside a port's apertures.** `ERROR: [BD 41-1075] ... must fit an available
+aperture through master interface '<port>' ... Valid apertures are {...}` is a different case:
+the master reaches the slave only through a port none of whose apertures holds the window, and
+no assignment places it. The message names that port and its apertures. Reach the slave from
+the same master through one of its ports whose aperture holds the window, then rehearse again
+(measured: a window refused through a processing-system NoC port was placed through that
+processor's PL AXI port).
+
+**A fixed window with no path.** `[BD 5-126] Cannot assign <segment> into Address Space
+<space>` means no connection or NoC route from that master reaches the slave: an unconnected
+interface, or a NoC port with no route (or INI) from the master's NoC port to the slave's.
+Vivado prints it to the log and the command throws only `[Common 17-39] ... failed due to
+earlier errors`. `ipiasm::add_addr_seg` returns `ADDR_FAIL:<segment> cannot be addressed from
+<space>` with Vivado's message and does not force the window, because a forced window has no
+path to carry a transaction (measured on Vivado 2026.1: `-force` placed it). Add the route,
+confirm with `ipiasm::check_window_reachability`, then place the window again.
 
 A fixed window's `masters` contract is an **exact allow-list**, not a minimum. After automatic
 assignment, call `restrict_window_to_spaces`, then `check_window_scope`; checking only the

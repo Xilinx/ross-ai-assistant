@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-# Copyright (C) 2022 - 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2022 - 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Compile ONNX models for VitisAI or run CPU inference.
 
-Examples:
+Usable both as a CLI tool and as a library.
+
+CLI examples:
     # Compile for VitisAI (cache dir = model stem, removes old cache)
     python compile.py model_a.onnx --vitisai-config vitisai_config.json
 
@@ -18,30 +21,40 @@ Examples:
 """
 
 import argparse
-import importlib.util
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 import onnx
 import onnxruntime as ort
 
-sys.path.insert(0, str(Path(__file__).parent))
-import custom_ops_utils  # noqa: E402
-
-if importlib.util.find_spec("flexml") is None:
-    print(
-        "TA environment not found, please source the TA environment before running this script"
-    )
-    sys.exit(1)
+try:
+    import custom_ops_onnx_utils  # noqa: E402
+    import custom_ops_utils  # noqa: E402
+except ImportError:
+    sys.path.append(str(Path(__file__).resolve().parent))
+    import custom_ops_onnx_utils  # noqa: E402
+    import custom_ops_utils  # noqa: E402
 
 
 def is_no_such_device_error(e: Exception) -> bool:
     return "ERROR during FlexMLHWRunner creation:  No such device" in str(e)
 
 
-def _set_unlimited_stack() -> None:
-    """Raise the stack limit as far as the OS allows.
+# Stack limit a compile runs under, in bytes: 1024x the usual 8 MiB default, which is
+# what the deeply recursive compiles of larger designs need. Finite on purpose. With an
+# *unlimited* stack the kernel clamps the mmap gap to MAX_GAP (TASK_SIZE/6*5 = 106.67
+# TiB), so mmap_base = 128 TiB - gap - rnd can land as low as 5 TiB - inside the fixed
+# shadow range [0x00007fff7000-0x10007fff7fff] that an ASan-instrumented child then
+# cannot map, aborting before main (google/sanitizers#856, and APRO-7514 for what that
+# costs a CI run). Any finite value keeps the gap at itself, so mmap_base stays above
+# 111 TiB and the collision cannot happen.
+_STACK_LIMIT_BYTES = 8 * 1024**3
+
+
+def _raise_stack_limit() -> None:
+    """Raise the stack limit towards ``_STACK_LIMIT_BYTES``, lowering an unlimited one.
 
     `resource` is POSIX-only, so this is a no-op on Windows rather than an
     ImportError.
@@ -51,14 +64,17 @@ def _set_unlimited_stack() -> None:
 
     import resource
 
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    target = _STACK_LIMIT_BYTES
+    if hard != resource.RLIM_INFINITY:
+        target = min(target, hard)
+    if soft != resource.RLIM_INFINITY and soft >= target:
+        return
+
     try:
-        resource.setrlimit(
-            resource.RLIMIT_STACK,
-            (resource.RLIM_INFINITY, resource.RLIM_INFINITY),
-        )
-    except OSError:
-        _, hard = resource.getrlimit(resource.RLIMIT_STACK)
-        resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
+        resource.setrlimit(resource.RLIMIT_STACK, (target, hard))
+    except (OSError, ValueError) as exc:
+        print(f"WARNING: could not set the stack limit to {target} bytes: {exc}")
 
 
 def scan_aiecompiler_errors(cache_dir: Path) -> list[str]:
@@ -143,7 +159,8 @@ def compile_vitisai(
     cache_dir: Path | None = None,
     keep_cache: bool = False,
     analyze: bool = False,
-) -> None:
+    session_config: dict[str, str] | None = None,
+) -> Path:
     """Compile model for VitisAI.
 
     Args:
@@ -152,11 +169,21 @@ def compile_vitisai(
         cache_dir: Cache directory (default: model stem)
         keep_cache: If False (default), remove cache directory before compilation
         analyze: If True, run the post-compile codegen analysis (off by default)
+        session_config: ONNX Runtime session config entries (default: none);
+            run.py must get the same entries
+
+    Returns:
+        The cache directory the artifacts were written to, so a library caller
+        does not have to re-derive the default.
+
+    Raises:
+        RuntimeError: a compile component reported errors, or the codegen
+            analysis failed.
     """
     if cache_dir is None:
         cache_dir = Path(model_path.stem)
 
-    # Remove cache directory by default for clean compilation
+    # Remove cache directory by default for clean compilation.
     if not keep_cache and cache_dir.exists():
         import shutil
 
@@ -168,15 +195,18 @@ def compile_vitisai(
     print(f"Compiling {model_path.name} for VitisAI...")
     print(f"  Cache directory: {cache_dir}/")
     print(f"  VitisAI config: {vitisai_config}")
+    custom_ops_config = vitisai_config.parent / custom_ops_utils.CUSTOM_OPS_CONFIG_NAME
+    if custom_ops_config.exists():
+        print(f"  Custom ops config: {custom_ops_config}")
 
     # Register custom ops if config has them
     if vitisai_config.exists():
         custom_ops_utils.register_custom_ops_from_vitisai_config(vitisai_config)
 
-    options = ort.SessionOptions()
+    options = custom_ops_utils.vitisai_session_options(session_config)
 
-    # Unlimited stack is required for larger designs.
-    _set_unlimited_stack()
+    # A large stack is required for larger designs (see _STACK_LIMIT_BYTES).
+    _raise_stack_limit()
     try:
         ort.InferenceSession(
             str(model_path),
@@ -221,6 +251,8 @@ def compile_vitisai(
     if analyze:
         run_codegen_analysis(cache_dir)
 
+    return cache_dir
+
 
 def run_cpu_inference(
     model_path: Path,
@@ -253,9 +285,15 @@ def run_cpu_inference(
 
     # Load or generate inputs
     if input_dir and input_dir.exists():
-        feeds = custom_ops_utils.load_inputs(input_dir, model.graph)
+        feeds = custom_ops_onnx_utils.load_inputs(input_dir, model.graph)
     else:
-        feeds = custom_ops_utils.generate_and_save_inputs(
+        where = input_dir or Path(f"{model_path.stem}_inputs")
+        print(
+            f"NOTE: no input data in {where}/, so RANDOM inputs are generated. "
+            f"To run on your own data, put an inputs.npz (or one <input_name>.npy "
+            f"per input) in {where}/ first."
+        )
+        feeds = custom_ops_onnx_utils.generate_and_save_inputs(
             model.graph, input_dir, seed=42, model_stem=model_path.stem
         )
 
@@ -279,7 +317,8 @@ def run_cpu_inference(
     return outputs
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """Return the CLI parser, so callers can extend or introspect it."""
     parser = argparse.ArgumentParser(
         description="Compile ONNX models for VitisAI or run CPU inference."
     )
@@ -306,17 +345,49 @@ def main() -> int:
         help="Keep existing cache directory (default: remove and recompile clean)",
     )
     parser.add_argument(
+        "--analyze",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run post-compile checks after a successful compile (default: on). "
+        "Pass --no-analyze to skip.",
+    )
+    parser.add_argument(
         "--input-dir",
         type=Path,
-        help="Input directory for CPU inference (default: generate random)",
+        help="Input directory for CPU inference: its inputs.npz (or one "
+        "<input_name>.npy per input) is used when it exists; otherwise random "
+        "inputs are generated and saved there (default: <model_stem>_inputs/)",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         help="Output directory for CPU inference (default: <model_stem>_outputs)",
     )
+    parser.add_argument(
+        "--session-config",
+        type=custom_ops_utils.session_config_entry,
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="ONNX Runtime session config entry for the VitisAI compile, repeatable "
+        "with a different KEY each time (default: none). Pass the same entries "
+        "to run.py.",
+    )
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point. ``argv`` defaults to ``sys.argv[1:]``.
+
+    Returns a process exit code instead of raising, so it can be called
+    in-process (tests, wrappers) as well as from ``__main__``.
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        session_config = custom_ops_utils.session_config_dict(args.session_config)
+    except ValueError as e:
+        parser.error(f"--session-config: {e}")
 
     if not args.model.exists():
         print(f"Error: Model not found: {args.model}", file=sys.stderr)
@@ -336,7 +407,8 @@ def main() -> int:
                 vitisai_config=args.vitisai_config,
                 cache_dir=args.cache_dir,
                 keep_cache=args.keep_cache,
-                analyze=False,
+                analyze=args.analyze,
+                session_config=session_config,
             )
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)

@@ -1,17 +1,15 @@
 ---
 name: hw-ila-debug
 description: >-
-  Interact with ILA debug cores via vivado-mcp or chipscope-mcp.
-  Discover cores, configure triggers,
-  arm, capture, upload, export waveform data (CSV/VCD), and analyze results.
-  ILA in vivado-mcp supports every device family supported by Vivado.
-  chipscope-mcp supports Versal only.
-  Use when user asks to "capture ILA data", "set ILA trigger", "trigger on signal",
-  "export waveform", "arm ILA", or "trigger immediately".
+  Use for every ILA (Integrated Logic Analyzer) task on connected hardware, even when a Vivado Hardware
+  Manager session is already open: discover, list and count ILA cores, set triggers, arm, capture, upload
+  and export waveforms (CSV/VCD). Load it before running any ILA command through vivado_execute or a
+  chipscope-mcp ILA tool. chipscope-mcp supports Versal only.
+  Not for adding ILA cores to a design (use vivado-netlist-debug-insert or vivado-bd-ila-instantiate).
 license: MIT
 compatibility: Requires Vivado 2026.1+, hardware with an ILA core, and access to either vivado-mcp or chipscope-mcp.
 metadata:
-  version: "1.2.4"
+  version: "1.2.5"
   stage: beta
 ---
 
@@ -19,9 +17,7 @@ metadata:
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# ILA Debug (EA)
-
-> **Early Access** — this skill may change before general availability.
+# ILA Debug
 
 Interacts with ILA debug cores on live hardware: discover → configure trigger → arm → capture → upload → export → analyze.
 
@@ -71,6 +67,7 @@ See [REFERENCE.md](REFERENCE.md) for ILA property tables, Tcl command reference,
 - **Pass `session_id`** to every `vivado_execute` call — get it from `vivado_list_sessions` if unknown.
 - **Verify session version against `hw_server` before reuse, and report a mismatch to the user rather than retrying** — see [Session Setup](#session-setup-vivado-version-must-match-hw_server) above.
 - **Batch Tcl** — discover all ILA cores in one `vivado_execute`, not separate calls.
+- **Keep the Step 3 capture call to arm, wait, upload and write only.** Run any other read (properties, samples, device details) in a separate `vivado_execute` call afterwards. An error on any line stops every command after it in that call, including the export.
 - **Write reports to file** — do not dump full waveform data in chat. Give a short summary only.
 - **Use `vivado_doc_search`** for unfamiliar probe properties, TSM syntax, or compare value encoding.
 - **Do NOT** use `display_hw_ila_data` — it opens a GUI window. Use `write_hw_ila_data` + `list_hw_samples` for data extraction.
@@ -87,18 +84,19 @@ Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 
 ```tcl
 puts "=== ILA CORES ==="
-foreach ila [get_hw_ilas] {
-  puts "ILA:$ila"
-  puts "  DATA_DEPTH:[get_property CONTROL.DATA_DEPTH $ila]"
-  puts "  MAX_DEPTH:[get_property STATIC.MAX_DATA_DEPTH $ila]"
-  puts "  TRIGGER_MODE:[get_property CONTROL.TRIGGER_MODE $ila]"
-  puts "  ADV_TRIGGER:[get_property STATIC.IS_ADVANCED_TRIGGER_MODE_SUPPORTED $ila]"
-  puts "  TRIG_IN:[get_property STATIC.IS_TRIG_IN_SUPPORTED $ila]"
-  puts "  CAPTURE_QUAL:[get_property STATIC.IS_BASIC_CAPTURE_MODE_SUPPORTED $ila]"
-  puts "  STATUS:[get_property STATUS.CORE_STATUS $ila]"
-  puts "  WINDOW_COUNT:[get_property CONTROL.WINDOW_COUNT $ila]"
+foreach i [get_hw_ilas] {
+  puts "ILA:$i"
+  puts "  CELL:[get_property CELL_NAME $i]"
+  puts "  DATA_DEPTH:[get_property CONTROL.DATA_DEPTH $i]"
+  puts "  MAX_DEPTH:[get_property STATIC.MAX_DATA_DEPTH $i]"
+  puts "  TRIGGER_MODE:[get_property CONTROL.TRIGGER_MODE $i]"
+  puts "  ADV_TRIGGER:[get_property STATIC.IS_ADVANCED_TRIGGER_MODE_SUPPORTED $i]"
+  puts "  TRIG_IN:[get_property STATIC.IS_TRIG_IN_SUPPORTED $i]"
+  puts "  CAPTURE_QUAL:[get_property STATIC.IS_BASIC_CAPTURE_MODE_SUPPORTED $i]"
+  puts "  STATUS:[get_property STATUS.CORE_STATUS $i]"
+  puts "  WINDOW_COUNT:[get_property CONTROL.WINDOW_COUNT $i]"
   puts "  === PROBES ==="
-  foreach p [get_hw_probes -of_objects $ila] {
+  foreach p [get_hw_probes -of_objects $i] {
     puts "  PROBE:$p WIDTH:[get_property PROBE_PORT_BIT_COUNT $p] TYPE:[get_property TYPE $p]"
   }
 }
@@ -113,10 +111,25 @@ On the chipscope-mcp fallback path:
 
 ### Step 2: Configure Trigger
 
+**Select the ILA and clear its earlier setup.** Run this block first whenever you set up a new trigger, basic or advanced (TSM), before any other Step 2 command:
+
+```tcl
+# Select the ILA the user asked for by its cell name (the CELL: line of Step 1), not by position.
+set ila [get_hw_ilas -filter {CELL_NAME =~ "*<ila_cell>"}]
+if {[llength $ila] != 1} {
+  set found $ila
+  unset ila
+  error "ILA selection matched [llength $found] cores ($found), expected exactly one. Use a CELL: name from Step 1."
+}
+# Clear what an earlier capture left on this core, including every probe's compare value.
+reset_hw_ila $ila
+```
+
+`<ila_cell>` is the `CELL:` name, from Step 1, of the ILA that has the probes the user named. If the design has more than one ILA and the request does not say which, ask. `reset_hw_ila` sets every probe's trigger and capture compare value back to `X` (not used), and the core's depth, trigger position, window count, trigger mode and capture mode back to their defaults. Without it, a compare value from an earlier trigger stays on its probe, and under `AND` the new trigger fires only when the old value matches too. After this block, set every property the new capture needs, window count included. Never run it between arming and uploading: it discards the setup of the capture in progress.
+
 **Basic trigger** — map user's NL request to probe compare values:
 
 ```tcl
-set ila [lindex [get_hw_ilas] 0]
 # TRIGGER_MODE is read-only on Versal (axis_ila) — use catch to skip gracefully
 catch {set_property CONTROL.TRIGGER_MODE BASIC_ONLY $ila}
 set_property CONTROL.TRIGGER_CONDITION AND $ila
@@ -156,8 +169,15 @@ if {[llength $ila_data] == 0} {
 }
 ```
 
-For immediate capture (no trigger, "aliveness" check):
+For immediate capture (no trigger, "aliveness" check). This path does not run Step 2, so the block selects `$ila` itself and keeps any trigger already set:
 ```tcl
+# Select the ILA the user asked for by its cell name (the CELL: line of Step 1), not by position.
+set ila [get_hw_ilas -filter {CELL_NAME =~ "*<ila_cell>"}]
+if {[llength $ila] != 1} {
+  set found $ila
+  unset ila
+  error "ILA selection matched [llength $found] cores ($found), expected exactly one. Use a CELL: name from Step 1."
+}
 unset -nocomplain ila_data
 run_hw_ila -trigger_now $ila
 wait_on_hw_ila $ila
@@ -204,11 +224,12 @@ Then run Step 4. The CSV holds only the uploaded windows; its `Sample in Window`
 ### Step 4: Export & Analyze Data
 
 ```tcl
+if {![info exists ila_data] || [llength $ila_data] == 0} { error "No ILA data: run Step 3 first." }
 file mkdir vivado_agentic_ai_reports/hw-ila-debug
 write_hw_ila_data -force -csv_file vivado_agentic_ai_reports/hw-ila-debug/capture_data $ila_data
 ```
 
-`file mkdir` is needed because Vivado does not create the folder, and in a fresh session no agent file tool has run yet. `-force` lets you write the same capture again. If Tcl reports `can't read "ila_data"`, Step 3 did not produce data: go back to Step 3.
+`file mkdir` is needed because Vivado does not create the folder, and in a fresh session no agent file tool has run yet. `-force` lets you write the same capture again. If the block stops with `No ILA data`, Step 3 did not produce data: go back to Step 3.
 
 Export formats: `-csv_file` (spreadsheet), `-vcd_file` (waveform viewer), or native `.ila` (Vivado reload).
 
@@ -240,10 +261,12 @@ commands).
 
 | User says | Agent does |
 |---|---|
-| "display the captured ILA data" | upload → export CSV → write JSON + REPORT.md → chat summary |
-| "show me the waveform" | upload → export CSV → write JSON + REPORT.md → chat summary |
+| "display the captured ILA data" | export the kept `$ila_data` (no second upload) → write JSON + REPORT.md → chat summary |
+| "show me the waveform" | export the kept `$ila_data` (no second upload) → write JSON + REPORT.md → chat summary |
 | "arm and capture" | arm → wait → upload → export → write JSON + REPORT.md → chat summary |
-| "upload and display" | upload → export → write JSON + REPORT.md → chat summary |
+| "upload and display" | upload once (skip it if `$ila_data` already holds this capture) → export → write JSON + REPORT.md → chat summary |
+
+**One upload per capture.** If Step 3 already ran for this capture, export the kept `$ila_data` and do not upload again. Upload only a capture that was not uploaded yet: keep the result in `$ila_data` and apply the Step 3 empty check. If the core is still armed, the upload stops the capture and keeps the windows already filled (Step 3, "Stop a capture early").
 
 **After writing files, confirm in chat:** "Files written to `vivado_agentic_ai_reports/hw-ila-debug/`: `capture_data.csv`, `report_data.json`, `REPORT.md`."
 
@@ -280,11 +303,11 @@ commands).
 
 ## Examples
 
-**"Capture whatever is on the ILA right now"** → Discover ILA → `run_hw_ila -trigger_now` → `wait_on_hw_ila` → `set ila_data [upload_hw_ila_data $ila]` → export `$ila_data` as CSV → summarize.
+**"Capture whatever is on the ILA right now"** → Discover ILA → select it by cell name → `run_hw_ila -trigger_now` → `wait_on_hw_ila` → `set ila_data [upload_hw_ila_data $ila]` → export `$ila_data` as CSV → write `report_data.json` + `REPORT.md` (Step 5) → summarize.
 
-**"Trigger when AXI RVALID goes high"** → Find probe for `axi_rvalid` → `set_property TRIGGER_COMPARE_VALUE eq1'b1` → arm → wait → upload → export.
+**"Trigger when AXI RVALID goes high"** → Find probe for `axi_rvalid` → select and clear (Step 2) → `set_property TRIGGER_COMPARE_VALUE eq1'b1` → arm → wait → upload → export → Step 5 files → summarize.
 
-**"Trigger on AXI read transaction (address then data then last)"** → Generate 3-state TSM → write `.tsm` file → set `ADVANCED_ONLY` → arm → capture.
+**"Trigger on AXI read transaction (address then data then last)"** → select and clear (Step 2) → Generate 3-state TSM → write `.tsm` file → set `ADVANCED_ONLY` → arm → wait → upload → export → Step 5 files → summarize.
 
 ---
 
@@ -302,6 +325,8 @@ chipscope_scan(action="scan", ltx_path="<path-to-design>.ltx")
 ```
 chipscope_ila_core(action="list")
 chipscope_ila_core(action="probes", ila_name="<ila-name>")
+# Clear compare values left by an earlier trigger: set_trigger keeps them and arm sends them all.
+chipscope_ila_core(action="reset_probes", ila_name="<ila-name>")
 chipscope_ila_core(action="set_trigger", ila_name="<ila-name>", probe_trigger_values={"<probe>": ["==", "0x...1"]})
 chipscope_ila_core(action="arm", ila_name="<ila-name>", trigger_immediately=False, window_count=<n>, window_size=<n>, trigger_position=<n>)
 # For a multi-phase (TSM) trigger instead of a single probe compare, pass

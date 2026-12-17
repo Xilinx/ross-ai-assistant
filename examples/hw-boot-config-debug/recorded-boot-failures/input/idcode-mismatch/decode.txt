@@ -1,0 +1,12 @@
+$ pdi_dbg_util decode -c plm -a versal 0x03260014
+PLM Major Error: 0x0326
+--------------------------------------------------
+Name: XLOADER_ERR_GEN_IDCODE
+Description: Error if Vivado configured part (IDCODE) mismatches with the actual
+part
+
+PLM Minor Error: 0x0014
+--------------------------------------------------
+Name: XLOADER_ERR_IDCODE
+Description: IDCODE mismatch
+

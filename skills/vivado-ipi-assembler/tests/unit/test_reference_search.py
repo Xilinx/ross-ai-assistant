@@ -74,6 +74,47 @@ class ReferenceSearchTests(unittest.TestCase):
         self.assertIsNone(record["ranking"][0]["supported"])
         self.assertEqual(record["ranking"][0]["verdict"], "PARTIAL")
 
+    def test_ps_wizard_counts_as_the_versal_processing_system(self):
+        gen2 = dict(name="gen2_base", ips=["ps_wizard", "axi_noc", "ai_engine"], boards="xilinx.com:vek385_1:1.1")
+        _, record = self.run_search([gen2], "--board", "xilinx.com:vek385_1:part0:1.1",
+                                    "--text", "Versal PS with AI Engine through the NoC")
+        self.assertEqual(record["ranking"][0]["missing"], [])
+        self.assertIn("versal_cips|ps_wizard", record["ranking"][0]["covered"])
+
+    PART = "xc2vm3654-sfvb1440-2MP-e-S"
+    MBV_BOARD = dict(name="microblaze_v_preset", ips=["microblaze_riscv", "axi_uartlite", "axi_timer", "axi_intc"],
+                     boards="xilinx.com:scu35:2.1 xilinx.com:kc705:1.7")
+    PART_LISTED = dict(name="part_ced", ips=["axi_uartlite"], parts=PART)
+    OTHER_PART = dict(name="other_part", ips=["microblaze_riscv", "axi_uartlite", "axi_timer", "axi_intc"], parts="xcvc1902")
+    MBV_REQUEST = "MicroBlaze V with UART, timer and interrupt controller"
+
+    def test_open_or_false_support_prints_its_reason(self):
+        text, _ = self.run_search([self.KRIA, self.PART_LISTED, self.OTHER_PART], "--part", self.PART,
+                                  "--text", "Zynq UltraScale+ PS with AXI GPIO and a UART")
+        lines = {line.split()[2]: line for line in text.splitlines() if line.startswith("CED ")}
+        self.assertTrue(lines["xilinx.com:design:kria_starter_kit:1.0"].endswith(
+            ' support_reason="board-based CED (1 boards); no board chosen"'))
+        self.assertTrue(lines["xilinx.com:design:other_part:1.0"].endswith(' support_reason="part not listed"'))
+        self.assertNotIn("support_reason=", lines["xilinx.com:design:part_ced:1.0"])
+
+    def test_part_only_target_ranks_open_support_below_supported(self):
+        text, record = self.run_search([self.MBV_BOARD, self.PART_LISTED, self.OTHER_PART], "--part", self.PART,
+                                       "--text", self.MBV_REQUEST)
+        ranking = [(r["ced"], r["supported"]) for r in record["ranking"]]
+        self.assertEqual(ranking, [("xilinx.com:design:part_ced:1.0", True),
+                                   ("xilinx.com:design:microblaze_v_preset:1.0", None),
+                                   ("xilinx.com:design:other_part:1.0", False)])
+        self.assertGreater(record["ranking"][1]["score"], record["ranking"][0]["score"])
+        self.assertIn("best=xilinx.com:design:part_ced:1.0", text)
+
+    def test_board_target_ranks_by_score_alone(self):
+        _, record = self.run_search([self.MBV_BOARD, self.PART_LISTED, self.OTHER_PART], "--board",
+                                    "xilinx.com:scu35:part0:2.1", "--part", self.PART, "--text", self.MBV_REQUEST)
+        ranking = [(r["ced"], r["supported"]) for r in record["ranking"]]
+        self.assertEqual(ranking, [("xilinx.com:design:microblaze_v_preset:1.0", True),
+                                   ("xilinx.com:design:other_part:1.0", False),
+                                   ("xilinx.com:design:part_ced:1.0", True)])
+
     def test_bound_roles_replace_inferred_functions(self):
         with tempfile.TemporaryDirectory() as directory:
             roles = Path(directory) / "binding_snapshot.json"

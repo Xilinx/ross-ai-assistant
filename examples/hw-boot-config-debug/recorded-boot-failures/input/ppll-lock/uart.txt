@@ -1,0 +1,2 @@
+UART capture on the PMC console port, 115200 8N1, from power-on for 60 seconds.
+The capture holds no characters. The PLM banner never printed.

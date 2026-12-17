@@ -1,0 +1,13 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that turns a stock ONNX Neg into the `mydomain.mynegate` custom
+// op, implemented by the tiling script and kernel of custom_negate.yaml.
+#include "shared/custom_ops.pdll"
+
+Pattern match_neg with benefit(0) {
+    let neg = op<onnx.Neg>(x: Value<xType: Type>) -> (outType: Type);
+    isTopLevel(neg);
+    // This creates the `mydomain.mynegate` custom op, implemented by the op
+    // YAML given as the last argument.
+    replace neg with createPythonCustomOp(neg, (x), "mydomain.mynegate", "custom_negate.yaml");
+}

@@ -10,10 +10,14 @@ description: >
 license: MIT
 compatibility: Requires Vivado 2025.2+ and routed checkpoints for AMD Versal Segmented Configuration PL reload designs.
 metadata:
-  version: "1.0.0"
+  version: "1.0.2"
   stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 # Segmented Configuration PL Reload
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 """Commit-keyed mirror behavior against a local git repository. Run with TMPDIR in scratch."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -81,6 +82,81 @@ class MirrorTests(unittest.TestCase):
         self.assertNotEqual(second['sha'], head)
         self.assertNotEqual(second['path'], info['path'])
         self.assertIn('return {}', (Path(second['path']) / 'ced/Xilinx/IPI/Alpha/init.tcl').read_text())
+
+    def commit_designs(self, designs):
+        """designs: {folder: (name, version, run.tcl text)} under ced/Xilinx/IPI, committed as a new head."""
+        for folder, (name, version, run) in designs.items():
+            design = self.origin / 'ced/Xilinx/IPI' / folder
+            design.mkdir(parents=True, exist_ok=True)
+            (design / 'design.xml').write_text('<ExampleDesign><Vendor>xilinx.com</Vendor><Library>design</Library>'
+                                               '<Name>' + name + '</Name><Version>' + version + '</Version></ExampleDesign>')
+            (design / 'init.tcl').write_text('source -notrace "$currentDir/run.tcl"\n')
+            (design / 'run.tcl').write_text(run)
+            (design / 'helper.tcl').write_text('# ' + name + ' ' + version + ' helper\n')
+        git(self.origin, 'add', '.')
+        git(self.origin, 'commit', '-qm', 'designs')
+
+    def test_a_design_is_fetched_with_the_templates_it_instantiates_recursively(self):
+        self.commit_designs({
+            'A': ('a', '1.0', 'proc createDesign {d o} {\n  instantiate_example_design -template xilinx.com:design:b:* -design $d\n}\n'),
+            'B/1.0': ('b', '1.0', '# old revision\n'),
+            'B/2.0': ('b', '2.0', 'set x [instantiate_example_design -design $d \\\n   -template xilinx.com:design:c:1.0]\n'),
+            'C': ('c', '1.0', '# instantiate_example_design -template xilinx.com:design:a:1.0 in a comment\n'
+                              'instantiate_example_design -template $other -design $d\n'),
+        })
+        mirror = Mirror(self.cache, '2026.1')
+        root = Path(mirror.resolve()['path']) / 'ced/Xilinx/IPI'
+        self.assertFalse((root / 'B/2.0/helper.tcl').exists())
+        self.assertEqual(mirror.add_design('ced/Xilinx/IPI/A'), root / 'A')
+        self.assertEqual(mirror.templates('ced/Xilinx/IPI/A'), ['ced/Xilinx/IPI/B/2.0', 'ced/Xilinx/IPI/C'])
+        for folder in ['A', 'B/2.0', 'C']:
+            self.assertTrue((root / folder / 'helper.tcl').is_file(), folder)
+        self.assertFalse((root / 'B/1.0/helper.tcl').exists())
+        self.assertEqual(mirror.add_design('ced/Xilinx/IPI/C'), root / 'C')
+        self.assertEqual(mirror.templates('ced/Xilinx/IPI/C'), [])
+
+    def test_templates_that_instantiate_each_other_are_fetched_once(self):
+        self.commit_designs({
+            'A': ('a', '1.0', 'instantiate_example_design -template xilinx.com:design:b:1.0 -design $d\n'),
+            'B': ('b', '1.0', 'instantiate_example_design -template xilinx.com:design:a:1.0 -design $d\n'
+                              'instantiate_example_design -template xilinx.com:design:b:* -design $d\n'
+                              'instantiate_example_design -template xilinx.com:design:missing:1.0 -design $d\n'),
+        })
+        mirror = Mirror(self.cache, '2026.1')
+        root = Path(mirror.resolve()['path']) / 'ced/Xilinx/IPI'
+        mirror.add_design('ced/Xilinx/IPI/A')
+        self.assertEqual(mirror.templates('ced/Xilinx/IPI/A'), ['ced/Xilinx/IPI/B'])
+        self.assertEqual(mirror.add_design('ced/Xilinx/IPI/B'), root / 'B')
+        self.assertEqual(mirror.templates('ced/Xilinx/IPI/B'), ['ced/Xilinx/IPI/A'])
+        self.assertTrue((root / 'A/helper.tcl').is_file() and (root / 'B/helper.tcl').is_file())
+        self.assertIn('template xilinx.com:design:missing:1.0 instantiated by ced/Xilinx/IPI/B: not in the store',
+                      mirror.info()['notes'])
+
+    def test_http_mirror_fetches_templates_too(self):
+        self.commit_designs({
+            'A': ('a', '1.0', 'instantiate_example_design -template xilinx.com:design:b:* -design $d\n'),
+            'B': ('b', '1.0', '# base\n'),
+        })
+        target = self.cache / 'http'
+        files = [p.relative_to(self.origin).as_posix() for p in self.origin.rglob('*')
+                 if p.is_file() and '.git' not in p.relative_to(self.origin).parts]
+        for path in files:
+            if path.startswith('catalog/') or path.rsplit('/', 1)[-1] in ced_store.METADATA:
+                (target / path).parent.mkdir(parents=True, exist_ok=True)
+                (target / path).write_bytes((self.origin / path).read_bytes())
+        (target / '.tree.json').write_text(json.dumps(files))
+        mirror = Mirror(self.cache, '2026.1')
+        mirror.path, mirror.sha, mirror.source = target, 'b' * 40, 'live_http'
+        fetched = []
+
+        def download(sha, path, into):
+            fetched.append(path)
+            (into / path).write_bytes((self.origin / path).read_bytes())
+        mirror.download = download
+        mirror.add_design('ced/Xilinx/IPI/A')
+        self.assertEqual(mirror.templates('ced/Xilinx/IPI/A'), ['ced/Xilinx/IPI/B'])
+        self.assertIn('ced/Xilinx/IPI/B/helper.tcl', fetched)
+        self.assertTrue((target / 'ced/Xilinx/IPI/B/run.tcl').is_file())
 
     def test_unreachable_store_falls_back_to_the_bundled_copy(self):
         ced_store.REPO = 'file://' + str(Path(self.tmp.name) / 'missing')

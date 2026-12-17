@@ -26,6 +26,34 @@ def plan_fixture():
     }
 
 
+# Tcl fixture: rewrite one operation of the plan file on disk, as an author editing the plan.
+# edit_plan <op id> args <list>   replace the operation's arguments
+# edit_plan <op id> add <list>    add an operation "<op id>_added" with these arguments after it
+# edit_plan <op id> drop {}       remove the operation
+EDIT_PLAN = r"""
+proc edit_plan {op_id action value} {
+    set script {
+import json, sys
+path, op_id, action, value = sys.argv[1:5]
+plan = json.load(open(path))
+for stage in plan["stages"]:
+    for index, operation in enumerate(stage["operations"]):
+        if operation["id"] != op_id:
+            continue
+        if action == "args":
+            operation["args"] = value.split()
+        elif action == "add":
+            stage["operations"].insert(index + 1, dict(operation, id=op_id + "_added", args=value.split()))
+        elif action == "drop":
+            del stage["operations"][index]
+        break
+json.dump(plan, open(path, "w"))
+}
+    exec python3 -c $script $::plan $op_id $action $value
+}
+"""
+
+
 class StageExecution(unittest.TestCase):
     def run_tcl(self, body, plan=None):
         with tempfile.TemporaryDirectory() as directory:
@@ -358,6 +386,38 @@ assert {[dict get $state operations board_check capture critical_count] == 1} "M
 assert {[file isfile [dict get $state operations board_check capture log_path]]} "Missing native log"
 ''', plan)
 
+    def test_rehearsal_reports_every_failed_read_only_check_of_a_stage(self):
+        # One rehearsal should name every check that fails in a stage (each costs a rebuild
+        # to find otherwise), but only a rehearsal: the delivery build stops at the first.
+        plan = plan_fixture()
+        checks = [("check_undriven_clocks", "CHECK_FAIL:a broke"), ("check_mipi_video_clocks", "CHECK_FAIL:b broke"), ("check_camera_geometry", "CHECK:OK")]
+        plan["stages"][2]["operations"] = [
+            {"id": name, "op": "call", "proc": "ipiasm::" + name, "args": [], "expect": ["CHECK:OK"]}
+            for name, _ in checks
+        ] + [{"id": "after", "op": "call", "proc": "ipiasm::stage", "args": ["after"], "expect": ["SUCCESS:"]}]
+        procs = "\n".join(f"proc ipiasm::{name} {{args}} {{lappend ::ran {name}; return {{{answer}}}}}" for name, answer in checks)
+        out = self.run_tcl(procs + '''
+set ran {}
+ipiasm::assemble_from_plan $plan board
+ipiasm::assemble_from_plan $plan cells
+set strict [ipiasm::assemble_from_plan $plan later]
+puts "STRICT [string range $strict 0 400]"
+puts "STRICT_RAN $ran"
+set ran {}; set calls {}
+set ::ipiasm::collect_failures 1
+set collected [ipiasm::assemble_from_plan $plan later]
+puts "COLLECT_RAN $ran AFTER $calls"
+puts "COLLECT [join [split $collected \n] { }]"
+''', plan)
+        self.assertIn("STRICT_RAN check_undriven_clocks\n", out + "\n")
+        self.assertNotIn("check_mipi_video_clocks", out.split("STRICT_RAN ")[1].splitlines()[0])
+        self.assertNotIn("ALSO FAILED", out.split("STRICT_RAN ")[0])
+        self.assertIn("COLLECT_RAN check_undriven_clocks check_mipi_video_clocks check_camera_geometry AFTER after", out)
+        self.assertIn("PLAN_FAIL:later/check_undriven_clocks", out)
+        self.assertIn("ALSO FAILED in this stage (1 more, found in the same run): PLAN_FAIL:later/check_mipi_video_clocks", out)
+        # The result names the operation of the failure it reports first, not the last one run.
+        self.assertIn(" operation=check_undriven_clocks ", out.split("COLLECT ")[1])
+
     def test_capture_failure_blocks_operations(self):
         self.run_tcl('''
 proc write_messages {args} {error "fixture capture unavailable"}
@@ -407,14 +467,100 @@ assert {[string match "ASSEMBLY_PLAN:PARTIAL*" $result]} $result
 assert {$calls eq {board cells later cells cells}} "ledger skipped work"
 """)
 
-    def test_changed_plan_invalidates_completion(self):
-        self.run_tcl("""
+    def test_changed_built_stage_invalidates_completion(self):
+        self.run_tcl(EDIT_PLAN + """
 ipiasm::assemble_from_plan $plan board
-set stream [open $plan a]; puts $stream " "; close $stream
+edit_plan board_check args {board_changed}
 set result [ipiasm::assemble_from_plan $plan cells]
-assert {[string match "ASSEMBLY_PLAN_FAIL:*" $result]} $result
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_PREREQUISITE_FAIL:cells requires board, and this design's board stage was built from an earlier version of the plan*" $result]} $result
 assert {$calls eq {board}} "changed plan reused prerequisite"
 assert {[dict get [ipiasm::stage_execution_status] completed_stages] eq {}} "stale stages"
+# Restoring the operations makes the built stage count again: nothing was thrown away.
+edit_plan board_check args {board}
+set result [ipiasm::assemble_from_plan $plan cells]
+assert {[string match "ASSEMBLY_PLAN:PARTIAL stages=2*" $result]} $result
+assert {$calls eq {board cells}} $calls
+""")
+
+    def test_edit_of_a_later_stage_keeps_the_built_stages(self):
+        self.run_tcl(EDIT_PLAN + """
+ipiasm::assemble_from_plan $plan board
+ipiasm::assemble_from_plan $plan cells
+# Formatting is not a change, and neither is an operation of a stage not yet run.
+set stream [open $plan a]; puts $stream " "; close $stream
+edit_plan later_check args {later_changed}
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN:PASS stages=3*" $result]} $result
+assert {$calls eq {board cells later_changed}} "built stages rerun or refused: $calls"
+assert {[string match "PLAN_EXECUTION:OK*" [ipiasm::plan_execution_status $plan]]} "edited plan not recorded as built"
+""")
+
+    def test_failed_stage_reruns_in_place_when_only_the_failed_operation_changed(self):
+        plan = plan_fixture()
+        plan["stages"][2]["operations"].insert(0, {
+            "id": "later_first", "op": "call", "proc": "ipiasm::stage", "args": ["first"], "expect": ["SUCCESS:"]})
+        self.run_tcl(EDIT_PLAN + """
+ipiasm::assemble_from_plan $plan board
+ipiasm::assemble_from_plan $plan cells
+set fail_stage later
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*fixture diagnostic: later*" $result]} $result
+# The operation that failed is repaired: the stage reruns on the design as it is.
+edit_plan later_check args {later_fixed}
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN:PASS stages=3*" $result]} $result
+assert {$calls eq {board cells first later first later_fixed}} $calls
+""", plan)
+
+    def test_failed_stage_refuses_an_edit_of_an_operation_that_already_ran(self):
+        plan = plan_fixture()
+        plan["stages"][2]["operations"].insert(0, {
+            "id": "later_first", "op": "call", "proc": "ipiasm::stage", "args": ["first"], "expect": ["SUCCESS:"]})
+        self.run_tcl(EDIT_PLAN + """
+ipiasm::assemble_from_plan $plan board
+ipiasm::assemble_from_plan $plan cells
+set fail_stage later
+ipiasm::assemble_from_plan $plan later
+set fail_stage {}
+# later_first already ran on this design; nothing undoes what its old form built.
+edit_plan later_first args {first_changed}
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_EDIT_FAIL:stage later already ran 1 operation(s)*later_first*" $result]} $result
+assert {$calls eq {board cells first later}} "edited operation ran over its old result: $calls"
+assert {[dict get [ipiasm::stage_execution_status] completed_stages] eq {board cells}} "built stages lost"
+# Dropping it is refused the same way; restoring it lets the stage run.
+edit_plan later_first drop {}
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_EDIT_FAIL:*later_first*" $result]} $result
+""", plan)
+
+    def test_added_operation_reruns_a_built_stage_and_voids_the_ones_after(self):
+        self.run_tcl(EDIT_PLAN + """
+ipiasm::assemble_from_plan $plan
+edit_plan cells_check add {cells_extra}
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_PREREQUISITE_FAIL:later requires cells, and this design's cells stage*" $result]} $result
+set result [ipiasm::assemble_from_plan $plan cells]
+assert {[string match "ASSEMBLY_PLAN:PARTIAL stages=2*" $result]} $result
+assert {[string match "PLAN_EXECUTION_FAIL:*" [ipiasm::plan_execution_status $plan]]} "stale PASS"
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN:PASS stages=3*" $result]} $result
+assert {$calls eq {board cells later cells cells_extra later}} $calls
+""")
+
+    def test_refused_plan_keeps_the_built_stages_in_this_process(self):
+        self.run_tcl(EDIT_PLAN + """
+ipiasm::assemble_from_plan $plan board
+ipiasm::assemble_from_plan $plan cells
+set good [open $plan r]; set text [read $good]; close $good
+set stream [open $plan w]; puts $stream invalid; close $stream
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*" $result]} $result
+assert {[dict get [ipiasm::stage_execution_status] completed_stages] eq {}} "refused plan listed as built"
+set stream [open $plan w]; puts -nonewline $stream $text; close $stream
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN:PASS stages=3*" $result]} $result
+assert {$calls eq {board cells later}} "built stages rerun after a refused plan: $calls"
 """)
 
     def test_context_switch_blocks_continuation(self):
@@ -703,7 +849,7 @@ proc staged_build {} {
     foreach name {board cells later} {new_process; set result [ipiasm::assemble_from_plan $::plan $name]}
     return $result
 }
-""" + body, plan)
+""" + EDIT_PLAN + body, plan)
 
     def test_next_process_resumes_without_replaying(self):
         self.run_tcl("""
@@ -727,6 +873,23 @@ new_process
 set status [ipiasm::plan_execution_status $plan]
 assert {[string match "PLAN_EXECUTION:OK *staged=1 receipt=.plan.*" $status]} $status
 assert {[string match "PLAN_EXECUTION_FAIL:*" [ipiasm::plan_execution_status]]} "pathless status changed"
+""")
+
+    def test_a_new_process_still_knows_the_design_came_from_a_plan(self):
+        self.run_tcl("""
+ipiasm::assemble_from_plan $plan board
+new_process
+proc get_bd_cells {args} {return /cell}
+assert {[ipiasm::_built_from_plan] eq [file normalize $plan]} "partial build forgotten: [ipiasm::_built_from_plan]"
+assert {[dict get [ipcfg::ledger_entry] built_from_plan path] eq [file normalize $plan]} "no ledger record"
+staged_build
+new_process
+assert {[ipiasm::_built_from_plan] eq [file normalize $plan]} "staged build forgotten"
+set design other
+assert {[ipiasm::_built_from_plan] eq {}} "another BD reported as plan-built"
+set design delivery
+proc get_bd_cells {args} {return {}}
+assert {[ipiasm::_built_from_plan] eq {}} "an empty BD reported as plan-built"
 """)
 
     def test_incomplete_build_names_missing_stages(self):
@@ -764,11 +927,63 @@ set result [ipiasm::assemble_from_plan $plan cells]
 assert {[string match "ASSEMBLY_PLAN_FAIL:*" $result]} "other BD resumed"
 set design delivery
 ipiasm::assemble_from_plan $plan board
-set stream [open $plan a]; puts $stream " "; close $stream
+edit_plan board_check args {board_changed}
 new_process
 set result [ipiasm::assemble_from_plan $plan cells]
-assert {[string match "ASSEMBLY_PLAN_FAIL:*" $result]} "changed plan resumed"
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_PREREQUISITE_FAIL*" $result]} "changed built stage resumed"
 assert {$calls eq {board board}} $calls
+""")
+
+    def test_next_process_resumes_after_an_edit_of_a_later_stage(self):
+        self.run_tcl("""
+ipiasm::assemble_from_plan $plan board
+new_process
+ipiasm::assemble_from_plan $plan cells
+edit_plan later_check args {later_changed}
+new_process
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN:PASS stages=3*" $result]} $result
+assert {$calls eq {board cells later_changed}} $calls
+new_process
+assert {[string match "PLAN_EXECUTION:OK *staged=1*" [ipiasm::plan_execution_status $plan]]} "staged provenance lost"
+""")
+
+    def test_next_process_refuses_an_edit_of_an_operation_the_failed_stage_ran(self):
+        plan = plan_fixture()
+        plan["stages"][2]["operations"].insert(0, {
+            "id": "later_first", "op": "call", "proc": "ipiasm::stage", "args": ["first"], "expect": ["SUCCESS:"]})
+        self.run_tcl("""
+ipiasm::assemble_from_plan $plan board
+ipiasm::assemble_from_plan $plan cells
+set fail_stage later
+ipiasm::assemble_from_plan $plan later
+set fail_stage {}
+edit_plan later_first args {first_changed}
+new_process
+set result [ipiasm::assemble_from_plan $plan later]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_EDIT_FAIL:stage later*later_first*" $result]} $result
+""", plan)
+
+    def test_receipt_without_stage_identity_resumes_only_the_exact_plan(self):
+        self.run_tcl("""
+ipiasm::assemble_from_plan $plan board
+# A receipt from before stages had their own identity: no stage_prefix, no stage_ran.
+set path [dict get [ipiasm::stage_execution_status] evidence_path]
+set stream [open $path r]; fconfigure $stream -encoding utf-8; set raw [read $stream]; close $stream
+dict set raw data [dict remove [dict get $raw data] stage_prefix stage_ran]
+set stream [open $path w]; fconfigure $stream -encoding utf-8; puts -nonewline $stream $raw; close $stream
+new_process
+set result [ipiasm::assemble_from_plan $plan cells]
+assert {[string match "ASSEMBLY_PLAN:PARTIAL stages=2*" $result]} $result
+ipiasm::assemble_from_plan $plan board
+set path [dict get [ipiasm::stage_execution_status] evidence_path]
+set stream [open $path r]; fconfigure $stream -encoding utf-8; set raw [read $stream]; close $stream
+dict set raw data [dict remove [dict get $raw data] stage_prefix stage_ran]
+set stream [open $path w]; fconfigure $stream -encoding utf-8; puts -nonewline $stream $raw; close $stream
+edit_plan later_check args {later_changed}
+new_process
+set result [ipiasm::assemble_from_plan $plan cells]
+assert {[string match "ASSEMBLY_PLAN_FAIL:*PLAN_PREREQUISITE_FAIL*" $result]} "old receipt resumed an edited plan"
 """)
 
     def test_observed_drift_is_persisted(self):

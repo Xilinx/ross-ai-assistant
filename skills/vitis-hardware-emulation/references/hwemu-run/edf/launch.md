@@ -4,7 +4,7 @@ description: >
   EDF flow launch — boot QEMU and run the app in-guest; capture embedded_run.log.
   Consumes PACKAGE_DIR. The package's launch_hw_emu.sh has -enable-edf and a BOOT.bin.
 metadata:
-  version: "2.1.1"
+  version: "2.1.2"
 ---
 
 # HW Emulation (EDF flow) — Launch the emulation
@@ -62,17 +62,8 @@ comes from the built product.
 `ENABLE_AIE_DBG_TRACE=true`, which writes `<SIM_DIR>/aie_log/` (it can be large for big or
 long designs; tell the user it is on). This variable, and any other host-side AIE simulation
 env vars, must be set in the **same shell** that runs `launch_hw_emu.sh` — prepend them to
-the launch command. Use the syntax matching the shell that actually runs the command:
-
-In bash/sh (Bash tool always uses bash):
-```bash
-export ENABLE_AIE_DBG_TRACE=true
-```
-
-In tcsh/csh (user's interactive shell):
-```tcsh
-setenv ENABLE_AIE_DBG_TRACE true
-```
+the launch command. Set it with `export ENABLE_AIE_DBG_TRACE=true` (bash/sh/zsh) or
+`setenv ENABLE_AIE_DBG_TRACE true` (tcsh/csh), in the same shell as the launch.
 
 Because the Bash tool spawns a fresh shell for every command, **prepend** the
 export in the same compound command as the launch (not a separate tool call):
@@ -113,12 +104,12 @@ log markers (see the report stage).
 
 ### Markers (EDF flow)
 
-Strip ANSI codes first. The runner script (`RUN_SCRIPT`) prints the `ERROR:` / `INFO:` lines; without them the launch does not exit by itself.
+Strip ANSI codes first. The launch ends only on `INFO: Embedded host run completed.`, `TEST PASSED`, `TEST FAILED` or QEMU exiting, not on `ERROR:`. The runner prints the `INFO:` line after the `ERROR:` line for that reason.
 
 | Class | Markers |
 |---|---|
-| **PASS** | `TEST PASSED`, or `INFO: Embedded host run completed.` with no `ERROR: Embedded host run failed` before it. |
-| **App failure** | `ERROR: Embedded host run failed, RC=<rc>`, `terminate called`, `Aborted`, `core dumped`, `No such device`, or `TEST FAILED`. The runner's markers make `launch_hw_emu.sh` exit by itself. |
+| **PASS** | `TEST PASSED`. `INFO: Embedded host run completed.` with no `ERROR: Embedded host run failed` before it and no `TEST PASSED` / `TEST FAILED` is **PASS, no result marker**: the host exited 0, nothing was checked (see [../../report/report.md](../../report/report.md)). |
+| **App failure** | `ERROR: Embedded host run failed, RC=<rc>`, `ERROR: Embedded host run failed.`, `ERROR: [LAUNCH_EMULATOR] QEMU exited unexpectedly during app run`, `terminate called`, `Aborted`, `core dumped`, `No such device`, or `TEST FAILED`. |
 | **Boot trouble** | `emergency mode`, `Timed out waiting for device`, `Dependency failed`. |
 | **Quiet log** | no new output in `embedded_run.log` for 10 minutes. |
 

@@ -86,6 +86,88 @@ set_false_path -from [get_pins rst_reg/C] -through [get_pins u_top/filter_0/rst]
 set_false_path -from [get_pins rst_reg/C] -to [get_pins u_top/filter_0/acc_reg/D]
 ```
 
+## Classify by Resolved Objects, Not by Text
+
+The path text of a constraint does not show which objects it reaches.
+`get_cells -hier *_meta_reg*` can match cells in static **and** in the RP,
+`set_false_path -to $x` hides its objects in a Tcl variable, and
+`PACKAGE_PIN` on a top-level port belongs to the RP when that port's I/O buffer
+is inside the RP. Classify on the **flat** netlist, before any RP is carved:
+
+1. Replay each constraint file in order in a Tcl interpreter that has the
+   flat design open, so that `set` variables get their values.
+2. For every `get_cells`/`get_pins`/`get_nets`/`get_ports`/`get_clocks`
+   query in a constraint (including `-hier`, wildcards and `-filter`),
+   evaluate the query and record the objects it returns.
+3. Place each object: inside RP `<rp>` when its name matches `<rp>/*`;
+   for a port, inside the RP when one of its leaf buffers is:
+   `get_cells -of_objects [get_pins -leaf -of_objects [get_nets -of_objects [get_ports <port>]]]`.
+   Otherwise static. Clocks follow their source pin or port.
+4. Category from the placements:
+
+| Resolved objects | Category | Destination |
+|---|---|---|
+| All static | Static | Static XDC, unchanged |
+| All inside one RP, logical | General RM | RM XDC (`SCOPED_TO_REF`), paths relative to the RM |
+| All inside one RP, physical (`LOC`, `BEL`, `PACKAGE_PIN`, I/O standards) | RP-specific RM | Per-instance XDC (`SCOPED_TO_CELLS` only) |
+| A port whose I/O buffer is inside the RP | Embedded I/O | RM XDC, reapplied for every configuration (below) |
+| Static and RP objects on different sides of a path | Boundary | Static XDC, rewritten against RP pins |
+| One wildcard query matches static **and** RP objects | Split | Static part stays (query rewritten to exclude the RP, e.g. `-filter {NAME !~ <rp>/*}`); RP part goes to the RM XDC. If the user's intent is unclear, keep the original and record an open item |
+| Matches nothing | Stale | Keep unchanged in the static XDC; record an open item |
+| Cannot be evaluated (`source`d Tcl, `foreach` over computed lists) | Manual review | Keep unchanged; open item |
+
+Record the resolved object count per side in the migration report, so that
+the classification can be checked.
+
+### Embedded I/O
+
+A top-level port whose I/O buffer is inside an RP has embedded I/O.
+This follows UG909 "Embedded I/O Usage Guidelines":
+
+- its `PACKAGE_PIN`, `IOSTANDARD` and related I/O constraints are cleared when
+  the RM is carved, so they go into the **RM XDC** and are reapplied for every
+  configuration, even if all RMs use the same pins;
+- set `IO_BUFFER_TYPE NONE` on that top-level port in the RTL, so that
+  Vivado does not infer a second buffer at the top;
+- the I/O bank must belong to that RP alone. Sharing it with static or another
+  RP is unsupported (`HDPR-29`); report it as a review item.
+
+Only ports whose buffers are in static keep their package constraints in the
+static XDC.
+
+## Tcl Constraint Files, Pblocks and Debug Cores
+
+- **Tcl constraint files** (`.tcl` in a constraint set, or `source`d from an
+  XDC) can set physical properties such as `PHYSICAL_LOC`. Migrate their
+  commands the same way when they can be replayed. Otherwise copy them
+  unchanged, keep them enabled for the static design, and list each one as
+  manual review. Report it when two files set different values for the same
+  object.
+- **Pblocks:** this skill does not create, resize or delete pblocks. Existing
+  `create_pblock`/`add_cells_to_pblock`/`resize_pblock` commands are
+  migrated, not created. A pblock that holds only static cells stays in the
+  static XDC. A pblock for an RP, or one whose cells include RP cells, is
+  copied unchanged into the static XDC, commented out, and listed as an open
+  item for the floorplanning step. Never silently drop it.
+- **Debug cores:** `create_debug_core`/`connect_debug_port` whose probes land
+  inside an RP belong to that RM. Keep them out of the static XDC and list them
+  as review items ([rp-validation.md](rp-validation.md) rule 11).
+
+## Heuristics When the Netlist Is Not Available
+
+Only when a query cannot be evaluated (for example the netlist cannot be
+elaborated):
+
+- a constraint that crosses from static logic into RM logic is **boundary**
+  until proven otherwise; flag every endpoint inside the RM for a rewrite
+  against the RP interface;
+- physical constraints shared by several instances of one RM module are
+  **ambiguous** until the instance mapping is explicit;
+- a constraint needed during RM out-of-context synthesis is not reached by
+  top-level `SCOPED_TO_CELLS` alone; add it to the OOC run's constraint set.
+
+Mark every such classification "not verified" in the report.
+
 ## Where RM Constraints Live (Project Mode)
 
 Add each generated RM constraint file to the corresponding Reconfigurable
@@ -99,14 +181,46 @@ set_property SCOPED_TO_REF <rm_module_name> [get_files <rm_constraints.xdc>]
 
 `add_files -fileset <rm_name>` is rejected ("Adding files to a fileset
 created by RM is not supported"), and RM filesets are not returned by
-`get_filesets`; list RM sources with
-`get_files -of_objects [get_reconfig_modules <rm_name>]`. Vivado does not set
-`SCOPED_TO_REF` automatically on files added this way — set it explicitly.
+`get_filesets`. Vivado 2026.1 finds an RM file with `get_files <rm.xdc>`. To get it through
+its RM:
+
+```tcl
+set f [get_files -of_objects [get_reconfig_modules <rm_name>] *<rm_constraints>.xdc]
+set_property SCOPED_TO_REF <rm_module_name> $f
+```
+
+Vivado does not set `SCOPED_TO_REF` automatically on files added this way;
+set it explicitly. RM objects have no `TOP` property: `<rm_module_name>` is the
+module passed to `-define_from`. The static XDC goes into `constrs_1`
+(`add_files -fileset constrs_1 <static.xdc>`); without `-fileset` it lands in
+the active fileset, usually `sources_1`, where it is not read as constraints.
+
+## Verifying the Generated Files
+
+After conversion, the RM sources live in the RM fileset, and
+`synth_design -rtl` of the static project fails on the RM module. RM-scoped
+constraints therefore cannot be resolved against the converted project within
+this skill. Verify instead:
+
+- **before conversion**, on the flat netlist (open from Step 1): evaluate
+  each generated file's queries with the scope it will have. For an RM file,
+  prefix each relative path with each RP instance path and check that it
+  resolves to the same objects as the source constraint;
+- **after conversion**: check file placement and properties only:
+  `get_files -of_objects [get_reconfig_modules <rm>]`, `SCOPED_TO_REF`,
+  `SCOPED_TO_CELLS`, `USED_IN`, `IS_ENABLED`, and the static file in
+  `constrs_1`.
+
+Report "resolved on flat netlist" and "attached" as separate results. Full
+resolution in the DFX flow is a follow-up after RM synthesis.
 
 In the GUI this is **Partition Definitions view → right-click the RM →
 Move to Reconfigurable Module**. After moving the file, set
 `SCOPED_TO_REF`/`SCOPED_TO_CELLS` and optionally `PROCESSING_ORDER LATE`
 in the Source File Properties panel (or via `set_property` as shown above).
+
+Non-Project mode has no project files to scope; use `read_xdc -ref`/`-cells`
+([non-project-flow.md](non-project-flow.md)).
 
 ### OOC Synthesis Constraints (IP Integrator / BDC)
 
@@ -158,10 +272,10 @@ If an RM is reused via `read_checkpoint -cell <rp> <rm.dcp>` after a prior
 - A trimmed static XDC containing static constraints and only those common-RM
   constraints intentionally kept at top level.
 - A new XDC per RM containing that RM's logical and physical constraints,
-  including `LOC`, `PACKAGE_PIN`, and I/O constraints that target objects
-  owned by the RM. Package constraints for static top-level ports remain in
-  the static XDC; `LOC`, `PACKAGE_PIN`, and I/O constraints on RM-owned objects
-  belong in the per-RM XDC.
+  including `LOC` and I/O constraints on objects owned by the RM and the
+  package/I/O constraints of every port whose I/O buffer is inside the RP
+  (embedded I/O). Package constraints of ports whose buffers are in static
+  remain in the static XDC.
   Scope with `SCOPED_TO_REF`; when the same RM is instantiated multiple
   times and constraints are RP-instance-specific, put them in a separate XDC
   per instance scoped with `SCOPED_TO_CELLS` only.

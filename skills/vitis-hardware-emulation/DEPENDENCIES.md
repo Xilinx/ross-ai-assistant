@@ -1,6 +1,6 @@
 # Dependencies
 
-Version: 1.0.0
+Version: 1.0.1
 
 Hardware emulation needs a sourced Vitis environment **plus** four site-specific
 artifacts that are never bundled with this skill. This skill does not build
@@ -8,8 +8,7 @@ anything, so no compiler or sysroot is required.
 
 ## 1. Vitis (required)
 
-Source the Vitis settings so `XILINX_VITIS` is set and the tools the emulation
-launch uses (`launch_hw_emu.sh`'s simulator and QEMU) are on `PATH`:
+Source the Vitis settings so `XILINX_VITIS` is set:
 
 ```bash
 source <Vitis_install>/settings64.csh   # tcsh/csh
@@ -21,8 +20,7 @@ source <Vitis_install>/settings64.sh    # bash/sh
 > `.csh` for tcsh/csh, `.sh` for bash/sh/zsh. Source whichever matches the shell
 > you launch the session from.
 
-> **Source it, then relaunch the session.** Sourcing `settings64` sets many
-> session-wide dependencies (`XILINX_VITIS`, `PATH`, `LD_LIBRARY_PATH`, etc.).
+> **Source it, then relaunch the session.**
 > Source it in your own shell and start the session from that shell so the
 > environment carries in.
 >
@@ -48,7 +46,7 @@ input. **Not bundled.**
 
 The embedded run assembles its boot image from a **QEMU prebuilt** directory (the
 Yocto `..._qemu_prebuilt` artifacts — `combined.qemuboot.conf`, the rootfs
-`.wic`, `qemu-ospi.bin`, board `BOOT-*.bin`). **Not bundled.**
+`.wic`, `qemu-ospi.bin` (`qemu-qspi.bin` on vck190), board `BOOT-*.bin`). **Not bundled.**
 
 ## 5. Yocto SDK env-setup script (required, user-supplied)
 

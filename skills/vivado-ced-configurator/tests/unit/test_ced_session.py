@@ -7,6 +7,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from ced_session import CEDSession, parse_debug_info  # noqa: E402
 from structured_config import atom, tdict, tlist  # noqa: E402
 
 STORE = SKILL / 'tests/fixtures/store'
+STORE2 = SKILL / 'tests/fixtures/store2'
 DEBUG = '''Name: view
 * * * * * Param * * * * *
 Name        : Preset
@@ -73,6 +75,15 @@ class FakeMirror:
     def add_design(self, rel):
         return self.path / rel
 
+    def templates(self, rel):
+        return []
+
+
+class Store2Mirror(FakeMirror):
+    def __init__(self, cache, branch, bundled=None):
+        super().__init__(cache, branch, bundled)
+        self.path = STORE2
+
 
 class Session(CEDSession):
     """Answers helper calls the way lib/ced.tcl formats them."""
@@ -95,6 +106,8 @@ class Session(CEDSession):
             return tcl('[list ' + ' '.join(tdict(t) for t in self.targets) + ']')
         if expression.startswith('[cedcfg::project'):
             return 'PROJECT:OK'
+        if expression.startswith('[cedcfg::discard_project'):
+            return 'PROJECT:DISCARDED'
         if expression.startswith('[cedcfg::load_repo'):
             return 'REPO:OK designs 3'
         if expression.startswith('[cedcfg::support'):
@@ -143,6 +156,24 @@ class Session(CEDSession):
     async def close(self):
         self.closed = True
         return True
+
+
+class ProjectOnDisk(Session):
+    """Vivado's create_project refuses a proj folder that is already on disk (#2148)."""
+
+    async def native(self, expression, prefix=''):
+        proj = self.root / 'proj'
+        if expression.startswith('[cedcfg::project'):
+            self.calls.append(expression)
+            if proj.exists():
+                raise ValueError('NATIVE_ERROR: ERROR: [Common 17-53] User Exception: Project already exists on disk')
+            proj.mkdir()
+            return 'PROJECT:OK'
+        if expression.startswith('[cedcfg::discard_project'):
+            self.calls.append(expression)
+            shutil.rmtree(proj, ignore_errors=True)
+            return 'PROJECT:DISCARDED'
+        return await super().native(expression, prefix)
 
 
 def row(cell, key, value, source='USER'):
@@ -300,6 +331,51 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         reply = await self.session.request(dict(op='choose_ced', name='Beta PCIe Endpoint'))
         self.assertIn('part-based variant', reply['reason'])
         self.assertNotIn('board twin is', reply['reason'])
+        self.assertNotIn('usually carries', reply['reason'])
+        self.assertIn('exact part', reply['reason'])
+
+    async def test_a_part_based_refusal_leaves_no_project_for_the_exact_part_begin(self):
+        """Issue #2148: a Part-based design refused on the board, then begun again with its exact part.
+
+        The project begin creates survived finish, so the next session in the
+        same directory failed with "Project already exists on disk" and the
+        request never reached its part. finish now removes a project that built
+        no design, so the exact-part begin starts clean.
+        """
+        first = ProjectOnDisk(Guard(self.root), None, 'sid', str(self.log))
+        first.calls = []
+        first.live_support = dict(
+            Session.live_support,
+            **{'xilinx.com:design:beta_pcie:2.0': dict(present='1', supported='0', part_only='1', boards='')})
+        await first.request(dict(op='begin', task='Beta PCIe endpoint on the ZCU102.', target='zcu102',
+                                 requirements=['Beta PCIe endpoint']))
+        reply = await first.request(dict(op='choose_ced', name='Beta PCIe Endpoint'))
+        self.assertIn('part-based variant', reply['reason'])
+        await first.request(dict(op='finish'))
+        self.assertIn('[cedcfg::discard_project]', first.calls)
+        self.assertFalse((self.root / 'proj').exists())
+
+        second = ProjectOnDisk(Guard(self.root), None, 'sid', str(self.log))
+        second.calls = []
+        second.targets = [dict(kind='part', name='xcvc1902-vsva2197-2MP-e-S', part='xcvc1902-vsva2197-2MP-e-S',
+                               display='xcvc1902 FPGA')]
+        reply = await second.request(dict(op='begin', task='Beta PCIe endpoint on the xcvc1902-vsva2197-2MP-e-S.',
+                                          target='xcvc1902-vsva2197-2MP-e-S', requirements=['Beta PCIe endpoint']))
+        self.assertEqual((reply['stage'], reply['target']['kind']), ('choosing_ced', 'part'))
+
+    async def test_an_unsupported_board_card_says_which_boards_it_is_example_for(self):
+        """#2168: the card for a board-based design this target cannot build named no reason.
+
+        Only the part-based twin got a reason on its card, so an unsupported
+        board design read as bare supported:false with example_boards and nothing
+        to explain it. The card now carries the same reason the refusal does.
+        """
+        reply = await self.begin()
+        card = {c['name']: c for c in reply['ced_candidates']}['beta_pcie']
+        self.assertIs(card['supported'], False)
+        self.assertEqual(card['example_boards'], ['vck190', 'vpk120'])
+        self.assertIn('Does not support ' + self.session.targets[0]['name'] + ';', card['reason'])
+        self.assertIn('example boards are vck190, vpk120', card['reason'])
 
     async def test_unsupported_and_unavailable_designs_are_refused_without_creating_anything(self):
         await self.begin()
@@ -320,11 +396,26 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         expected = dict(ced='beta_pcie', phase1_options={}, phase2_status='not_needed', full=False)
         self.assertEqual(reply['report'], expected)
         final = await self.session.request(dict(op='finish'))
-        self.assertEqual(final['report'], expected)
+        # finish keeps the refusal's values and adds what to do about the unresolved row.
+        self.assertEqual(final['report'], dict(expected, next_step='r1: ' + ced_session.NEXT_STEPS['base_unsupported_on_target'] + '.'))
+        self.assertEqual(final['requirements'][0]['category'], 'base_unsupported_on_target')
 
     async def choose_alpha(self):
         await self.begin()
         return await self.session.request(dict(op='choose_ced', name='alpha_preset'))
+
+    async def test_a_design_fetched_at_choice_is_loaded_with_the_templates_it_instantiates(self):
+        class TemplateMirror(FakeMirror):
+            def templates(self, rel):
+                return ['ced/Xilinx/IPI/Beta_PCIe'] if rel == 'ced/Xilinx/IPI/Alpha_Presets' else []
+        ced_session.Mirror = TemplateMirror
+        await self.begin()
+        self.session.preloaded.clear()
+        await self.session.request(dict(op='choose_ced', name='alpha_preset'))
+        repo = self.root / 'ced-picks' / 'alpha_preset'
+        self.assertTrue((repo / 'Alpha_Presets' / 'init.tcl').is_file())
+        self.assertTrue((repo / 'Xilinx/IPI/Beta_PCIe' / 'init.tcl').is_file())
+        self.assertIn('[cedcfg::load_repo ' + atom(repo) + ']', self.session.calls)
 
     async def test_options_come_from_vivados_evaluated_view(self):
         reply = await self.choose_alpha()
@@ -433,6 +524,129 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         final = await self.session.request(dict(op='finish'))
         self.assertEqual(final['report']['phase1_options'],
                          {'Preset': 'Application_Processor', 'Include_DDR': 'false'})
+
+    VEK385 = dict(kind='board', name='xilinx.com:vek385:part0:1.0', board='vek385', display='VEK385 Evaluation Platform',
+                  part='xc2ve3858-ssva2112-2LP-e-S')
+    # The issue's four requirements, word for word; r4 is the task clause cut at "(HLS".
+    ISSUE_2169 = ['Vitis extensible platform', 'MIPI input for video', 'HDMI output for video',
+                  'The video will be processed on vitis kernels (HLS']
+
+    async def begin_on_vek385(self):
+        """The extensible platform exists, but only for other boards; a common platform builds here."""
+        ced_session.Mirror = Store2Mirror
+        s = self.session
+        s.targets = [self.VEK385]
+        s.live_support = {'xilinx.com:design:epsilon_ext:1.0': dict(present='1', supported='0', boards='vck190 vek280'),
+                          'xilinx.com:design:delta_base:3.0': dict(present='1', supported='1', boards='vek385 vck190'),
+                          'xilinx.com:design:beta_pcie:2.0': dict(present='1', supported='0', boards='vck190 vpk120')}
+        reply = await s.request(dict(op='begin', target='vek385', requirements=self.ISSUE_2169,
+                                     task='I want to create a Vitis based design where the platform has MIPI input and '
+                                          'HDMI output for video. The video will be processed on vitis kernels (HLS'))
+        self.assertEqual(list(s.requirements.values()), self.ISSUE_2169)
+        return reply
+
+    async def test_finish_without_a_design_says_per_requirement_which_gap_is_fixable(self):
+        """#2169: finish with no design chosen marked all four rows a bare unresolved.
+
+        r1 is a base design that exists for other boards, r2 and r3 are features
+        no design has, and r4 is a system outcome; each needs its own category.
+        """
+        reply = await self.begin_on_vek385()
+        cards = {c['name']: c for c in reply['ced_candidates']}
+        self.assertIs(cards['epsilon_ext']['supported'], False)
+        final = await self.session.request(dict(op='finish'))
+        self.assertIsNone(final['ced'])
+        self.assertIsNone(final['report']['ced'])
+        rows = {r['id']: r for r in final['requirements']}
+        self.assertEqual({rid: (r['status'], r['category']) for rid, r in rows.items()},
+                         dict(r1=('unresolved', 'base_unsupported_on_target'), r2=('unresolved', 'no_ced_provides_this'),
+                              r3=('unresolved', 'no_ced_provides_this'), r4=('unresolved', 'not_a_ced_setting')))
+        self.assertIn('Epsilon Extensible Platform', rows['r1']['reason'])
+        self.assertIn('does not support vek385', rows['r1']['reason'])
+        self.assertIn('vck190, vek280', rows['r1']['reason'])
+        for rid in ('r2', 'r3', 'r4'):
+            self.assertNotIn('Epsilon', rows[rid]['reason'])
+        next_step = final['report']['next_step']
+        self.assertIn('r1: the design that covers it builds only on other boards', next_step)
+        self.assertIn('r2, r3: no example design provides it', next_step)
+        self.assertIn('vivado-spec-generator', next_step)
+        self.assertIn('r4: a software or system outcome', next_step)
+        self.assertEqual(len(next_step.splitlines()), 1)
+        self.assertEqual(next_step.count(';'), 2, 'one clause per category')
+
+    async def test_a_refused_design_lends_its_category_only_to_requirements_it_covers(self):
+        """A refusal of one design must not relabel features that design never had."""
+        await self.begin_on_vek385()
+        reply = await self.session.request(dict(op='choose_ced', name='Beta PCIe Endpoint'))
+        self.assertEqual(reply['refused'], 'Beta PCIe Endpoint')
+        final = await self.session.request(dict(op='finish'))
+        self.assertEqual(final['report']['ced'], 'beta_pcie')
+        rows = {r['id']: r for r in final['requirements']}
+        self.assertEqual([rows[r]['category'] for r in ('r1', 'r2', 'r3', 'r4')],
+                         ['base_unsupported_on_target', 'no_ced_provides_this', 'no_ced_provides_this', 'not_a_ced_setting'])
+        self.assertIn('Epsilon Extensible Platform', rows['r1']['reason'])
+        self.assertFalse(any('Beta' in rows[r]['reason'] for r in rows))
+
+        s = self.session = self.new_session(fresh=True)
+        await self.begin_on_vek385()
+        await s.request(dict(op='choose_ced', name='Epsilon Extensible Platform'))
+        rows = {r['id']: r for r in (await s.request(dict(op='finish')))['requirements']}
+        self.assertEqual([rows[r]['category'] for r in ('r1', 'r2', 'r3', 'r4')],
+                         ['base_unsupported_on_target', 'no_ced_provides_this', 'no_ced_provides_this', 'not_a_ced_setting'])
+
+    async def test_finish_without_a_design_names_a_supported_or_uninstalled_one_that_covers_it(self):
+        await self.begin()
+        rows = (await self.session.request(dict(op='finish')))['requirements']
+        self.assertEqual(rows[0]['category'], 'supported_design_not_chosen')
+        self.assertIn('Alpha Processor Presets builds on zcu102', rows[0]['reason'])
+
+        s = self.session = self.new_session(fresh=True)
+        await s.request(dict(op='begin', task='Gamma waveform generator on the ZCU102.', target='zcu102',
+                             requirements=['Gamma waveform generator']))
+        rows = (await s.request(dict(op='finish')))['requirements']
+        self.assertEqual(rows[0]['category'], 'design_not_installed')
+        self.assertIn('Gamma Waveform Generator', rows[0]['reason'])
+
+    async def test_an_unmapped_requirement_of_a_chosen_design_is_not_mapped(self):
+        await self.begin(['processor preset', 'UART at 9600 baud'])
+        await self.session.request(dict(op='choose_ced', name='alpha_preset'))
+        await self.session.request(dict(op='set_options', selections=[dict(requirement_id='r1', option_id='o1', value='Microcontroller')]))
+        await self.session.request(dict(op='instantiate'))
+        await self.session.request(dict(op='instantiate'))
+        rows = (await self.session.request(dict(op='finish')))['requirements']
+        self.assertEqual((rows[1]['category'], rows[0].get('category')), ('not_mapped', None))
+        self.assertIn('Alpha Processor Presets was chosen', rows[1]['reason'])
+
+    async def test_a_deferred_requirement_phase2_never_reached_is_phase2_incomplete(self):
+        s = self.session
+        await self.begin(['processor preset', 'UART at 9600 baud'])
+        await s.request(dict(op='choose_ced', name='alpha_preset'))
+        await s.request(dict(op='waive', requirement_id='r1', reason='default preset'))
+        await s.request(dict(op='defer', requirement_ids=['r2']))
+        await s.request(dict(op='instantiate'))
+        final = await s.request(dict(op='finish'))
+        self.assertEqual(final['requirements'][1]['category'], 'phase2_incomplete')
+        self.assertIn('never assigned to a generated cell', final['requirements'][1]['reason'])
+        self.assertIn('r2: complete its Phase 2', final['report']['next_step'])
+
+    async def test_an_option_the_design_vetoed_is_reported_as_vetoed(self):
+        s = self.session
+        await self.choose_alpha()
+        s.writes = [['Preset.VALUE', 'Application_Processor', 'Microcontroller', 'update_0']]
+        await s.request(dict(op='set_options', selections=[dict(requirement_id='r1', option_id='o1', value='Application_Processor')]))
+        await s.request(dict(op='instantiate'))
+        row = (await s.request(dict(op='finish')))['requirements'][0]
+        self.assertEqual(row['category'], 'option_vetoed_by_design')
+        self.assertIn('rejected Preset=Application_Processor and kept Microcontroller', row['reason'])
+
+    async def test_a_full_result_has_no_next_step(self):
+        await self.choose_alpha()
+        await self.session.request(dict(op='set_options', selections=[dict(requirement_id='r1', option_id='o1', value='Application_Processor')]))
+        await self.session.request(dict(op='instantiate'))
+        final = await self.session.request(dict(op='finish'))
+        self.assertTrue(final['full'])
+        self.assertNotIn('next_step', final['report'])
+        self.assertNotIn('category', final['requirements'][0])
 
     async def test_unmapped_requirements_pause_instantiate_once_then_stay_unresolved(self):
         await self.begin(['processor preset', 'UART at 9600 baud'])
@@ -895,7 +1109,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reply['next_op'], reply['requested_design'], reply['report']), ('finish', 'Beta PCIe Endpoint', expected))
         self.assertEqual(reply['example_boards'], ['vck190', 'vpk120'])
         final = await self.session.request(dict(op='finish'))
-        self.assertEqual(final['report'], expected)
+        self.assertEqual(final['report'], dict(expected, next_step='r1: ' + ced_session.NEXT_STEPS['base_unsupported_on_target'] + '.'))
+        self.assertIn('Beta PCIe Endpoint covers this, but it does not support zcu102', final['requirements'][0]['reason'])
         self.assertFalse(any(c.startswith('[cedcfg::options') for c in self.session.calls))
         # A request naming a design that builds here gets the ordinary cards.
         s = Session(Guard(self.root), None, 'sid', str(self.root / 'work/.vivado-ai/native.log'))

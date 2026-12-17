@@ -1,10 +1,15 @@
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+
 # Function index: vivado-ip-configurator
 
 Generated from the code by `vivado-ipi-assembler/tests/support/build_function_index.py`;
 do not edit by hand. This is the complete list of what this skill can call. Read it
 instead of `lib/*.tcl` or `scripts/*.py`: the source adds nothing a caller needs.
 
-## Tcl helpers: `ipcfg::` (97)
+## Tcl helpers: `ipcfg::` (99)
 
 Load the library in the Vivado session first. `ipcfg::help <word>` prints the same entry live.
 
@@ -86,6 +91,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipcfg::create_cell_cfg vlnv cell d`
   Single-call create + configure (perf) Creates and parameterizes in ONE call via the create_bd_cell -set_param fast
   ok: SUCCESS:created+configured   fail: CONFIGURE_FAIL
+- `ipcfg::describe_params cell query ?limit=4?`
+  Find a cell's CONFIG parameters from requirement words, through the release database (Vivado 2026.2+). cell: a BD cell in the open design; query: the requiremen
+  ok: DESCRIBE:LIVE DESCRIBE:NONE DESCRIBE:OK   fail: DESCRIBE_FAIL
 - `ipcfg::dict_find file keyword`
   keyword search ACROSS dict sub-keys (the discover_params of nested dicts) This is the call that answers "what is the PCIe port-type key actually called".
   ok: DF: DF:none
@@ -221,6 +229,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipcfg::resolve_vlnv hint`
   catalog-grounded IP identity (IP names change between releases) `vlnv_ok` only validates a VLNV you already picked, so it cannot rescue a name
   ok: VLNV: VLNV_CANDIDATES: VLNV_NONE:
+- `ipcfg::restore_board ?cell={}?`
+  write back board sub-keys Vivado dropped on its own; ipiasm calls it after NoC resizes and at checkpoints Measured on axi_noc2 (Vivado 2026.2, RAVE2 LPDDR5): af
+  ok: BOARD:intact BOARD:restored   fail: BOARD_FAIL
 - `ipcfg::restore_part orig ?force=0?`
   Guarded in the mirror image of ensure_part: restoring a part that cannot support a cell built on the swapped part silently DROPS that cell. The IP you
   ok: NOSWAP: RESTORED: WARN:RESTORE_BLOCKED

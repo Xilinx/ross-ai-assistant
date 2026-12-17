@@ -1,4 +1,8 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
+
 # Tiling and DMA configuration
 
 AI Engines have the capability to process very large amounts of data despite a limited memory, thanks to their parallelism. The key to programming the AIEs to obtain performance is to make sure each AIE core is efficiently used. A single operator is able to be distributed over several AIE cores at once; one then needs to partition the operator's work so that each core can work in parallel, under the constraints posed by the limited memory capacity of the AIE cores and the architecture's data movement abilities.
@@ -45,12 +49,14 @@ This documentation will walk you through both of the above steps.
   - [Interface and provided information](#interface-and-provided-information)
     - [The `getTiling()` function](#the-gettiling-function)
     - [Obtaining ONNX tensor shapes in the tiling script](#obtaining-onnx-tensor-shapes-in-the-tiling-script)
+    - [Declaring L3 padding from the tiling script](#declaring-l3-padding-from-the-tiling-script)
     - [Using ONNX attributes in the tiling script](#using-onnx-attributes-in-the-tiling-script)
   - [Buffer definition](#buffer-definition)
     - [External buffers](#external-buffers)
     - [AIE buffers](#aie-buffers)
   - [Buffer tiling and traversal order transformation](#buffer-tiling-and-traversal-order-transformation)
   - [Kernel, number of calls and parameters](#kernel-number-of-calls-and-parameters)
+  - [Overlay channels and dump](#overlay-channels-and-dump)
   - [Data Movement Setters](#data-movement-setters)
     - [L3 <-> L2 transfers: `set_l3_to_l2_transfer`, `set_l2_to_l3_transfer`](#l3---l2-transfers-set_l3_to_l2_transfer-set_l2_to_l3_transfer)
     - [L2 -> L1 transfers: `set_l2_to_l1_transfer`](#l2---l1-transfers-set_l2_to_l1_transfer)
@@ -662,24 +668,27 @@ Let's write a script that configures the DMA transfers based on the information 
     spu = tiling[0][0]
 ```
 
-* Get the `L_in` and `K` parameters, as well as `L_out` (length of the output). We get *padded* tensors (the compiler pads the innermost ONNX dim to a 32-bit boundary), and check the consistency of the input and output lengths:
+* Get the `L_in` and `K` parameters, as well as `L_out` (length of the output). We get *padded* tensors (the script pads the innermost ONNX dim to a 32-bit boundary) through the call to `setExtendEnd`, and check the consistency of the input and output lengths:
+
 ```py
-    (L_in,) = ifm.getPaddedShape()
-    (K,) = wts.getPaddedShape()
-    (L_out,) = ofm.getPaddedShape()
-    # K = K_padded. K_padded is always even (innermost ONNX dim is rounded
-    # up to a 32-bit boundary, which for bfloat16 means pairs of elements), so
-    # `K` is also even and `4*T + K` is even -> per-core IO buffers
+    # bf16 DMA bursts are 32-bit granular: round L_in up to even (4103 -> 4104).
+    # Must come before the first ifm.getTensorVar().
+    # The tensors have the ONNX Conv layout [1, 1, length].
+    L_in_onnx = ifm.getShape()[-1]
+    ifm.setExtendEnd([0, 0, (-L_in_onnx) % 2])
+
+    L_in = ifm.getPaddedShape()[-1]
+    K = wts.getPaddedShape()[-1]
+    L_out = ofm.getPaddedShape()[-1]
+    # `K` is even in this model, so `4*T + K` is even -> per-core IO buffers
     # satisfy the aiecompiler 4-byte total-size constraint. We need at least
-    # K - 1 K elements for the convolution; one extra trailing element is
+    # K - 1 elements for the convolution; one extra trailing element is
     # transferred but unused by the kernel.
-    K = K
     assert K % 2 == 0, f"K must be even for bf16 4-byte alignment (got {K})"
 
     # The last DDR window ends at (calls_per_wts - 1) * (N_CORES * T) +
-    # (N_CORES * T + K) == L_out + K. Make sure the padded IFM is big
-    # enough to back that read; the compiler's auto-padding usually provides
-    # the missing bytes (e.g. L_in = 4103 -> padded 4104 covers a K of 8).
+    # (N_CORES * T + K) == L_out + K. The padding declared above makes the
+    # IFM big enough to back that read (4103 -> 4104 covers a K of 8).
     assert L_in >= L_out + K, (
         f"Padded L_in ({L_in}) must be >= L_out + K "
         f"({L_out} + {K} = {L_out + K}) so the last IFM window fits"
@@ -703,6 +712,23 @@ Let's write a script that configures the DMA transfers based on the information 
     # can remain live for the entire computation.
     calls_per_wts = NT // N_CORES
 ```
+
+* Determine the channels that exist on the overlay for use, and where the L2 buffers may be placed.
+```py
+    print(tiling)
+```
+This will upon compilation produce information on which L3->L2, L2->L1, L1->L2 and L2->L3 channels exist, and therecore constrain the placement of L2 buffers.
+```
+L3->L2[shim=(col=0, row=0, port=0), mem=(col=0, row=0, port=0)] # we can place the target buffer in columns 0, 1
+[...]
+L3->L2[shim=(col=1, row=0, port=0), mem=(col=2, row=0, port=2)] # we can place the target buffer in columns 1, 2, 3
+[...]
+L2->L1[mem=(col=1, row=0, port=0), cores=[(col=0, row=0, port=0), (col=0, row=1, port=0), (col=0, row=2, port=0), (col=0, row=3, port=0)]] # distribution on column 0
+[...]
+L2->L1[mem=(col=3, row=0, port=0), cores=[(col=0, row=0, port=1), (col=1, row=0, port=1), (col=2, row=0, port=1), (col=3, row=0, port=1)]] # distribution on row 0
+[...]
+```
+  Out of the above information, we can place the `ifm` buffer `wts` respectively in memory tiles 0 and 3: L2->L1 channels start from thse memory tiles and L3->L2 channels allow to target these tiles.
 
 * Create the L2 (memtile) buffers (see [Buffer definition](#buffer-definition)):
   * `ifm` is placed in tile MT(0) for column-wise distribution to L1; it is double-buffered and sized for 16 tiles;
@@ -759,6 +785,8 @@ Let's write a script that configures the DMA transfers based on the information 
   This is done using the `Tile` function (see [Buffer tiling and traversal order transformation](#buffer-tiling-and-traversal-order-transformation)).
   Note that only `T + K - 1` elements are used by the kernel, but the transfer needs to be a multiple of 32 bits; having asserted that `K` is even, we need to transfer one extra element.
   * The WTS is transferred in full once.
+  Note that since the data accessed here does not depend on the stamp, it is possible to transfer it by broadcasting to all stamps at the same time and save bandwidth.
+  The broadcast channels bear the `is_broadcast` property and are marked `broadcast` when printed.
   * The OFM L2 is reshaped from `[OVERLAY_COLS, OVERLAY_ROWS, T]` down to a flat `N_CORES * T`-element block before being written back to DDR:
 ```py
     # Get a DDR channel targeting MT(0)
@@ -775,8 +803,8 @@ Let's write a script that configures the DMA transfers based on the information 
         ifm_l2,
     )
 
-    # Get a DDR channel targeting MT(3)
-    wts_l3_l2 = [ch for ch in spu.get_l3_to_l2_channels() if ch.mem_tile_port.tile_col == 3][0]
+    # Get a DDR channel targeting MT(3). Since we're transferring the whole weights, do so via broadcast to all stamps
+    wts_l3_l2 = [ch for ch in spu.get_l3_to_l2_channels() if ch.mem_tile_port.tile_col == 3 and ch.is_broadcast][0]
 
     # The whole (padded) WTS is transferred once and reused.
     spu.set_l3_to_l2_transfer(wts_l3_l2, wts.getTensorVar(), wts_l2)
@@ -950,7 +978,7 @@ The compute floor for the same op: a 1x1 conv is `Cout * Cin` MACs per pixel, so
 `384 * 384 * 32 * 32` ~= **151 M MACs** (the Add and ReLU add one elementwise pass
 each over 393 K elements -- negligible). On one 4x4 stamp at 512 bf16 MACs per
 cycle per core (one `aie::mmul<8,8,8>` issue; see
-[the conv2d tutorial](/docs/30_custom_ops/tutorial/conv2d/conv3x3_int8_2stamp)), that is
+the conv2d tutorial `tutorial/conv2d/conv3x3_int8_2stamp`), that is
 `151e6 / (512 * 16)` ~= 18.4 K cycles, i.e. **~15 us** at a 1.25 GHz core clock.
 
 Compute is therefore ~10x cheaper than the transfers, so the op is DMA-bound: in
@@ -1244,7 +1272,7 @@ This `spu` is the object that configures the data transfers and the kernel.
 
 ##### Obtaining ONNX tensor shapes in the tiling script
 
-The compiler automatically aligns the innermost dimension of the ONNX tensors to 32 bits. It is possible to obtain the original ONNX model shape using `modelShape` for operands and result:
+An operand or result carries three shapes: the shape in the ONNX model (`modelShape`), that shape permuted into the DDR layout (`getShape()`), and the DDR shape including L3 padding (`getPaddedShape()`). The last two differ when the compiler padded a vectorized dimension up to its vectorization factor, or when the script declared padding itself.
 
 **Example:**
 ```python
@@ -1255,6 +1283,27 @@ The compiler automatically aligns the innermost dimension of the ONNX tensors to
     # The DDR padded shape is [H+2, C+3, N, W].
     ddrShape = operand.getPaddedShape()
 ```
+
+##### Declaring L3 padding from the tiling script
+
+The compiler pads L3 tensors only if vectorization is specified, then the vectorized dimension will be padded up to the nearest multiple of the vector size; you can set padding beyond that using the tiling script.
+
+Inserting padding through the compiler allows the custom op to match the DDR data layout of its producers and consumers thus, removing unecessary data movement specific to the custom op. This must be used with care. For padding that is specific to the custom op (e.g. to vectorization) padding in L2 or on the kernel itself is prefered versus introducing extra data movement and unecessary roundtrips to the DDR.
+
+Declare L3 padding with `setExtendEnd()` (pad at the end of a dimension) or `setExtendBefore()` (pad at the start), on an operand or a result, in DDR layout dimension order:
+
+```python
+    # One value per dimension...
+    ifm.setExtendEnd([0, 0, 0, 4])
+    # ... or a single dimension by index.
+    ifm.setExtendEnd(3, 4)
+```
+
+The declared padding is added on top of what the compiler already applied and is reflected in `getPaddedShape()`. `setExtendBefore()`/`setExtendEnd()` relies on the compiler own data transformation kernels and missing implementations are considered compiler bugs.
+
+**Ordering constraint:** these setters must be called *before* `getTensorVar()` on the same operand or result; calling them afterwards raises an error. Put them at the top of `getTiling()`.
+
+The conv1d tutorial `tutorial/conv1d/0_distributed` is a worked example: its IFM is `[1, 1, 4103]` `bfloat16` and the tiling needs an even length on the innermost dimension, so it declares the missing element itself.
 
 ##### Using ONNX attributes in the tiling script
 
@@ -1337,6 +1386,8 @@ Buffers located within the AIE are to be created in memory tiles (L2) and AIE co
   * Buffers whose contents are distributed to L1 across columns must be placed in mem tile 0, 1, or 2.
   * Buffers whose contents are distributed to L1 across rows must be placed in mem tile 2, or 3.
   * Buffers used for L1 to L2 transfers must be placed in mem tile 0, 1, or 2.
+  * Buffers must be placed so that every mem tile DMA channel can access them: ports 0-3 reach their own mem tile and their immediate neighbours, ports 4 and up only their own mem tile.
+  * Buffers shared by two phases take an absolute mem tile column rather than one relative to the stamp, so on a multi-stamp op stamp `s` must place its copy in mem tile `4 * s + mt` (4 mem tiles per stamp on the `aie2_6x4x4` overlays).
 * Capacity and layout:
   * Each overlay column has one L2 mem tile of size 512 KB.
   * L2 buffers can be up to 1 MB; such buffers span the current and the next column of mem tiles.
@@ -1419,7 +1470,7 @@ l2_var.setTemporalIterations(128)
   * for manual placement, use the `tensor_expr.TensorVar.make(locations, shape, type)` constructor,
   * for automatic placement, use the `tensor_expr.TensorVar.make(shape, type, buffering)` constructor.
 * **Single/double-buffering**: both single- and double-buffering are supported. This must be specified:
-  * if manually placing the buffers, by the number of provided addresses in the `locations` argument (1 for single-buffering, 2 for double-buffering),
+  * if manually placing the buffers, by the number of provided addresses in the `locations` argument (1 for single-buffering, 2 for double-buffering; an L1 buffer with more is rejected at compile time),
   * if using automatic placement, by selecting a strategy (`tensor_expr.BufferingStrategy.SingleBuffered`, `tensor_expr.BufferingStrategy.DoubleBuffered`).
 
 ```python
@@ -1575,6 +1626,44 @@ const uint32_t (&layer_params)[nb_lp_params]) {
 }
 ```
 
+#### Overlay channels and dump
+
+To see which channels the overlay provides, print the `tiling` object at the start of `getTiling()`; the dump appears in the compiler's standard output (see [Using Python printout](#using-python-printout)):
+
+```python
+def getTiling(opInterface: tensor_expr.OperatorInfo, tiling: tensor_expr.AieConfig):
+    print(tiling)
+    # ... configure tiling ...
+```
+
+In the printout will appear every channel you can use from the AIE:
+
+```
+# L3 -> L2 channels
+L3->L2[shim=(col=0, row=0, port=0), mem=(col=0, row=0, port=0)]
+L3->L2[shim=(col=0, row=0, port=1), mem=(col=0, row=0, port=1)]
+[...]
+# L3 -> L2 broadcast channels, marked with "broadcast"
+L3->L2[shim=(col=7, row=0, port=0), mem=(col=3, row=0, port=0), broadcast]
+L3->L2[shim=(col=11, row=0, port=0), mem=(col=3, row=0, port=1), broadcast]
+[...]
+# L2 -> L1 channels (one-to-many)
+L2->L1[mem=(col=1, row=0, port=0), cores=[(col=0, row=0, port=0), (col=0, row=1, port=0), (col=0, row=2, port=0), (col=0, row=3, port=0)]]
+L2->L1[mem=(col=1, row=0, port=1), cores=[(col=1, row=0, port=0), (col=1, row=1, port=0), (col=1, row=2, port=0), (col=1, row=3, port=0)]]
+[...]
+# L1 -> L2 channels (many-to-one)
+L1->L2[cores=[(col=0, row=0, port=0), (col=0, row=1, port=0), (col=0, row=2, port=0), (col=0, row=3, port=0)], mem=(col=1, row=0, port=0)]
+L1->L2[cores=[(col=1, row=0, port=0), (col=1, row=1, port=0), (col=1, row=2, port=0), (col=1, row=3, port=0)], mem=(col=1, row=0, port=1)]
+[...]
+# L2 -> L3 channels
+L2->L3[mem=(col=0, row=0, port=0), shim=(col=0, row=0, port=0)]
+[...]
+```
+
+**L3->L2 broadcast:** L3 to L2 transfers may happen over two types of channels: unicast channels, where the data in L3 is read once for each channel it is transferred on; and broadcast channels, where the data is read only once and sent over to all target tiles at the same time. This reduces the DDR traffic, but is only applicable when the same input is used across a parallel dimension distributed over the AIE grid. You should **favor broadcast** over unicast when it is relevant to do so.
+
+**Memory tile placement:** These channels constrain where you can place L2 buffers so as to use them how you need (e.g., distribute their contents to L1 over rows): the `mem` entries designate which L2 tile is used and on which port. Check [AIE topology and VAIML overlay](#aie-topology-and-vaiml-overlay) for information specific to your architecture.
+
 #### Data Movement Setters
 
 The data movement setters configure the overlay's DMA channels (see [AIE topology and VAIML overlay](#aie-topology-and-vaiml-overlay)).
@@ -1599,7 +1688,7 @@ Example:
     ifm, wts, ofm = opInterface
     # Obtain L3 to L2 channels: for the ifm parameter, select tile 0; for the wts, select tile 3
     ifm_l3_l2_ch = [ch for ch in spu.get_l3_to_l2_channels() if ch.mem_tile_port.tile_col == 0][0]
-    wts_l3_l2_ch = [ch for ch in spu.get_l3_to_l2_channels() if ch.mem_tile_port.tile_col == 3][0]
+    wts_l3_l2_ch = [ch for ch in spu.get_l3_to_l2_channels() if ch.mem_tile_port.tile_col == 3 and not ch.is_broadcast][0]
 
     spu.set_l3_to_l2_transfer(ifm_l3_l2_ch, ifm.getTensorVar().TileBy([8*4*4]), ifm_l2_var)
     spu.set_l3_to_l2_transfer(wts_l3_l2_ch, wts.getTensorVar(), wts_l2_var)
@@ -1610,6 +1699,45 @@ Example:
 ```
 
 **Remark:** Only a single buffer access pattern (`TensorExpr`) on both the read and write sides is supported.
+
+**Using broadcast channels**. On some overlays like `aie2_6x4x4`, broadcast channels are exposed, which will send the same data to all stamps at the same time.
+This can help save a lot of memory traffic caused for instance by redundant transfers (for instance constant weights).
+An example of using broadcast channels is provided in the `mul/6_broadcast_6stamp` tutorial.
+
+These channels are marked with a `broadcast` indicator in their printout:
+
+```py
+> print(spu.get_l3_to_l2_channels())
+[...]
+L3->L2[shim=(col=7, row=0, port=0), mem=(col=3, row=0, port=0), broadcast]
+L3->L2[shim=(col=11, row=0, port=0), mem=(col=3, row=0, port=1), broadcast]
+L3->L2[shim=(col=19, row=0, port=0), mem=(col=3, row=0, port=2), broadcast]
+L3->L2[shim=(col=23, row=0, port=0), mem=(col=3, row=0, port=3), broadcast]
+```
+
+You can use them like any other channel: configure the L3 side for reading and the L2 side for writing.
+Since these are broadcast channels, the L3 side will only be configured once. You must use the same access pattern on all uses of that channel.
+
+```py
+    # Get a broadcast channel for the weights transfer
+    wts_l3_l2_ch = [ch for ch in spu.get_l3_to_l2_channels() if ch.mem_tile_port.tile_col == 3 and ch.is_broadcast][0]
+    spu.set_l3_to_l2_transfer(wts_l3_l2_ch, wts.getTensorVar(), wts_l2_var)
+```
+
+**Multi-phase and broadcast**: Since a broadcast covers the entire AIE array (all stamps), and phases are specific to each stamp, the compiler needs to know which phases use the same broadcast data.
+
+By default, a phase is in no group. If every stamp has a single phase, the phases using a broadcast are grouped automatically in one single group.
+Otherwise, you must group the phases that use the same broadcast data with `AieConfig.group()`, for instance to group the second phase of every stamp:
+```py
+tiling.group(*[stamp[1] for stamp in tiling])
+```
+
+A phase can only be in one group, and a group cannot hold two phases of the same stamp.
+The compilation fails if a phase using a broadcast is in no group, or if the groups do not match the broadcasts (each broadcast must write all its targets within one group).
+
+**Remarks:**
+* If you use a broadcast channel, you must consume the data from that channel on **all** stamps. You need to use the same L3 access pattern, but L2 write access patterns can differ.
+* Broadcasting is not available if using data parallelism (`dp_size` is set to a value greater than 1 in `vitisai_config.json`).
 
 ##### L2 -> L1 transfers: `set_l2_to_l1_transfer`
 
@@ -1772,14 +1900,25 @@ The following guidance complements the sections above.
 The DMA access granularity of the AI Engine is 32 bits. Therefore, `aiecompiler` rejects any IO buffer whose byte size is not a whole multiple of 4.
 For `bfloat16` buffers for instance, this means an **even element count** is required.
 
-Although the compiler auto-pads the innermost dimension of the ONNX operator input to a 32-bit boundary (see [Obtaining ONNX tensor shapes in the tiling script](#obtaining-onnx-tensor-shapes-in-the-tiling-script)), one still needs to make sure the accessed data is aligned to 32 bits per element.
-
 **Example:** aligning an L1 buffer to 32 bits
 ```python
 (K,) = wts.getPaddedShape()      # Channel WTS is of type bf16
 assert K % 2 == 0, "An even number of weights is required"
 ifm_l1_shape = [OVERLAY_ROWS * T + K - 1]   # Wrong: exact size, but not 32-bit aligned
 ifm_l1_shape = [OVERLAY_ROWS * T + K]       # Right: bigger than needed, 32-bit aligned
+```
+
+#### `'adf::address': The third parameter (offset value) should be 64-byte aligned` (aiecompiler 77-6653)
+
+The alignment is architecture dependent: on AIE2PS every `tensor_expr.Location`
+address (L1 and L2) must be a multiple of 64 bytes; other architectures may
+differ. An address computed from the sizes of the buffers before it (a pong
+after its ping, buffers packed back to back) breaks this when those sizes are
+not multiples of 64 B, e.g. 48 `bfloat16` elements = 96 B. Round such addresses
+up, and count the padding in the capacity checks:
+
+```python
+addr = prev_addr + -(-prev_bytes // 64) * 64   # not prev_addr + prev_bytes
 ```
 
 ### Compiler flags and environment variables
@@ -1820,7 +1959,7 @@ Example:
 #include <adf.h>
 
 namespace custom_ops {
-constexpr int mydomain_mynegate_0_lp_size = 1;
+constexpr int mydomain_mynegate_0_negate_kernel_lp_size = 1;
 
 struct mydomain_mynegate_0_params_t {
   std::vector<ml_adf_overlay_4x4::tiling_params_t> tiling_params;
@@ -1830,11 +1969,11 @@ struct mydomain_mynegate_0_params_t {
 namespace custom_ops {
 template <typename dtype_ifm_0, typename dtype_ofm_0>
 void negate_kernel(
-adf::input_buffer_conf<dtype_ifm_0, bpc_sync_0d> &__restrict ifm0, adf::output_buffer_conf<dtype_ofm_0, bpc_sync_0d> &__restrict ofm, const uint32_t (&layer_params)[mydomain_mynegate_0_lp_size]);
+adf::input_buffer_conf<dtype_ifm_0, bpc_sync_0d> &__restrict ifm0, adf::output_buffer_conf<dtype_ofm_0, bpc_sync_0d> &__restrict ofm, const uint32_t (&layer_params)[mydomain_mynegate_0_negate_kernel_lp_size]);
 
-// One class per stamp and per phase. Multi-stamp kernels will have several of these.
+// One class per phase. Multi-stamp or multi-phase kernels will have several of these.
 template <int stack_location, int stack_size, int heap_size>
-class mydomain_mynegate_0_stamp0_phase0 : public adf::graph {
+class mydomain_mynegate_0_phase0 : public adf::graph {
 public:
   // L2 variables. Check these match with the number of `TensorVar` in L2 you created and used (unused L2 variables in the Python script do not appear)
   adf::shared_buffer<bfloat16> shared_buffer_0;
@@ -1845,9 +1984,8 @@ public:
   pktorderedmerge<4> merge_3;
   adf::kernel mk[4][4];
 
-  mydomain_mynegate_0_stamp0_phase0(adf::external_buffer<bfloat16> &external_var_0, adf::external_buffer<bfloat16> &external_var_1) {
+  mydomain_mynegate_0_phase0(adf::external_buffer<bfloat16> &external_var_0, adf::external_buffer<bfloat16> &external_var_1) {
     using namespace adf;
-    const std::vector<uint32_t> lp_param = {128};
 
     // Internal shared buffers declaration
     // L2 variable for the IFM
@@ -1860,6 +1998,7 @@ public:
     adf::num_buffers(shared_buffer_1) = 1;
 
     // adf.compute -> kernels
+    const std::vector<uint32_t> lp_param_0 = {128}; // The layer params of this compute (one vector per compute)
     mk[0][0] = adf::kernel::create(negate_kernel<bfloat16, bfloat16>); // Name of your kernel and template parameters
     adf::source(mk[0][0]) = "/path/to/custom_op/custom_op.cpp";
     adf::repetition_count(mk[0][0]) = 1; // set_kernel_nb_calls sets this
@@ -1867,7 +2006,7 @@ public:
     adf::location<adf::kernel>(mk[0][0]) = adf::tile(0, 0);
     adf::async(mk[0][0].in[0]); // First argument of the kernel is async
     adf::async(mk[0][0].in[1]); // the last argument - designates `lp_params` - is always async.
-    adf::initial_value(mk[0][0].in[1]) = lp_param;
+    adf::initial_value(mk[0][0].in[1]) = lp_param_0;
     adf::async_repetition(mk[0][0].in[0]) = 2; // Kernel ratio for the first argument
     adf::location<adf::stack>(mk[0][0]) = {adf::address(0, 0, stack_location)};
     adf::stack_size(mk[0][0]) = stack_size;
@@ -1985,7 +2124,7 @@ public:
                                                             .tile_traversal = {}
                                                            })};
   }
-}; // class mydomain_mynegate_0_stamp0_phase0
+}; // class mydomain_mynegate_0_phase0
 } // namespace custom_ops
 
 namespace custom_ops {
@@ -1998,10 +2137,10 @@ class mydomain_mynegate_overlay : public adf::graph {
 public:
   using mydomain_mynegate_0_params_t = struct mydomain_mynegate_0_params_t;
 
-  mydomain_mynegate_0_stamp0_phase0<stack_location, stack_size, heap_size> stamp0_phase0;
+  mydomain_mynegate_0_phase0<stack_location, stack_size, heap_size> phase0;
 
   mydomain_mynegate_overlay(adf::external_buffer<dtype_var_0> &external_var_0, adf::external_buffer<dtype_var_1> &external_var_1, const mydomain_mynegate_0_params_t & /*params_t unused*/)
-      : stamp0_phase0(external_var_0, external_var_1) {
+      : phase0(external_var_0, external_var_1) {
  }
 };
 } // namespace custom_ops

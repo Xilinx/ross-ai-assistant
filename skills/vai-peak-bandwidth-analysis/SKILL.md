@@ -4,12 +4,15 @@ description: From L3 DDR DMA-channel profiling, judge compute- vs memory-bound e
   and recommend tiling / QoS changes, focused on the channels and operators with the
   most backpressure/starvation stall
 license: Apache-2.0 WITH LLVM-exception
-compatibility: Requires VitisAI 6.3+
+compatibility: Requires VitisAI 6.3+; requires AI Analyzer MCP server
 metadata:
-  version: 6.3.0
+  author: VAIML team
+  version: "6.4.0"
   stage: beta
 ---
+
 <!--
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 -->
 
@@ -30,9 +33,10 @@ raise channel utilization.
 ## Constraint: MCP tools only, no raw disk artifacts
 
 Use ONLY these MCP tools, all of which return computed/summarized results:
-`get_reports`, `get_timelines`, `get_performance_metrics`, `get_single_timing_dataframe`,
-`get_npu_summary`, `get_memory_map` (for per-buffer ping/pong double-buffer state), and
-(optionally, for exact per-channel/per-operator cycle counts) `get_summary_data`. Do NOT reach
+`get_reports`, `get_timelines`, `get_performance_summary`, `get_single_timing_dataframe`,
+`get_npu_summary`, and `get_memory_map` (for per-buffer ping/pong double-buffer state). Exact
+per-channel/per-operator cycle counts come from the same `get_performance_summary` call — its
+`bandwidth` DataFrame (see below), not a separate tool. Do NOT reach
 into raw on-disk files — no `get_vaiml_artifact`, `search_mlir`, `get_make_log`, or
 `get_spilling_reasons`. The spill **magnitude** you need is already in `get_npu_summary`
 (`l3_memory_allocation` → the `Spills` entry); you do not need the spilling CSV for this
@@ -73,7 +77,7 @@ analysis.
 
 ## Data sources and their shapes
 
-- **`get_performance_metrics` → `summary`** (one row). Aggregate (sum over all channels of a
+- **`get_performance_summary` → `summary`** (one row). Aggregate (sum over all channels of a
   direction) channel counters: `peak_read_total_ch_running_cycles`, `…_stall_cycles`,
   `…_backpressure_stall_cycles`, `…_starvation_stall_cycles`, and the `peak_write_total_ch_*`
   equivalents; plus `clock_freq_mhz`, `batch_count`, `total_gmacs`, `average_npu_time_usec`,
@@ -81,13 +85,15 @@ analysis.
   aggregate**, not a single channel.
   - **`operators`** table: per op-type `value_usec` (execution time), `count`, `percent`,
     `cycles_per_count`, `category` (npu / cpu / host_profiling).
-- **`get_single_timing_dataframe(folder, timeline=<NPU>, inference=0)`** — one row per operator
-  instance. Carries `Name`, `Type`, `Execution Time.μs` / `.Cycles`, and the per-op
+- **`get_single_timing_dataframe(folder, timeline=<NPU>, inference=<index>)`** — one row per operator
+  instance. On an NPU timeline `inference` is the `npu_index`: it starts above 0 when the trace
+  kept only the last inferences, and an untraced index fails with the valid indices in the error,
+  so retry with one of those. Carries `Name`, `Type`, `Execution Time.μs` / `.Cycles`, and the per-op
   min-throughput channel: `L3 Throughput Min Read.(MB/s)`,
   `L3 Throughput Min Read.Backpressure Stall (%)`, `L3 Throughput Min Read.Starvation Stall (%)`,
   `L3 Throughput Min Read.Column:Channel` (and the `L3 Throughput Min Write.*` set). This ties
   each operator to its worst channel with per-op stall % — the core of the compute/memory verdict
-  and the per-channel attribution, without needing `get_summary_data`. Large table: dump with
+  and the per-channel attribution, without needing the `bandwidth` frame. Large table: dump with
   `format="parquet"`/`csv` + `output_dir` and aggregate by `Type`; report totals and top-N.
 - **`get_npu_summary`** — `total_l3_allocated`, `total_l3_transfers`, `l3_memory_allocation`
   (per class: `Spills`, `Weights`, `IFM`, `OFM` with `size_in_bytes`), `gmacs_per_operator`
@@ -106,13 +112,19 @@ analysis.
   - Ping/pong and these buffers live at **L2** (memtile), so query `level="L2"`; L3 rows do not
     carry meaningful double-buffer state. Large table — dump with `format="parquet"`/`csv` +
     `output_dir` and aggregate/filter to the layers of interest (never dump raw rows).
-- **`get_summary_data` (optional, large)** — `data[].perModelCharts[].peakReadBwSummary` /
-  `peakWriteBwSummary`. Exact per-channel and per-operator cycle counts:
-  `chRunningCycles[]`, `chBackpressureStallCycles[]`, `chStreamStarvationStallCycles[]` (each a
-  `{name:"Column N Channel M", cycles}` list); the `totalCh{Running,Stall,Backpressure,Starvation}Cycles`
-  scalars (== the perf-metrics aggregates); and `operator{Running,Backpressure,StreamStarvation}StallCycles[]`
-  (per op-type `{name, cycles, elements}`). Use only when the user wants exact per-channel or
-  per-operator cycle counts; otherwise the timeline's per-op stall % is enough.
+- **`get_performance_summary` → `bandwidth`** — the same call's third DataFrame, **long format**,
+  one row per cycle counter. Exact per-channel and per-operator cycle counts live here. Columns:
+  `direction` (`read` / `write`), `scope` (`channel` = one DMA channel, `operator` = one operator
+  type, `total` = the whole direction), `metric` (`running`, `stall`, `backpressure`,
+  `starvation`, and `running_vs_stall` for `scope="total"` only), `name` (e.g.
+  `"Column N Channel M"` for a channel row, the op type for an operator row) and `cycles`.
+  So the per-channel read running cycles are the rows where
+  `direction=="read" & scope=="channel" & metric=="running"`, and the `scope=="total"` rows equal
+  the `peak_*_total_ch_*` scalars in `summary`. Filter it; never dump it whole. **The backend
+  emits either `stall` or the `backpressure`/`starvation` pair for a given scope, never both**, so
+  which metrics appear depends on the trace — check before assuming a split is available. The
+  frame is **empty** for runs without AIE-layer channel bandwidth profiling; in that case fall
+  back to the timeline's per-op stall %, which is enough for everything except exact cycle counts.
 
 ## Single-direction captures
 
@@ -125,8 +137,8 @@ a `write_*` folder). Never present the empty direction as "no stalls".
 ## Method
 
 1. **Locate the NPU timeline.** `get_reports` → `get_timelines(folder, report_id)` on the
-   HARDWARE/SIMULATED timing report; the NPU timeline is the non-`CPU` one (e.g. `vaiml_par_0/0`).
-2. **Channel-level throughput (from `get_performance_metrics.summary`).** For each captured
+   HARDWARE/SIMULATED timing report; the NPU timeline is the non-`CPU` one (e.g. `vaiml_par_0`).
+2. **Channel-level throughput (from `get_performance_summary.summary`).** For each captured
    direction compute utilization = `running/(running+stall)` and achieved BW = `peak ×
 utilization`. Report which cause dominates the stall: compare `…_backpressure_stall_cycles`
    vs `…_starvation_stall_cycles`, then translate to a **side** using the direction table above:
@@ -205,8 +217,7 @@ When near the platform bytes/sec cap (re-fetch ratio ≫ 1, MB/s near peak). Map
   cuts total L3 volume.
 - **Tiling — IFM re-reads** → fewer/larger tiles reduce conv halo overlap (usually a small pool).
 - **Operator fusion / L2 chaining** (distinct from tiling) → fuse producer→consumer so the
-  intermediate never spills to L3. Attacks the spill footprint at its source; the `vai-custom-op-candidates`
-  skill finds these fusion chains.
+  intermediate never spills to L3. Attacks the spill footprint at its source.
 - **Concat / pseudo-op elimination** → spills are often _forced_ by a successor that is a
   pseudo-op / L3-buffer node / templated graph. Removing or rewriting that boundary removes the
   forced spill (write + read).
@@ -237,7 +248,7 @@ When starvation is high but MB/s is well under peak (latency-limited, not satura
 
 ### C. Spread load across channels (fix imbalance, not arbitration)
 
-When the per-channel arrays (`get_summary_data`) or per-op `Column:Channel` show some channels
+When the per-channel `bandwidth` rows (`scope="channel"`) or per-op `Column:Channel` show some channels
 saturated while others sit idle.
 
 - **Channel / DMA load balancing** → distribute buffers/transfers across all 2R+2W channels per
@@ -281,8 +292,8 @@ When the L2 side is the limiter — **read backpressure** (L2 can't accept, writ
 For the **DDR-bound** case only — **read starvation** _or_ **write backpressure** (both = the L3
 DDR controller is the limiter).
 
-- Identify the low-utilization DDR-bound channels (timeline `Column:Channel` per op, or
-  `get_summary_data` per-channel arrays): read channels high in starvation, write channels high in
+- Identify the low-utilization DDR-bound channels (timeline `Column:Channel` per op, or the
+  `bandwidth` rows with `scope="channel"`): read channels high in starvation, write channels high in
   backpressure.
 - Raise the QoS priority/arbitration weight for those NPU-column channels in the Vitis embedded
   platform so the DDR controller serves them sooner (supplies reads / accepts writes faster).

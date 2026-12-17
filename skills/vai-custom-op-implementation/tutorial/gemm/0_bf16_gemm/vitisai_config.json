@@ -1,0 +1,36 @@
+{
+  "passes": [
+    {
+      "name": "vaiml_partition",
+      "plugin": "vaip-pass_vaiml_partition",
+      "vaiml_config": {
+        "device": "ve2",
+        "overlay": "aie2_6x4x4.yaml",
+        "keep_outputs": true,
+        "optimize_level": 2,
+        "enable_f32_to_bf16_conversion": true,
+        "logging_level": "info",
+        "experiment_features": [
+          "KeepOrphanNodes",
+          "RequireFullNPUOffload"
+        ],
+        "aiecompiler_args": "--compile-for-x86sim=true --x86sim-as-shared-library=true --custom-op-debug-info=true",
+        "runner_type": "x86sim",
+        "custom_ops_patterns": {
+          "post_frontend_mlir": [
+            "custom_op_gemm/custom_gemm_bias_match.pdll"
+          ]
+        }
+      }
+    }
+  ],
+  "target": "VAIML",
+  "targets": [
+    {
+      "name": "VAIML",
+      "pass": [
+        "vaiml_partition"
+      ]
+    }
+  ]
+}

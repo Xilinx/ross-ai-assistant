@@ -22,7 +22,7 @@ test -n "$XILINX_VITIS" && echo "XILINX_VITIS=$XILINX_VITIS" && which vivado && 
 > you launch the session from.
 
 > **Source it, then relaunch the session.** Sourcing `settings64` sets many
-> session-wide dependencies (`XILINX_VITIS`, `PATH`, `LD_LIBRARY_PATH`, etc.).
+> session-wide dependencies (`XILINX_VITIS`, `XILINX_VIVADO`, `PATH`, etc.).
 > Source it in your own shell and start the session from that shell so the
 > environment carries in.
 >
@@ -34,7 +34,7 @@ test -n "$XILINX_VITIS" && echo "XILINX_VITIS=$XILINX_VITIS" && which vivado && 
 The default simulator is Xilinx **xsim**, which ships with Vitis and needs no
 extra setup. To run with **questa**, **vcs**, **riviera**, or **xcelium**, that
 simulator must be **installed and licensed** on the host, and its **precompiled
-Xilinx simulation libraries** (`compile_simlib` / compxlib output) must already
+Xilinx simulation libraries** (`compile_simlib` output) must already
 exist for that simulator **and version**.
 
 The skill does **not** locate, derive, or hardcode any of these paths — you supply

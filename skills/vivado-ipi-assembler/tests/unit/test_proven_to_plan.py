@@ -236,6 +236,14 @@ class ProvenToPlanTests(unittest.TestCase):
             merged["cells"][0]["requested"]["CONFIG.CMN_NUM_LANES"] = "2"
             path.write_text(json.dumps(merged))
 
+        def edit_cell_and_rehash_file(plan):
+            # A hand edit that also refreshes the file-level hash in the plan still breaks the cell hash.
+            path = self.dir / "proven_ip_config.json"
+            merged = json.loads(path.read_text())
+            merged["cells"][0]["requested"]["CONFIG.CMN_NUM_LANES"] = "2"
+            path.write_text(json.dumps(merged))
+            plan["proven_ip_config"]["sha256"] = proven.canonical_sha256(merged)
+
         def edit_embedded(plan):
             plan["proven_ip_config"]["cells"][0]["requested"] = {"CONFIG.CMN_NUM_LANES": "2"}
 
@@ -245,7 +253,9 @@ class ProvenToPlanTests(unittest.TestCase):
         cases = {"verbatim": edit_value, "different proof": edit_sha, "without provenance": unprovenanced_create,
                  "no provenanced ipiasm::check_cell_config": drop_check,
                  "does not reference it": drop_reference, "changed since": edit_file,
+                 "edited after merge": edit_cell_and_rehash_file,
                  "disagree with": edit_embedded, "{path, sha256, cells}": drop_embedded}
+        edited_proof = {"verbatim", "different proof", "edited after merge", "disagree with"}
         for why, mutate in cases.items():
             with self.subTest(why=why):
                 plan = self.proven_plan()
@@ -254,6 +264,75 @@ class ProvenToPlanTests(unittest.TestCase):
                     compiler.check_proven_provenance(plan, self.dir)
                 self.assertIn("PROVEN_CONFIG_FAIL:", str(caught.exception))
                 self.assertIn(why, str(caught.exception))
+                if why in edited_proof:
+                    message = str(caught.exception)
+                    self.assertIn("do not edit proven_ip_config.json or the proven ops by hand", message)
+                    self.assertIn("re-export it with ipcfg::export_proven to a new fragment name", message)
+                    self.assertIn("python3 scripts/proven_to_plan.py --fragments", message)
+                    self.assertIn("--merged <out>/proven_ip_config.json", message)
+                    self.assertIn("--template <out>/assembly_plan.template.json", message)
+
+    def test_hand_edited_merged_file_names_the_rerun(self):
+        plan = self.proven_plan()
+        path = self.dir / "proven_ip_config.json"
+        merged = json.loads(path.read_text())
+        merged["cells"][0]["requested"]["CONFIG.CMN_NUM_LANES"] = "2"
+        path.write_text(json.dumps(merged))
+        with self.assertRaises(compiler.PlanError) as caught:
+            compiler.check_proven_provenance(plan, self.dir)
+        message = str(caught.exception)
+        self.assertIn(f"PROVEN_CONFIG_FAIL:{path} changed since proven_to_plan.py wrote the plan", message)
+        self.assertIn("never edit it by hand: rerun scripts/proven_to_plan.py --fragments", message)
+        self.assertIn(f"--merged {path}", message)
+        self.assertIn("then bind the plan again", message)
+
+    def test_repairing_one_role_keeps_other_roles_of_its_multi_cell_fragment_valid(self):
+        # g2.json (from default_fragments) proves camera_receiver and gpio_leds together.
+        # Repairing only camera_receiver must still re-export gpio_leds into the replacement
+        # fragment, or proven_to_plan.py drops it from the merged proof even though the
+        # already-rewritten template still has operations that reference it.
+        plan = self.proven_plan()
+        repaired = self.fragment(
+            "g3.json",
+            self.cell("camera_receiver", CSI, {"CONFIG.CMN_NUM_LANES": "2", "CONFIG.CMN_PXL_FORMAT": "RAW12"},
+                      spec_pointers=["/blocks/1"]),
+            # gpio_leds did not change, but it shared g2.json with camera_receiver, so it
+            # must be re-exported here too; g2.json is being fully replaced by g3.json.
+            self.cell("gpio_leds", GPIO, {"CONFIG.C_GPIO_WIDTH": "8"}, spec_pointers=["/blocks/0"]),
+        )
+        fragments = [self.dir / "g1.json", repaired]
+        merged = proven.merge(fragments, self.snapshot)
+        (self.dir / "proven_ip_config.json").write_text(json.dumps(merged))
+        plan = proven.apply_to_template(plan, merged, "proven_ip_config.json", copy.deepcopy(SPEC))
+
+        compiler.check_proven_provenance(plan, self.dir)
+        roles = {cell["role"] for cell in plan["proven_ip_config"]["cells"]}
+        self.assertEqual(roles, {"processing_system", "camera_receiver", "gpio_leds"})
+        by_id = {op["id"]: op for op in plan["stages"][0]["operations"]}
+        self.assertEqual(by_id["proven_configure_camera_receiver"]["args"][1],
+                         {"CONFIG.CMN_NUM_LANES": "2", "CONFIG.CMN_PXL_FORMAT": "RAW12"})
+        self.assertEqual(by_id["proven_configure_gpio_leds"]["args"][1], {"CONFIG.C_GPIO_WIDTH": "8"})
+        sha = {cell["role"]: cell["sha256"] for cell in merged["cells"]}
+        self.assertEqual(by_id["proven_check_gpio_leds"]["provenance"]["sha256"], sha["gpio_leds"])
+
+    def test_repairing_one_role_without_its_fragment_mate_breaks_the_mate(self):
+        # The failure mode the previous test's guidance avoids: exporting only the fixed
+        # role and replacing g2.json with it silently drops gpio_leds from the merged proof.
+        plan = self.proven_plan()
+        repaired = self.fragment(
+            "g3.json",
+            self.cell("camera_receiver", CSI, {"CONFIG.CMN_NUM_LANES": "2", "CONFIG.CMN_PXL_FORMAT": "RAW12"},
+                      spec_pointers=["/blocks/1"]),
+        )
+        fragments = [self.dir / "g1.json", repaired]
+        merged = proven.merge(fragments, self.snapshot)
+        (self.dir / "proven_ip_config.json").write_text(json.dumps(merged))
+        plan = proven.apply_to_template(plan, merged, "proven_ip_config.json", copy.deepcopy(SPEC))
+
+        with self.assertRaises(compiler.PlanError) as caught:
+            compiler.check_proven_provenance(plan, self.dir)
+        self.assertIn("PROVEN_CONFIG_FAIL:", str(caught.exception))
+        self.assertIn("cites unknown proven role 'gpio_leds'", str(caught.exception))
 
     def test_plan_is_self_contained_without_the_merged_file(self):
         # A grader or reviewer may copy the plan alone; the embedded cells still hold it.

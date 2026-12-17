@@ -1,8 +1,8 @@
 ---
 name: esw-yocto-build
-description: Run AMD EDF (Embedded Development Framework) Yocto/BitBake builds and inspect or modify resulting WIC images, covering explicit target and MACHINE selection, the common-machine rootfs versus board-machine boot-artifact split, multiconfig targets, DISTRO overrides, long-running detached builds, WIC contents, and failure triage. Use when the user asks to build, bitbake, or rebuild an EDF image, packagegroup-boot-artifacts, boot.bin, OSPI/QSPI image, SDK or container target; inspect or modify a .wic/.wic.xz image; check what EDF targets are available; or diagnose a failed EDF build. Requires an already sourced Yocto environment; use $esw-yocto-source-setup when it is not active, and $esw-gen-machine-conf to create a machine that does not exist yet.
+description: Run AMD EDF (Embedded Development Framework) Yocto/BitBake builds and inspect or modify resulting WIC images, covering explicit target and MACHINE selection, the common-machine rootfs versus board-machine boot-artifact split, multiconfig targets, DISTRO overrides, long-running detached builds, WIC contents, and failure triage. Use when the user asks to build, bitbake, or rebuild an EDF image, packagegroup-boot-artifacts, boot.bin, OSPI/QSPI image, SDK or container target; inspect or modify a .wic/.wic.xz image; check what EDF targets are available; diagnose a failed EDF build; or assess EDF/Yocto build-host readiness without launching tasks, including CPU, RAM, swap, disk space and inodes for TMPDIR, DL_DIR, SSTATE_DIR and /tmp, or BB_DISKMON_DIRS thresholds. Requires an already sourced Yocto environment; use $esw-yocto-source-setup when it is not active, and $esw-gen-machine-conf to create a machine that does not exist yet. Also use for OpenBMC image builds after selecting the native machine template.
 metadata:
-  version: "1.0.0"
+  version: "1.1.1"
   stage: beta
 allowed-tools: Read, Bash, Write
 license: MIT
@@ -13,61 +13,59 @@ Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
 
-Run BitBake against an initialized EDF build directory. Do not fetch sources, source the
+Run BitBake against an initialized Yocto build directory. Do not fetch sources, source the
 environment, or generate machine configuration here.
 
-## Instructions
+## OpenBMC image builds
+
+Start in a shell initialized for the requested OpenBMC machine. If setup is
+needed, follow [OpenBMC checkout setup](../esw-yocto-source-setup/SKILL.md#openbmc-checkout-setup).
+Check that `BUILDDIR` is set and `bitbake` is on PATH. Verify the requested
+machine and image recipe, run the storage and multiconfig preflight below,
+and use the distro selected by the template. Build with
+`MACHINE=<machine> bitbake <image-target>`, substituting the requested machine
+and image target. Use the template's configuration notes and the shared
+preflight and result checks in steps 7 and 9–10. For a build plan, pass `-n`
+to BitBake. Report the evaluated `DEPLOY_DIR_IMAGE` and verify the generated
+image files.
+
+For example, `MACHINE=k24-bmc bitbake obmc-phosphor-image` uses the
+`openbmc-phosphor` distro and the firmware multiconfigs from the K24 BMC template.
+
+## EDF build instructions
 
 1. Confirm the shell is initialized and clean:
    ```bash
    ${CLAUDE_SKILL_DIR}/scripts/run_edf_build.sh --env-check
    ```
-   This checks `BUILDDIR`, `bitbake` on `PATH`, free disk, that the MACHINE resolves, and that
-   `XILINX_VITIS`/`XILINX_VIVADO` are unset. **A Vitis/Vivado environment in the build shell is
-   a hard failure, not a warning** — it injects a host `PATH`, `LD_LIBRARY_PATH` and Python that
-   corrupt an OE build. Setup and build must happen in the same shell; hand off to
+   This checks `BUILDDIR`, `bitbake` on `PATH`, host compilers, free disk,
+   readable BitBake configuration, and that `XILINX_VITIS`/`XILINX_VIVADO` are unset. **A Vitis/Vivado environment in the build shell is
+   a hard failure, not a warning** — Vitis/Vivado settings change `PATH` and `PYTHONPATH` and can
+   interfere with an OE build. Pass `-m <machine>` to check a specific machine and its paths. With no
+   explicit machine, BitBake evaluates the active build configuration. Setup and build
+   must happen in the same shell. Hand off to
    `$esw-yocto-source-setup` if `BUILDDIR` is unset.
 
-   Before building, query effective `TMPDIR`, `HOSTTOOLS_DIR` and `DEPLOY_DIR_IMAGE`
-   with `bitbake-getvar` (or the release's equivalent), for the selected machine and
-   enabled multiconfigs. Check `findmnt -T <TMPDIR>` or its nearest existing parent;
-   the shell's `TMPDIR` is not proof. Preserve valid local storage and keep sanity
-   checks enabled. On query failure or `nfs`/`nfs4`, stop and follow
-   `${CLAUDE_SKILL_DIR}/references/troubleshooting.md#tmpdir-on-nfs`.
-
-   On every build, let the wrapper probe the compiler on `PATH` and its existing main or
-   multiconfig host-tools trees. It currently scans `$BUILDDIR/tmp*/hosttools`; when the
-   evaluated `HOSTTOOLS_DIR` paths are elsewhere, probe those explicitly as described in
-   the troubleshooting reference. The probe compiles a `DBL_MAX` expression with `-O2` and
-   fails fast on the incompatible-host-compiler signature before BitBake starts. Also inspect
-   the links on an unfamiliar host:
-   ```bash
-   ls -l "<evaluated HOSTTOOLS_DIR>"/{gcc,g++,cpp,gcc-ar}  # repeat per configuration
-   command -v gcc                                   # what PATH says — often different
-   ```
-   OE resolves host tools through separate persistent `tmp*/hosttools` symlink trees, and
-   creates entries **only when missing**, so an entry from the first build survives every
-   later `PATH` change. A broken host compiler then fails hours later inside a `-native`
-   recipe. Check all multiconfig trees, not just the main `tmp/hosttools`. See
-   `${CLAUDE_SKILL_DIR}/references/troubleshooting.md#host-toolchain-faults` for the
-   probe and the fix.
-
-2. Read the checkout's own target list before proposing anything:
+2. Read the checkout's configuration notes before proposing machines or targets:
    ```bash
    ${CLAUDE_SKILL_DIR}/scripts/run_edf_build.sh --list-targets     # cats $BUILDDIR/conf/conf-notes.txt
    ```
-   `conf-notes.txt` is authoritative per release and lists the valid machines and targets.
+   `conf-notes.txt` gives a non-exhaustive set of examples for the checkout. Before rejecting a
+   machine, check for `conf/machine/<name>.conf` in the build configuration and configured
+   layers. Check recipes with `bitbake-layers show-recipes <target>`.
    Do not rely on remembered target names. For `packagegroup-boot-artifacts`, inspect the
    active layers' recipe and appends and the evaluated metadata for the selected machine;
    see `${CLAUDE_SKILL_DIR}/references/targets.md#boot-artifact-targets`. The group's
-   contents can vary by machine and release, including the active 2026.2 checkout.
+   contents can vary with the machine and active layers.
 
 3. **Obtain the machine from the user before starting any build.** Do not infer or select a
    machine from the board family, an earlier build, `local.conf`, or the target name. If the
    user did not explicitly name a machine, show the relevant choices from `conf-notes.txt`
    and ask which exact `MACHINE` to use. A recommendation is fine, but do not start until the
    user chooses. If the target/machine combination is unsupported, warn before starting and
-   ask for confirmation rather than relying on BitBake's warning during the build.
+   ask for confirmation. A `COMPATIBLE_MACHINE` mismatch can cause BitBake to skip the recipe
+   and stop before running tasks. Some EDF images emit warnings, and other unsupported
+   combinations can pass those checks and fail later.
 
 4. **Establish which half of the build the user wants.** EDF splits a bootable system across
    two builds with two different `MACHINE` values:
@@ -77,8 +75,7 @@ environment, or generate machine configuration here.
      (`packagegroup-boot-artifacts`, or individual targets such as `xilinx-bootbin`,
      `edf-ospi`, `edf-qspi`, `kria-qspi`, where supported).
 
-   Every common machine is marked "Not bootable on its own" and clears `HW_BOOT_MODE`,
-   `SOC_ON_DISK_BOOT_BIN` and `IMAGE_BOOT_FILES`, so it will never emit a `boot.bin`.
+   Build board-specific boot artifacts with the board machine.
    A request like "build an image for VEK385" is therefore ambiguous. State the split, say
    which half you are building and which target/machine pair that implies, and ask before
    assuming the user wants both. Read `${CLAUDE_SKILL_DIR}/references/targets.md` for the
@@ -88,7 +85,9 @@ environment, or generate machine configuration here.
    that target rather than substituting a fixed list of recipes or adding a rootfs build.
    Explain its resolved contents and check compatibility with the user's selected machine
    using the wrapper's `--dry-run` before the real build. For individual boot.bin or SPI
-   image requests, select the corresponding supported individual recipe.
+   image requests for physical boards, select the corresponding supported individual recipe.
+   For QEMU flash image requests, follow the QEMU flash target selection in
+   `${CLAUDE_SKILL_DIR}/references/targets.md` for the board machine.
 
 5. Resolve `MACHINE` explicitly. Pass it in the environment of every BitBake invocation,
    for example `MACHINE=<machine> bitbake <target>`, rather than relying on `local.conf`,
@@ -99,76 +98,120 @@ environment, or generate machine configuration here.
    similarly named BSP machine.
 
 6. Take `DISTRO` from `conf-notes.txt` when the target needs one (e.g.
-   `DISTRO=amd-edf-small` for AMR platforms) and pass it in the BitBake command environment.
+   `DISTRO=amd-edf-small` for `emb-plus-apu-image` on `emb-plus-ve2302-amr`) and pass it
+   in the BitBake command environment.
    The wrapper's `-D` option implements this environment override. Otherwise leave the
    checkout default alone.
 
-7. Build. **Builds run for hours. Prefer a detached `tmux` session** so they survive the
-   caller and the user can attach to the live BitBake UI. The wrapper does this by default
-   when `tmux` is installed (`--detach` remains a compatibility alias):
+7. Preflight the selected build configuration.
+
+   Before building, query effective `TMPDIR`, `HOSTTOOLS_DIR` and `DEPLOY_DIR_IMAGE`
+   using the same `MACHINE` and any `DISTRO` override as the build. Query
+   `BBMULTICONFIG` with those settings to discover the enabled configurations.
+   Use `bitbake-getvar --value`
+   for the main configuration. For each multiconfig, use
+   `bitbake -e mc:<config>:<recipe>` with a recipe provided in that configuration
+   (for example, `plm-firmware` for the VCK190 PMC), and read the three variable
+   assignments from its output. Check the release's help before using any
+   multiconfig options on `bitbake-getvar`. BitBake 2.18.0 in the VCK190 checkout
+   rejects `bitbake-getvar -m`. Check `findmnt -T <TMPDIR>` or its nearest existing parent;
+   the shell's `TMPDIR` is not proof. Preserve valid local storage and keep sanity
+   checks enabled. On query failure or `nfs`/`nfs4`, stop and follow
+   `${CLAUDE_SKILL_DIR}/references/troubleshooting.md#tmpdir-on-nfs`.
+
+   Use a wrapper `--dry-run` to see the full host resource report before committing
+   to a full EDF build. `--env-check` reports resources and checks the evaluated BitBake storage settings
+   without running build tasks. The full report includes
+   CPU threads, RAM, swap, and space and free inodes on `/tmp` and the main configuration's
+   effective `TMPDIR`, `DL_DIR`, and `SSTATE_DIR`. Compare the results with the printed
+   `BB_DISKMON_DIRS` thresholds and allow additional space for build growth. Check any
+   separate multiconfig storage as well. The existing 50 GB free-space gate on the `TMPDIR` filesystem is configurable
+   with `--min-free`. See [Host resources and build time](references/troubleshooting.md#resource-faults)
+   for sizing, parallelism, and mirror guidance.
+
+   The wrapper probes the compiler on `PATH`, the main configuration's evaluated
+   `HOSTTOOLS_DIR`, and existing hosttools directories under sibling temporary
+   directories named `<TMPDIR>-*`. For multiconfigs with other layouts, query
+   each configuration and use the [host compiler checks](references/troubleshooting.md#host-toolchain-faults).
+
+8. Launch builds with the wrapper. It starts a detached tmux session when available
+   (`--detach` remains a compatibility alias):
    ```bash
    ${CLAUDE_SKILL_DIR}/scripts/run_edf_build.sh -m <machine> <target>
-   tmux attach -t <printed-session>
-   tmux capture-pane -p -S -2000 -t <printed-session>
+   tmux -L <printed-socket> attach -t <printed-session>
+   tmux -L <printed-socket> capture-pane -p -S -2000 -t <printed-session>
    ```
-   Pass `--tmux-session <name>` for a stable custom name. Report `tmux attach -t <session>`
-   (or `tmux attach -d -t <session>` when already attached elsewhere), `Ctrl-b d` to detach,
-   and the printed capture/log commands. The session remains open after BitBake exits so the
+   Each build starts a dedicated tmux server from the initialized Yocto shell. Pass
+   `--tmux-session <name>` for a stable custom name. Report the printed attach and capture
+   commands with their socket name. Use `Ctrl-b d` to detach. The session remains open after BitBake exits so the
    result can be inspected. Do not start a second BitBake against the same `$BUILDDIR`.
 
    If `tmux` is unavailable, the wrapper falls back automatically to detached
    `setsid`/`nohup`, prints the PID and log path, and remains usable without installing
    anything. Report that the live attach capability is unavailable in fallback mode.
 
-   Run `--dry-run`, environment checks, and small queries in the foreground.
+   Run `--dry-run`, environment checks, and small queries in the foreground. The
+   wrapper passes `-n` to BitBake, which resolves the task plan without running tasks.
+   The wrapper still writes its log.
 
    For a multiconfig target generated alongside the machine, use BitBake's `mc:` prefix, e.g.
    `mc:<machine>-microblaze-pmc:<target>`; the machine conf's `BBMULTICONFIG` line lists the
    available multiconfigs.
 
-8. On success, report the evaluated `DEPLOY_DIR_IMAGE` and list the artifacts actually
-   produced. Check the wrapper's printed deploy path against the evaluated value when
-   `TMPDIR` is relocated. When
-   both halves were built, report both directories — they differ by machine.
+9. For a detached build, monitor the log for `BitBake exit code:`. A zero exit code
+   confirms success, and a nonzero exit code means the build failed. If the log
+   stops advancing without an exit marker, check the printed tmux session or
+   fallback PID and whether its BitBake process is still active. The tmux session
+   can remain open after BitBake exits. If the process has exited, inspect the
+   last log lines and report that the build result could not be verified.
+   On success, report the evaluated `DEPLOY_DIR_IMAGE` and list the artifacts
+   actually produced. The wrapper prints the main configuration’s evaluated
+   deploy path. For a multiconfig target, use that configuration’s evaluated
+   path from step 7. When both halves were built, report each machine’s deploy directory.
    For `packagegroup-boot-artifacts`, report the resolved group members and their actual
-   deploy outputs. Check requested firmware/image files are nonempty and resolve symlinks
-   to canonical paths. Identify missing outputs; the packagegroup itself is not a boot
+   deploy outputs. Check that the evaluated deploy directory exists before listing it.
+   It can be absent before the first build. After a successful build, report an absent
+   expected deploy directory as a missing output. Verify that requested firmware and
+   image files exist and are nonempty, and resolve any symlinks to canonical paths. Identify missing outputs; the packagegroup itself is not a boot
    image, and its success does not prove that every possible boot or SPI format was produced.
    If the user requests hardware loading, hand off the matching board artifacts to
    `$esw-jtag-boot`; for writing QSPI/OSPI flash, use `$esw-program-flash`. Run these
    in a separate Vitis hardware shell. A completed build alone does not authorize
    programming a board or writing flash.
 
-9. On failure, read the `log.do_<task>` file BitBake names, not just the console summary, then
+10. On failure, read the `log.do_<task>` file BitBake names, not just the console summary, then
    consult `${CLAUDE_SKILL_DIR}/references/troubleshooting.md`.
 
 ## Inspect or modify WIC images
 
 Use Yocto's `wic` utility for partition tables and filesystem contents instead of mounting
 the image. In this checkout `scripts/wic` may be absent or the `scripts/esdk-tools/wic`
-symlink may be dangling. Use the `wic` installed in the image recipe's native sysroot and
-put that sysroot's `usr/bin` first on `PATH` so its `nativepython3` launcher resolves:
+symlink may be dangling. If a working `wic` is unavailable on PATH, check for it
+in the image recipe's native sysroot and
+put that sysroot's `usr/bin` first on `PATH` so its native Python launcher resolves.
+If the sysroot lacks `wic`, use a matching SDK or prepare the native tool for the
+checkout before inspecting the image:
 
 ```bash
 ns="<evaluated RECIPE_SYSROOT_NATIVE for the image recipe>"
 wic="$ns/usr/bin/wic"
 PATH="$ns/usr/bin:$PATH" "$wic" ls image.wic --native-sysroot "$ns"
 PATH="$ns/usr/bin:$PATH" "$wic" ls image.wic:1/ --native-sysroot "$ns"
-PATH="$ns/usr/bin:$PATH" "$wic" cp boot.bin image.wic:1/ --native-sysroot "$ns"
 ```
 
 `wic ls image.wic` needs only partition tools, but FAT directory and copy operations also
 need `mdir`/`mcopy` from `mtools-native`. A sysroot may contain `wic` without those programs.
 If `wic` reports `Can't find executable 'mdir'`, build the native tool in the clean Yocto
-shell and prepend its component directory:
+shell. Find `<evaluated COMPONENTS_DIR>/*/mtools-native/usr/bin` and select the
+directory containing the matching `mdir` and `mcopy`. Prepend it for each FAT operation:
 
 ```bash
 bitbake mtools-native
-mtools="<evaluated COMPONENTS_DIR>/x86_64/mtools-native/usr/bin"
+mtools="<matching mtools-native usr/bin directory>"
 PATH="$mtools:$ns/usr/bin:$PATH" "$wic" ls image.wic:1/ --native-sysroot "$ns"
 ```
 
-Do not install host mtools when the matching Yocto-native tool is available.
+Use the matching Yocto-native mtools and keep using the selected native sysroot’s `wic`.
 
 Query `RECIPE_SYSROOT_NATIVE` for the selected image recipe and `COMPONENTS_DIR` for the
 native tools in the initialized shell. Verify those directories rather than guessing work
@@ -178,34 +221,45 @@ For standard EDF disk images, confirm the release's `.wks`: partition 1 (`esp`, 
 `boot.bin`, partition 2 (`storage`) is user storage, and partition 3 (`root`) is the rootfs.
 Do not choose the empty storage partition just because it has more space.
 
-Before combining independently produced rootfs and boot artifacts, extract and compare the
-WIC's `edf-version.txt` with `bootbin-version.txt` and `boot.bin.manifest.json` from the boot
-deploy directory when available. Check the EDF/Xilinx release, target architecture or SoC
-family, board machine, hardware boot mode, and build IDs/timestamps. A common-machine rootfs
-and matching-family board-machine boot binary are expected to have different machine names;
-that alone is not a mismatch. Report differing release builds or timestamps explicitly and do
-not claim hardware compatibility unless the combination has actually booted on the board.
+Before combining the rootfs and boot artifacts, check `Release`, `Machine`, and
+`Architecture` in the WIC's `edf-version.txt`. Compare the machine and architecture
+with the board machine in `bootbin-version.txt`. EDF releases such as
+`26.11+release-S11071327` and tools versions such as `2026.2` use different schemes.
+The EDF revision suffix identifies the build. Check component source revisions and
+hashes in `boot.bin.manifest.json` and take timestamps from the deploy filenames.
+Verify the intended boot mode separately against the board build configuration.
+A common-machine rootfs and its matching board boot binary normally have different
+machine names. Timestamp differences alone do not establish incompatibility. Report differing builds or timestamps and distinguish artifact checks
+from a successful board boot.
 
-After insertion, list the destination, copy the file back out, and verify it byte-for-byte
-with `cmp` and `sha256sum`; a successful `wic cp` alone is not sufficient verification.
+Before writing, create a working copy outside the deploy directory and `tmp/work`.
+A deployed image can be hard-linked into `tmp/work`. For a `.wic.xz` input, use
+`xz --robot -l` to check the uncompressed size and available space before extracting
+to a separate working file.
 
-For `.wic.ufs` images the sector size is 4096 bytes, so every `wic` command must pass
-`--sector-size 4096`; without it `wic` assumes 512-byte sectors and misreads the partition
-table. Add it to each invocation, for example:
+For an uncompressed input, set `source_wic` to the timestamped image and run the
+following from a writable directory outside the build output. Use the partition
+number confirmed above. Set `wic_geometry=(--sector-size 4096)` for `.wic.ufs` images
+and use that option on every inspection, copy, and verification command for those images.
+If the native sysroot lacks mtools, set `mtools` to the matching directory found above.
 
 ```bash
-PATH="$ns/usr/bin:$PATH" "$wic" ls image.wic.ufs --sector-size 4096 --native-sysroot "$ns"
-PATH="$ns/usr/bin:$PATH" "$wic" cp boot.bin image.wic.ufs:1/ --sector-size 4096 --native-sysroot "$ns"
+source_wic="<path to the uncompressed timestamped image>"
+partition=1
+wic_geometry=() # Use (--sector-size 4096) for .wic.ufs
+work_dir=$(mktemp -d ./wic-edit.XXXXXX) &&
+    working_wic="$work_dir/${source_wic##*/}" &&
+    cp -- "$source_wic" "$working_wic" &&
+    PATH="${mtools:+$mtools:}$ns/usr/bin:$PATH" "$wic" cp boot.bin "$working_wic:$partition/" \
+        "${wic_geometry[@]}" --native-sysroot "$ns"
 ```
 
-Treat `.wic.xz` as a compressed derivative: do not attempt to edit it directly. Modify the
-uncompressed timestamped `.wic`, then regenerate its matching `.wic.xz` with `xz -T0 -k -f`,
-run `xz -t`, and use `xz --robot -l` to verify that its recorded uncompressed size equals the
-modified WIC. Be aware that recompressing can change the compressed size while preserving the
-same uncompressed image. Read the original uncompressed size with `xz --robot -l` and check
-free space before extraction. Conservatively allow about twice that size when preserving the
-working WIC while writing a new compressed file; report and retain the uncompressed copy unless
-the user asks to remove it.
+After insertion, list the destination and copy the file back out from the working
+image. Verify it with `cmp` and `sha256sum`. Compress the working copy with
+`xz -T0 -k -f`, then run `xz -t` and use `xz --robot -l` to verify that its recorded
+uncompressed size equals the modified WIC. Allow about twice the uncompressed size
+when retaining the working WIC while writing a new compressed file. Report and retain
+the working copy unless the user asks to remove it.
 
 AMD Account form URLs (`account.amd.com/.../xef.html?filename=...`) may require an authenticated
 browser/export-control session and can stall while returning zero bytes to command-line clients.
@@ -217,9 +271,6 @@ in scope.
 ## Guardrails
 
 - Never source Vitis/Vivado settings in the build shell; use a separate shell for `sdtgen`.
-- Always use the wrapper for real BitBake builds. It prefers `tmux` and safely falls back to
-  `setsid`/`nohup` when `tmux` is absent. Do not use plain background jobs or terminal-emulator
-  windows. `tmux` improves observability but does not replace the host-compiler checks.
 - Never modify `local.conf` to select `MACHINE`, `DISTRO`, parallelism, or other per-build
   settings. Pass those values in the BitBake command environment.
 - Never modify files beneath `tmp/work`. They are generated build state, and changes there
@@ -231,11 +282,10 @@ in scope.
 - Do not disable `own-mirrors`, `SSTATE_MIRRORS`, or the `BB_DISKMON_DIRS` guards to work
   around a failure; those mask a real environment problem.
 - Do not start a build merely to validate configuration — use `--dry-run`.
-- When a `-native` recipe fails to compile, check the host compiler before suspecting the
-  recipe, and check `tmp/hosttools` before trusting `PATH`.
 - Do not run `cleansstate`, `cleanall`, or delete `tmp/` without approval; these discard
   hours of cached work.
-- Report the resolved `machine conf` path the wrapper prints. A machine generated into
+- Report the first matching `machine conf` path the wrapper prints and verify its layer with
+  `bitbake-layers show-layers` when the file is outside the build directory. A machine generated into
   `$BUILDDIR/conf/machine` shadows a same-named BSP machine, which is easy to miss.
 - Treat shared mirror paths as external state: report when they are missing
   rather than silently building everything from source.
@@ -243,4 +293,5 @@ in scope.
 ## Handoff
 
 Report the exact `MACHINE`, `DISTRO`, target list, log path, and deploy directory for each
-build. For flashing or booting the result, hand off to the relevant `segcfg-*` runtime skill.
+build. For booting or flashing the result, follow the handoff instructions after
+a successful build.

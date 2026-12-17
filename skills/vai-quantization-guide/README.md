@@ -1,385 +1,842 @@
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
-# Mixed Precision Support
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+
+# Getting Started with the Mixed-Precision Quantization AI Skill
+
+This guide walks you through setting up an AI coding assistant (VS Code Copilot,
+Cursor, or Claude Code) and using the **mixed-precision** skill to quantize ONNX
+models for optimal accuracy and performance on AMD NPU hardware — Strix (STX)
+and the **AMD Versal™ AI Edge Series Gen 2**, referred to below by its short
+form **VE2**.
+
+## General guidelines
+
+### Always Surface Warnings
+
+Throughout the mixed-precision workflow, **never suppress or ignore warnings**.
+Every warning is a potential signal of incorrect quantization, accuracy
+degradation, or using an experimental or not officially supported feature. Follow these rules:
+
+- **Quark `IgnoreWarnings`**: Always set `"IgnoreWarnings": false` in Quark JSON
+  configs. Quark warnings (e.g., unmatched regex patterns, unsupported op types)
+  indicate configuration problems that silently produce incorrect models when
+  ignored. Make the generated warnings from Quark visible in a summary/table but not blocking.
+- **Accuracy warnings**: Never skip accuracy validation steps. If tolerances are
+  exceeded, report the exact values (PSNR, atol, rtol) rather than proceeding
+  silently.
+- **Experimental feature warnings**: Specialized quantization methods are
+  provided as **optional plugin skills**. When a plugin is used, it must warn the
+  user and obtain consent (and perform any version check) before applying its
+  method.
+
+> **Rule of thumb**: if a tool emits a warning, surface it to the user.
+
+## What This Skill Does
+
+The mixed-precision skill **guides you through quantizing an ONNX neural network
+model** so it runs efficiently on AMD NPU hardware. It covers:
+
+- Analyzing your model (is it already quantized? what ops does it contain?)
+- Choosing the right quantization format (VINT8, BF16, or a mix; specialized
+  formats may be available via optional plugins)
+- Applying quantization using the AMD Quark tool
+- Determining the correct compiler flags for the VAIML compiler
+- Compiling and running the model on the NPU
+- Iterating until accuracy and performance are satisfactory
+
+### Key Concepts
+
+| Term | Meaning | Use Case |
+|------|---------|----------|
+| **BF16** | BFloat16 — 16-bit float, highest accuracy on NPU | Accuracy-critical layers |
+| **FP16** | Float16 — 16-bit float, native on VE2 | VE2 targets needing FP16 precision |
+| **VINT8** | 8-bit integer with fake-quantization (DQ→op→Q) | Maximum performance |
+| **Mixed** | Some layers VINT8, the rest left in FP32 and converted to bf16/fp16 by the compiler | Balance of accuracy and speed |
+
+### Hardware Compatibility
+
+- **STX (Strix)**: supports BF16, VINT8, Mixed BF16/VINT8
+- **VE2**: supports all of the above **plus FP16**
+
+> **FP16 is only available on VE2.** If targeting STX, use BF16/VINT8 only.
+> Formats supported by optional plugins may add further VE2-only constraints.
+
+### Which Scenario Are You In?
+
+| Your situation | Recommended start | Command |
+|----------------|-------------------|---------|
+| FP32 model, just want a plain INT8 model for the compiler | Quantize once to full VINT8, no BF16 and no exploration | `/vai-quantization-guide --model m.onnx --mode vint8` |
+| FP32 model, want fastest deployment | Try full VINT8, fall back to mixed if accuracy fails | `/vai-quantization-guide --model m.onnx --explore` |
+| Already-quantized model, want to deploy | Analyze + compile + run | `/vai-quantization-guide --model m.onnx --stage exec` |
+| Need high accuracy AND good performance | Exploration mode finds the optimal mix | `/vai-quantization-guide --model m.onnx --explore --atol 0.01` |
+| Want to quantize FFN layers specifically | Detect and INT8-quantize all FFN layers | `/vai-ffn-quantize --model m.onnx --precision int8` |
+
+---
 
 ## Table of Contents
 
-- [Introduction](#introduction)
-- [Supported Patterns](#supported-patterns)
-  - [Non-quantized (int8)](#non-quantized-int8)
-  - [Pure Quantized (int8)](#pure-quantized-int8)
-  - [Quantized Core with Floating-Point Tail](#quantized-core-with-floating-point-tail)
-  - [Floating-Point Head with Quantized Core](#floating-point-head-with-quantized-core)
-  - [Floating-Point Head and Tail with Quantized Core](#floating-point-head-and-tail-with-quantized-core)
-  - [Quantized Head and Tail with Floating-Point Middle](#quantized-head-and-tail-with-floating-point-middle)
-  - [Four-Island Models](#four-island-models)
-  - [MX6 Models](#mx6-models)
-  - [Extended Quantization (EQDQ) Models](#extended-quantization-eqdq-models)
-- [Configuration](#configuration)
-  - [Compiler Flags](#compiler-flags)
-  - [VitisAI Execution Provider Config](#vitisai-execution-provider-config)
-- [FP16 Support (AIE2ps Only)](#fp16-support-aie2ps-only)
-- [BF16 and ONNXRuntime](#bf16-and-onnxruntime)
-- [Examples](#examples)
-  - [Running the Examples](#running-the-examples)
-  - [Running on a Board](#running-on-a-board)
-  - [Example Reference](#example-reference)
-- [Limitations and Known Issues](#limitations-and-known-issues)
+0. [General Guidelines](#general-guidelines)
+1. [Prerequisites](#1-prerequisites)
+2. [Where to find the Skills in the Vitis AI Docker image](#2-where-to-find-the-skills-in-the-vitis-ai-docker-image)
+3. [Add the Mixed-Precision Skill to Your Assistant](#3-add-the-mixed-precision-skill-to-your-assistant)
+4. [Prompt the AI Using the Skill](#4-prompt-the-ai-using-the-skill)
+5. [Skill Reference](#5-skill-reference)
+6. [Skills and Agents Overview](#6-skills-and-agents-overview)
+7. [Quirks](#7-quirks)
 
 ---
 
-## Introduction
+## 1. Prerequisites
 
-Mixed precision support enables VAIML to compile and execute models that combine
-different numeric data types within a single graph. A typical mixed-precision
-model contains quantized (int8) subgraphs — expressed via `QuantizeLinear` /
-`DequantizeLinear` (QDQ) patterns — alongside floating-point subgraphs in
-`float32`, `bfloat16`, or `float16`.
+- Ubuntu 24.04 (or equivalent Linux environment)
+- A Vitis AI installation, which provides Python, ONNXRuntime with the VitisAI
+  Execution Provider, the VAIML compiler (`flexml`), and **AMD Quark**
+- An ONNX model (quantized or non-quantized) you want to optimize
+- For board execution: NPU-enabled host with XRT installed
 
-This is useful for models where:
-- Only part of the graph is quantized (e.g. a quantized backbone with a
-  floating-point detection head).
-- Certain operations require higher precision for numerical accuracy.
-- Different layers have been independently quantized to int8 with
-  floating-point transitions between them.
+### Quark Availability
 
-The VAIML compiler recognizes QDQ patterns and preserves them as quantized
-int8 operators on AIE, while converting the surrounding floating-point
-operations to the target AIE data type (typically bfloat16).
+**Quark ships with the Vitis AI installation**, so no extra setup is normally
+needed. The skill just confirms it is importable before quantizing
+(`python -c "import quark"`). If the import fails, your environment is not a
+complete Vitis AI environment — the skill stops and asks you how it should be
+set up rather than searching the filesystem for another interpreter. If you do
+need to install it, install it into that same environment:
+
+```bash
+pip install amd-quark==0.13
+```
+
+### Compiler Toolchain (for compile / board execution)
+
+Quantization, compilation and board execution all run in the **same**
+environment: a Vitis AI installation provides Quark next to the **VAIML compiler
+toolchain** — the `flexml` package and the `VitisAIExecutionProvider` in
+ONNXRuntime.
+
+The recommended setup is the **Vitis AI Docker container** (see
+[section 3](#3-add-the-mixed-precision-skill-to-your-assistant)), where Quark, `flexml`,
+the VitisAI EP, and the rest of the toolchain are already installed and on
+`PATH` — nothing needs to be sourced.
+
+If you are not in the container, pass the Vitis AI environment activate script
+to the skill with `--t`:
+
+```
+/vai-quantization-guide --model ./my_model.onnx --t <path-to-vitis-ai-activate-script>
+```
+
+Every compile / board shell then sources that script first. The skill never
+guesses or searches for an activate script: if `--t` is omitted, it assumes the
+environment is already provisioned, and if the VitisAI EP turns out to be
+unavailable it stops and asks you how the environment should be set up.
+
+The compile shell also needs these VAIML knobs:
+
+```bash
+export DEBUG_VAIML_PARTITION=2
+export DEBUG_LOG_LEVEL=info
+export BF16_SELECT=True
+export ADD_TARGET_TO_CFG=True
+```
 
 ---
 
-## Supported Patterns
+## 2. Where to find the Skills in the Vitis AI Docker image
 
-The following sections describe the precision patterns that the compiler
-supports, grouped by how the floating-point and quantized regions are
-arranged. Each pattern has a corresponding ONNX example model in the
-[`models/`](/docs/10_onnx_support/mixed_precision/models) directory.
+The skill is located in the Vitis AI Docker in a directory called `ai_utils`. This directory ships with the product installation as part of the `flexml_extras` package.
+You will find it under `/usr/local/lib/python3.12/dist-packages/flexml/flexml_extras/ai_utils`.
 
-### Non Quantized (int8)
-
-Operations that support the int8 tensor element type are not quantized with QDQ patterns. Instead, they are represented as pure/raw int8 ops. All operations run as int8 on AIE.
-
-In the example illustrated below, op1 is a raw int8 op but op2 is a QDQ op.
+The skill layout is:
 
 ```
-input(int8) → op1 → DQ → op2 → Q → output(int8)
+ai_utils/
+  skills/
+    vai-quantization-guide/        # Master quantization skill (invoked as /vai-quantization-guide)
+      SKILL.md                     # Orchestrator workflow definition
+      README.md                    # Mixed-precision reference documentation
+      dry_run_report.schema.json   # Contract for the `--mode dry-run` JSON report
+      scripts/                     # Python utilities (quantize, dequantize, board exec, ...)
+    vai-fe-args/                   # Compiler flag determination (invoked as /vai-fe-args)
+      SKILL.md
+    vai-dequantize-model/          # Dequantization utility (invoked as /vai-dequantize)
+      SKILL.md
+    vai-quark-op-registration/     # Register quark ops for VAIP compatibility (invoked as /vai-quark-op-registration)
+      SKILL.md
+    vai-ffn-quantization/          # FFN layer detection + quantization (invoked as /vai-ffn-quantize)
+      SKILL.md
+    vai-partition-analysis/        # Inspect a VAIML compile result + reduce NPU partitions (invoked as /vai-partition-analysis)
+      SKILL.md
+    vai-special-structures/        # Structures the compiler fuses; keep them in one precision (invoked as /vai-special-structures)
+      SKILL.md
+  agents/
+    vai-mixed-precision-worker.md  # Worker agent (used by /vai-quantization-guide orchestrator)
 ```
-
-| Model | Inputs | Outputs |
-|-------|--------|---------|
-| [`raw_int8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/raw_int8/raw_int8.onnxtxt) | `int8[16,32,64]`, `int8[32,16,64]` | `int8[16,32,64]` |
-
-### Pure Quantized (int8)
-
-The entire graph is quantized with QDQ patterns. All operations run as int8
-on AIE.
-
-```
-input(int8) → DQ → op → Q → DQ → op → Q → output(int8)
-```
-
-| Model | Inputs | Outputs |
-|-------|--------|---------|
-| [`vint8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8/vint8.onnxtxt) | `int8[16,32,64]`, `int8[32,16,64]` | `int8[16,32,64]` |
-
-### Quantized Core with Floating-Point Tail
-
-The model starts quantized and transitions to floating-point at the output.
-The quantized subgraph runs as int8 on AIE; the floating-point tail runs at
-the target FP precision.
-
-```
-input(int8) → DQ → [quantized ops] → Q → DQ → [fp ops] → output(fp)
-```
-
-| Model | Outputs | Device | Description |
-|-------|---------|--------|-------------|
-| [`vint8_fp32_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp32_tobf16/vint8_fp32_tobf16.onnxtxt) | `float[16,32,128]` | all | FP32 tail |
-| [`vint8_fp32_tofp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp32_tofp16/vint8_fp32_tofp16.onnxtxt) | `float[16,32,128]` | **ve2** | FP32 tail |
-| [`vint8_bf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_bf16/vint8_bf16.onnxtxt) | `bfloat16[16,32,128]` | all | BF16 tail |
-| [`vint8_fp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp16/vint8_fp16.onnxtxt) | `float16[16,32,128]` | **ve2** | FP16 tail (AIE2ps only) |
-
-### Floating-Point Head with Quantized Core
-
-The model starts with floating-point operations and transitions to quantized
-int8 for the output.
-
-```
-input(fp) → [fp ops] → Q → DQ → [quantized ops] → Q → output(int8)
-```
-
-| Model | Inputs | Device | Description |
-|-------|--------|--------|-------------|
-| [`fp32_vint8_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp32_vint8_tobf16/fp32_vint8_tobf16.onnxtxt) | `float[16,32,64]` | all | FP32 head |
-| [`fp32_vint8_tofp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp32_vint8_tofp16/fp32_vint8_tofp16.onnxtxt) | `float[16,32,64]` | **ve2** | FP32 head |
-| [`bf16_vint8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/bf16_vint8/bf16_vint8.onnxtxt) | `bfloat16[16,32,64]` | all | BF16 head |
-| [`fp16_vint8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp16_vint8/fp16_vint8.onnxtxt) | `float16[16,32,64]` | **ve2** | FP16 head (AIE2ps only) |
-
-### Floating-Point Head and Tail with Quantized Core
-
-The model has floating-point regions at both ends with a quantized int8 core
-in the middle.
-
-```
-input(fp) → [fp ops] → Q → DQ → [quantized ops] → Q → DQ → [fp ops] → output(fp)
-```
-
-| Model | Inputs | Outputs | Device | Description |
-|-------|--------|---------|--------|-------------|
-| [`fp32_vint8_fp32_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp32_vint8_fp32_tobf16/fp32_vint8_fp32_tobf16.onnxtxt) | fp32 | fp32 | all | FP32 head + tail |
-| [`fp32_vint8_fp32_tofp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp32_vint8_fp32_tofp16/fp32_vint8_fp32_tofp16.onnxtxt) | fp32 | fp32 | **ve2** | FP32 head + tail |
-| [`bf16_vint8_bf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/bf16_vint8_bf16/bf16_vint8_bf16.onnxtxt) | bf16 | bf16 | all | BF16 head + tail |
-| [`fp16_vint8_fp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp16_vint8_fp16/fp16_vint8_fp16.onnxtxt) | fp16 | fp16 | **ve2** | FP16 head + tail (AIE2ps only) |
-
-### Quantized Head and Tail with Floating-Point Middle
-
-The model has quantized int8 regions at the input and output with
-floating-point operations in between.
-
-```
-input(fp/int8) → Q → DQ → [quantized ops] → Q → DQ → [fp ops] → Q → DQ → [quantized ops] → Q → output(int8)
-```
-
-| Model | Middle Type | Device | Description |
-|-------|-------------|--------|-------------|
-| [`vint8_fp32_vint8_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp32_vint8_tobf16/vint8_fp32_vint8_tobf16.onnxtxt) | fp32 | all | FP32 middle |
-| [`vint8_fp32_vint8_tofp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp32_vint8_tofp16/vint8_fp32_vint8_tofp16.onnxtxt) | fp32 | **ve2** | FP32 middle |
-| [`vint8_bf16_vint8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_bf16_vint8/vint8_bf16_vint8.onnxtxt) | bf16 | all | BF16 middle |
-| [`vint8_fp16_vint8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp16_vint8/vint8_fp16_vint8.onnxtxt) | fp16 | **ve2** | FP16 middle (AIE2ps only) |
-
-### Four-Island Models
-
-Models with four or more alternating quantized/floating-point regions. These
-require `match-power-of-two-quant-kernel=1` in the compiler configuration.
-
-```
-input → [region1] → [region2] → [region3] → [region4] → output
-```
-
-| Model | Device | Description |
-|-------|--------|-------------|
-| [`fp32_vint8_four_islands_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp32_vint8_four_islands_tobf16/fp32_vint8_four_islands_tobf16.onnxtxt) | all | FP32/int8 four-island (to-bf16 conversion) |
-| [`fp32_vint8_four_islands_tofp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/fp32_vint8_four_islands_tofp16/fp32_vint8_four_islands_tofp16.onnxtxt) | **ve2** | FP32/int8 four-island (to-fp16 conversion) |
-| [`vint8_fp32_four_islands_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp32_four_islands_tobf16/vint8_fp32_four_islands_tobf16.onnxtxt) | all | Int8/fp32 four-island (to-bf16 conversion) |
-| [`vint8_fp32_four_islands_tofp16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_fp32_four_islands_tofp16/vint8_fp32_four_islands_tofp16.onnxtxt) | **ve2** | Int8/fp32 four-island (to-fp16 conversion) |
-
-### MX6 Models
-
-Models with MX6 convolution and vint8 fake quantized operations or floating-point
-regions. These require `match-conv-mx6=1` (enabled by default) and depending on the model `match-gemm-mx6=1`. `fp16` is not supported with these models as the force-conversion floating-point type.
-
-| Model | Device | Description |
-|-------|--------|-------------|
-| [`mx6_vint8.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/mx6_vint8/mx6_vint8.onnxtxt) | **ve2** | MX6/int8 multi-island (to-bf16 conversion) |
-| [`mx6_fp32_tobf16.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/mx6_fp32_tobf16/mx6_fp32_tobf16.onnxtxt) | **ve2** | MX6/FP32 multi-island (to-fp16 conversion) |
-
-### Extended Quantization (EQDQ) Models
-
-Models using `com.amd.quark` Extended QuantizeLinear / DequantizeLinear (EQDQ)
-operators. These operators represent quantization from the AMD Quark quantizer
-and are compiled to bf16/f16 kernels on AIE (they are NOT matched as int8
-operators). EQDQ models do not require `enable_f32_to_bf16_conversion` since
-the EQDQ operators already signal the target precision.
-
-```
-input(fp) → EQ → EDQ → [bf16/f16 ops] → EQ → EDQ → output(fp)
-```
-
-| Model | Device | Description |
-|-------|--------|-------------|
-| [`eqdq.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/eqdq/eqdq.onnxtxt) | all | Pure EQDQ — Conv + Relu both wrapped in Extended QDQ |
-| [`vint8_eqdq.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/vint8_eqdq/vint8_eqdq.onnxtxt) | all | Mixed vint8/EQDQ — 2 vint8 islands (Conv) + 2 EQDQ islands (Sigmoid, Add) |
-| [`conv_vint8_eqdq.onnxtxt`](/docs/10_onnx_support/mixed_precision/models/conv_vint8_eqdq/conv_vint8_eqdq.onnxtxt) | all | QDQ Conv+Relu (vint8) followed by EQDQ Conv+Relu, output cast via Q/DQ |
 
 ---
 
-## Configuration
+## 3. Add the Mixed-Precision Skill to Your Assistant
 
-### Compiler Flags
+The instructions below guide you in installing the Claude Code harness and using the skills from within the Vitis AI Docker. It uses the following placeholders -- replace them with values appropriate for your setup:
 
-The following flags control mixed precision behavior in the VAIML compiler:
+| Placeholder | Meaning |
+|-------------|---------|
+| `WORKDIR` | Host directory where you keep your quantization work (models, configs, outputs, scratch). It will be bind-mounted into the container at the same path and used as the container's `HOME` and working directory. |
+| `VITIS_AI_IMAGE` | The Vitis AI Docker image and tag of your release, as given in the Vitis AI installation instructions. |
+| `CONTAINER_NAME` | Any name you want to give the running container (must be unique on the host). |
+| `<your_personal_api_key>` | Your LLM API subscription key. |
 
-| Flag | Description |
-|------|-------------|
-| `enable_f32_to_bf16_conversion` | Converts floating-point (fp32) operations to bfloat16 on AIE. Required for bf16 and fp32 models where the AIE executes in bfloat16. |
-| `enable_f32_to_f16_conversion` | Converts floating-point (fp32) operations to float16 on AIE. Required for fp16 models on AIE2ps. |
-| `group_args: "mixed_precision"` | Enables the consolidated mixed-precision flow, which includes QDQ-aware FP conversion (the compiler preserves quantized subgraphs and only converts the floating-point portions). |
-| `device: "ve2"` | Targets the AIE2ps platform, which is required for FP16 support. |
+A convenient pattern is to export these on the host first:
 
-Internally, the `group_args: "mixed_precision"` flag enables:
-- `match-power-of-two-quant-kernel=1` — matches MLLIB QuantizeLinear kernel for a BF16/F16 -> Int8 xten_nn.quantize operator when
-  operation is a power-of-two scale and has zero zero_point.
+```bash
+export WORKDIR=/path/to/your/customop_work
+export VITIS_AI_IMAGE=<vitis-ai-image>:<tag>
+export CONTAINER_NAME=vitis_ai_2ve_$USER
+```
 
-### VitisAI Execution Provider Config
+**Step 1 -- Load the Vitis AI Docker image:**
 
-Standard configuration for mixed precision models:
+```bash
+docker pull "$VITIS_AI_IMAGE"
+```
 
-```json
+If your release ships the image as an archive instead, load it with
+`docker load -i <image-archive>` and set `VITIS_AI_IMAGE` to the name it reports.
+
+**Step 2 -- Start the container:**
+
+```bash
+mkdir -p "$WORKDIR/homedir"
+
+docker run -it --rm \
+  --name "$CONTAINER_NAME" \
+  --net=host \
+  -v "$WORKDIR":"$WORKDIR" \
+  -w "$WORKDIR" \
+  -u $(id -u):$(id -g) \
+  -e USER="$USER" \
+  -e HOME="$WORKDIR/homedir" \
+  "$VITIS_AI_IMAGE" \
+  bash
+```
+
+Notes:
+- `WORKDIR` is bind-mounted at the same path so commands and configs that reference absolute paths behave the same inside and outside the container.
+- A `homedir/` subfolder under `WORKDIR` is used as `HOME` so `~/.claude.json`, `~/.local/`, etc. persist between container runs and survive `--rm`.
+
+**Step 3 -- Install Claude Code (inside the container):**
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+This installs Claude Code under `~/.local/bin/`, which lives on the host via the `homedir` bind mount.
+
+**Step 4 -- Configure the API endpoint:**
+
+Use the following environment variables:
+```bash
+export ANTHROPIC_API_KEY="<your_personal_api_key>"
+export ANTHROPIC_MODEL="opus[1m]"
+```
+
+To make this persistent across container restarts, append the same lines to `$HOME/.bashrc` (which is `$WORKDIR/homedir/.bashrc` on the host).
+
+**Step 5 -- Install the mixed-precision skill:**
+
+From inside the container, in the project directory you want to run Claude Code in (typically `$WORKDIR` itself, or a subdirectory):
+
+```bash
+mkdir -p .claude
+cp -r /usr/local/lib/python3.12/dist-packages/flexml/flexml_extras/ai_utils/agents /usr/local/lib/python3.12/dist-packages/flexml/flexml_extras/ai_utils/skills .claude/
+```
+
+**Step 6 -- Skip the onboarding and trust dialogs:**
+
+Pre-seed `~/.claude.json` so Claude Code does not prompt for onboarding or project-trust on first launch. Use the directory you actually plan to run Claude Code in:
+
+```bash
+PROJECT_DIR="$PWD"
+cat > ~/.claude.json <<EOF
 {
-  "passes": [
-    {
-      "name": "vaiml_partition",
-      "plugin": "vaip-pass_vaiml_partition",
-      "vaiml_config": {
-        "keep_outputs": true,
-        "optimize_level": 2,
-        "enable_f32_to_bf16_conversion": true,
-        "logging_level": "info",
-        "group_args": "mixed_precision"
-      }
+  "hasCompletedOnboarding": true,
+  "projects": {
+    "$PROJECT_DIR": {
+      "hasTrustDialogAccepted": true,
+      "hasCompletedProjectOnboarding": true
     }
-  ],
-  "target": "VAIML",
-  "targets": [
-    { "name": "VAIML", "pass": ["vaiml_partition"] }
-  ]
+  }
 }
+EOF
 ```
 
-For **AIE2ps (ve2)** targets, add `"device": "ve2"` to the
-`vaiml_config` section. See [`vitisai_config_ve2.json`](/docs/10_onnx_support/mixed_precision/vitisai_config_ve2.json).
+**Step 7 -- Launch Claude Code:**
+
+```bash
+~/.local/bin/claude
+```
+
+(or just `claude` if `~/.local/bin` is on your `PATH`).
 
 ---
 
-## FP16 Support (AIE2ps Only)
+## 4. Prompt the AI Using the Skill
 
-Float16 (FP16) operations are natively supported only on the AIE2ps architecture. This corresponds to device `ve2` in the VAIML
-configuration.
+With the skill installed, you can invoke it from your AI assistant. You can
+be as brief or as detailed as you like — the skill will guide you.
 
-**NOTE**: All `*_tofp16` or fp16-including models require a `ve2` target.
+### Simplest Usage (Just Point at a Model)
 
-When running the test suite, FP16 tests are **automatically skipped** unless
-the `--device ve2` flag is passed:
+You can simply say:
 
-```bash
-# Skip fp16 tests (default):
-python scripts/run_tests.py --stage compile
+```
+Use the mixed-precision skill for ./my_model.onnx
+```
 
-# Include fp16 tests (ve2 board required):
-python scripts/run_tests.py --device ve2 --stage exec
+The AI will:
+1. Ask which device you target (the VAIML device ID, e.g. `ve2-xc2ve3858`)
+2. Analyze the model to see if it's already quantized
+3. Suggest a quantization strategy based on model structure
+4. Ask if you want to proceed with quantization (and check for Quark)
+5. Guide you through the rest step by step
+
+### Full Command (All Options Explicit)
+
+For full control, specify all options:
+
+```
+/vai-quantization-guide --model ./resnet50.onnx --config full_vint8.json \
+  --device ve2-xc2ve3858 --stage exec --explore
+```
+
+Where:
+- `--model`: path to the ONNX model to quantize
+- `--t`: (optional) path to the Vitis AI environment activate script, needed for
+  the compile / board steps when you are not already in a provisioned Vitis AI
+  environment (e.g. the Docker container)
+- `--config`: Quark JSON configuration preset to use
+- `--device`: target device — the exact VAIML device ID, e.g. `ve2-xc2ve3858`
+  (XC2VE3858), `ve2-xc2ve3558` (XC2VE3558). The family tokens `stx`
+  (Strix/BF16) and `ve2` (VE2/BF16/FP16) remain accepted for backward
+  compatibility. **There is no default**: the skill asks when interactive and
+  fails when headless, and it never switches between `stx` and `ve2`. The value
+  you give is written verbatim into `vaiml_config.device`
+- `--stage`: `compile` for compile-only, `exec` for compile + execute on NPU
+- `--explore`: enables exploration mode to find optimal mixed-precision config
+- `--mode full`: (default) runs the full quantization workflow:
+  1. Analyze model structure
+  2. Run FP32 baseline on CPU
+  3. Quantize model with Quark
+  4. Determine correct compiler flags
+  5. Compile for NPU
+  6. Compare accuracy against baseline
+  7. Report results
+
+### Other Modes
+
+**`--mode vint8`** — Plain INT8, nothing else:
+1. Run FP32 baseline on CPU (golden reference)
+2. Quantize once with `full_vint8.json`
+3. Determine flags, compile, compare accuracy, report
+
+Use this when you just want an INT8 model to feed to the compiler. No BF16
+baseline is run, no mixed-precision exploration is attempted, and the output
+model contains no BF16/FP16 `Cast` or QDQ nodes. If accuracy falls short, the
+skill reports it and suggests `--explore` rather than starting a search on its
+own.
+
+**`--mode dry-run`** — Evaluate accuracy without modifying the model and
+without compiling:
+0. Check preconditions (Quark version, readable model). If one fails, write a
+   `status: "blocked"` report carrying the verbatim error and stop — a blocked
+   run never masquerades as an accuracy result
+1. Run FP32 baseline on CPU (golden reference)
+2. Run BF16 baseline on CPU (accuracy ceiling)
+3. Run VINT8 baseline on CPU (performance ceiling). A baseline that merely
+   misses its threshold is still a successful run
+4. Survey the pattern sub-skills with their non-modifying `--list-only`
+   listings: FFN blocks from `vai-ffn-quantization`, MHA blocks and the MX6/MX9
+   width from `vai-mha-quant-pattern`, plus whether they apply on the target
+   device (block float is VE2-only)
+5. Print a comparison table, recommend a strategy, and write a machine-readable
+   JSON report to the fixed path `<cwd>/dry_run_report.json`, plus a rendered
+   `<cwd>/dry_run_report.md`
+
+A dry-run never invokes the VAIML compiler, the `VitisAIExecutionProvider` or a
+board, and never writes next to the input model: the temporary BF16/VINT8 copies
+go to `${TMPDIR:-/tmp}/vai-dry-run-<model_stem>-<timestamp>/` and are removed
+again, leaving the report as the only artifact. The report's schema ships as
+`skills/vai-quantization-guide/dry_run_report.schema.json`.
+
+Use this first if you're unsure whether your model needs mixed-precision at all.
+
+**`--mode requantize`** — Replace existing quantization with a new config:
+1. Strip all existing Q/DQ nodes from the model
+2. Apply new quantization from `--config`
+3. Validate accuracy against the FP32 baseline
+4. Report whether accuracy improved
+
+Use this when a prior quantization attempt failed accuracy checks and you want
+to try a different strategy (e.g., keep more layers out of INT8).
+
+### What the AI Will Do
+
+The orchestrator skill guides the AI through a multi-phase workflow:
+
+1. **Model Analysis** -- determine if the model is already quantized, inspect op types and structure.
+2. **Baseline Establishment** -- run FP32 baseline for accuracy reference.
+3. **Quantization** -- apply the specified quantization config (full VINT8, full BF16, mixed VINT8+FP32, etc.) using Quark.
+4. **Accuracy Validation** -- compare quantized model outputs against the FP32 baseline.
+5. **Mixed-Precision Exploration** (if `--explore`) -- iteratively try different configurations (float head/tail, mixed VINT8+FP32 assignments) to find the optimal accuracy/performance trade-off. In mixed precision the non-INT8 layers are left in FP32 and converted to bf16/fp16 by the compiler. Specialized formats can be applied via optional plugin skills.
+6. **Board Execution** -- compile and execute the final model on NPU hardware.
+
+### Iterate on Your Configuration
+
+Once the basic flow works, you can iterate:
+
+- Ask the AI to **dequantize and requantize** with different layer configurations.
+- Ask the AI to **keep specific layers out of INT8** for accuracy-sensitive parts
+  (they stay FP32 and the compiler converts them to bf16/fp16).
+- Ask the AI to **apply a specialized quantization plugin** (e.g. supporting a
+  quantization approach for certain native data types on VE2) when one is installed.
+  > **Warning**: Plugin methods are experimental and the plugin requires user
+  > consent before proceeding.
+
+Example follow-up prompts:
+
+```
+"Dequantize the model and requantize with the backbone in VINT8 and head/tail left in floating point."
+```
+
+```
+"Use the my-experimental-method plugin for the interleaved layers that showed accuracy drops."
 ```
 
 ---
 
-## BF16 and ONNXRuntime
+## 5. Skill Reference
 
-**ONNXRuntime does not natively support bfloat16.** When executing mixed
-precision models through the VitisAI Execution Provider in ONNXRuntime, the
-**fp32 variant** of the model is used in place of the bf16 variant. The VAIML
-compiler performs the fp32-to-bf16 conversion automatically when
-`enable_f32_to_bf16_conversion` is enabled.
+### Master Command Arguments
 
-The mapping of bf16 models to their fp32 ORT substitutes:
+| Argument | Required | Description |
+|----------|----------|-------------|
+| `--model <path>` | Yes | Path to the ONNX model (.onnx or .onnxtxt) |
+| `--t <path>` | No | Path to the Vitis AI environment activate script (omit inside the Vitis AI Docker container) |
+| `--config <path>` | No | Path to Quark JSON configuration preset |
+| `--device <device-id>` | Yes, for any compile | Exact target device, e.g. `ve2-xc2ve3858`; family tokens `stx`/`ve2` accepted for backward compatibility. **No default** — asked when interactive, an error when headless |
+| `--target-accuracy <metric>` | No | Target accuracy metric (e.g., "map>0.99") |
+| `--accuracy-metric <map\|f1\|top1\|top5\|topk\|pass_rate\|psnr\|auto>` | No | Acceptance metric (default: `map`). mAP is the criterion wherever it can be scored; left unset it degrades — saying why — to `topk` (a classifier: top-1 and top-5 agreement with FP32, both must pass), `f1` (a detector with fewer than 10 evaluation samples) or `pass_rate` (values consumed directly). Name `top1` or `top5` only when the user asked for that one alone. The top-K metrics are agreement with FP32, **not** top-K accuracy: a budget on top-K accuracy is checked in the user's own eval pipeline. Naming a metric is binding |
+| `--accuracy-threshold <float>` | No | Threshold for `--accuracy-metric` (per-metric default: `map` 0.99 / `f1` 0.95 / `top1`, `top5`, `topk` 0.99 / `pass_rate` 99.0 / `psnr` 30.0 dB) |
+| `--max-accuracy-drop <float>` | Asked if absent | Accuracy budget as a drop below an exact match with FP32: for `map`/`f1`/`top1`/`top5`/`topk` a fraction of the FP32 score (0.01 = within 1%); for `pass_rate` percentage points (1.0 = within 1%). Spent on performance, not kept as margin |
+| `--max-perf-regression <float>` | No | Largest predicted NPU slowdown against the fastest performance baseline (default: 0.10), checked by `mixed_precision_metrics.py perf-guard` |
+| `--atol <float>` | No | Absolute tolerance (default: 0.015) |
+| `--rtol <float>` | No | Relative tolerance (default: 0.01) |
+| `--mode <full\|vint8\|dry-run\|requantize>` | No | Execution mode (default: full; `vint8` = plain INT8, no BF16 baseline and no exploration; `dry-run` = compile-free and side-effect free) |
+| `--stage <compile\|exec>` | No | Stage to execute (default: compile; ignored in `--mode dry-run`) |
+| `--explore` | No | Enable exploration mode for optimal config (ignored in `--mode vint8`) |
+| `--calibration-data <path>` | No | Calibration data: `.npy`/`.npz` tensors, image files (`.png`, `.jpg`, ...), or a directory of them |
+| `--image-layout <auto\|nchw\|nhwc>` | No | Layout for image calibration data (default: auto) |
+| `--image-color <rgb\|bgr\|gray>` | No | Channel order for image calibration data (default: rgb) |
+| `--image-scale <float>` | No | Pixel scale applied before mean/std (default: 1/255) |
+| `--image-mean <f ...>` | No | Per-channel mean subtracted after scaling (default: 0.0) |
+| `--image-std <f ...>` | No | Per-channel std divided out after mean (default: 1.0) |
+| `--image-resize <stretch\|center_crop>` | No | Fit mode to the model's spatial dims (default: stretch) |
 
-| BF16 Model | ORT FP32 Substitute |
-|------------|---------------------|
-| `vint8_bf16.onnx` | `vint8_fp32_tobf16.onnx` |
-| `bf16_vint8.onnx` | `fp32_vint8_tobf16.onnx` |
-| `bf16_vint8_bf16.onnx` | `fp32_vint8_fp32_tobf16.onnx` |
-| `vint8_bf16_vint8.onnx` | `vint8_fp32_vint8_tobf16.onnx` |
+### Individual Sub-Skill Commands
+
+```
+/vai-quantize --model <path.onnx> --config <config.json> [--mode dry-run|quantize|requantize]
+/vai-fe-args --model <path.onnx> --device <device-id> [--analyze]
+/vai-dequantize --model <quantized.onnx> --output <float.onnx>
+/vai-quark-op-registration --model <path.onnx> --output <patched.onnx>
+/vai-ffn-quantize --model <path.onnx> [--precision int8|bf16|fp32] [--output <quantized.onnx>] [--list-only] [--layer-filter <regex>]
+/vai-partition-analysis --model <path.onnx> --compile-dir <vaiml_compile_dir> [--log <compile.log>] [--config <vitisai_config.json>] [--quark-config <quark.json>]
+/vai-accperf-pareto --workdir <exploration_root> [--level all|prediction|validation] [--metric <name>]... [--perf-reference <candidate|variant>]
+```
 
 ---
 
-## Examples
+## 6. Skills and Agents Overview
 
-All example models are located in the [`models/`](/docs/10_onnx_support/mixed_precision/models) directory with both
-`.onnx` (binary) and `.onnxtxt` (human-readable) formats.
+This project provides ten core skills and one agent that work together, plus
+optional plugin skills discovered at runtime.
 
-### Running the Examples
+### At a Glance
 
-#### Prerequisites
+| Component | Type | Location | Purpose |
+|-----------|------|----------|---------|
+| **vai-quantization-guide** | Skill | `skills/vai-quantization-guide/SKILL.md` | Master orchestrator for end-to-end mixed-precision quantization |
+| **vai-fe-args** | Skill | `skills/vai-fe-args/SKILL.md` | Determine correct compiler flags for mixed-precision models |
+| **vai-dequantize-model** | Skill | `skills/vai-dequantize-model/SKILL.md` | Strip quantization from a model for re-quantization |
+| **vai-partition-analysis** | Skill | `skills/vai-partition-analysis/SKILL.md` | Inspect the result of a VAIML compilation and guide through reducing the number of partitions |
+| **vai-accperf-pareto** | Skill | `skills/vai-accperf-pareto/SKILL.md` | Pareto analysis of the exploration's candidates on accuracy-performance axes (prediction and board validation) |
+| **vai-quark-op-registration** | Skill | `skills/vai-quark-op-registration/SKILL.md` | Register quark ops for VAIP compatibility |
+| **vai-ffn-quantization** | Skill | `skills/vai-ffn-quantization/SKILL.md` | Detect and quantize FFN layers (MLP/MHA projections) |
+| **vai-mx6-quant** | Skill | `skills/vai-mx6-quant/SKILL.md` | MX6 (13-bit block floating-point) quantization on VE2, with optional raw UINT8 NHWC input and folding of fixed reader normalization. Opt-in: dispatched only on an explicit MX6 request |
+| **vai-mha-quant-pattern** | Skill | `skills/vai-mha-quant-pattern/SKILL.md` | MX6/MX9 block-float Multi-Head Attention on VE2 |
+| **vai-special-structures** | Skill | `skills/vai-special-structures/SKILL.md` | Whether quantizing a node makes it unsupported: structures the compiler fuses, decomposed ops, ops with no INT8 kernel |
+| **vai-mixed-precision-worker** | Agent | `agents/vai-quantization-guide-worker.md` | Constrained worker agent spawned by the orchestrator |
 
-Activate the Vitis AI environment. Inside the Vitis AI Docker container it is
-already provisioned and nothing needs sourcing; otherwise source its activate
-script:
-```bash
-source <path-to-vitis-ai-activate-script>
+Optional **plugin skills** may be installed under `skills/experimental-methods/`.
+They are discovered at runtime from the filesystem — see [Plugin Skills](#plugin-skills) below.
+
+### Directory Structure (ai_utils target location)
+
+```
+ai_utils/
+  skills/
+    vai-quantization-guide/           # Master orchestrator (invoked as /vai-quantization-guide)
+      SKILL.md                        # Orchestrator workflow definition
+      README.md                       # Mixed-precision reference documentation
+      dry_run_report.schema.json      # Contract for the `--mode dry-run` JSON report
+      scripts/
+        mixed_precision_quantize.py   # Quantization driver
+        mixed_precision_accuracy_tools.py # Acceptance metrics (pass_rate/psnr/map/f1)
+        quark_presets.py              # Quark preset / extra_options / algo_config helper
+        dequantize_model.py           # Dequantization utility
+        extract_ffns.py               # FFN block extraction and reporting utility
+        ffn_quantize.py               # FFN layer detection and quantization utility
+        vaip_quark_op_registration.py # VAIP patching utility
+        compare_accuracy.py           # Accuracy comparison utility
+        quantize_vit.py               # Pipeline to quantize a ViT-like model for NPU deployment
+        gen_quark_config_mx6.py       # Graph-aware MX6 Quark config generation (Quark 0.13)
+        quantize_mx6_quark_contrib.py             # MX6 through the Quark embedded contrib, Deep Quantization (Quark 0.14)
+        explicit_quant_spec_check.py  # Explicit mixed-quantization spec validator
+        extract_mha_blocks.py         # MHA block detection, geometry and extraction
+        mha_pattern_quantize.py       # BFP (MX6/MX9) quantization of MHA blocks
+        strip_attention_qdq.py        # Fix MHA attention paths for pattern matching
+        verify_mha_tg.py              # Report which MHA templated graph was matched
+        mixed_precision_metrics.py    # Compile statistics, accuracy/performance objectives, quant_score
+        accperf_pareto.py             # Accuracy-performance Pareto plots and reports
+    vai-fe-args/                      # Compiler flag determination
+      SKILL.md
+    vai-dequantize-model/             # Model dequantization
+      SKILL.md
+    vai-quark-op-registration/        # VAIP compatibility patching
+      SKILL.md
+    vai-ffn-quantization/             # FFN layer detection + quantization (invoked as /vai-ffn-quantize)
+      SKILL.md
+    vai-mx6-quant/                    # MX6 block-floating-point quantization
+      SKILL.md
+      mx6_spec/                       # onnxscript graph patterns driving MX6 detection
+    vai-mha-quant-pattern/            # MX6/MX9 block-float Multi-Head Attention
+      SKILL.md
+    vai-partition-analysis/           # Compile-result inspection, partition reduction
+      SKILL.md
+    vai-accperf-pareto/               # Accuracy-performance Pareto analysis
+      SKILL.md
+    vai-special-structures/           # Structures the compiler fuses (keep in one precision)
+      SKILL.md
+    experimental-methods/             # Optional plugin skills (discovered at runtime)
+      <plugin-name>/
+        SKILL.md
+  agents/
+    vai-mixed-precision-worker.md     # Worker agent definition
 ```
 
-If you have a board available, also source XRT:
-```bash
-source /opt/xilinx/xrt/setup.sh
+### Skill: `vai-ffn-quantization`
+
+This skill identifies and quantizes **Feed-Forward Network (FFN) layers** in
+ONNX models. An FFN is any `MatMul`+`Add` (weight+bias) linear layer: MLP
+projections, attention QKV projections, attention output projections, and
+classifier heads.
+
+**What it does:**
+
+1. Scans the ONNX graph for all MatMul+Add patterns with weight initializers.
+2. Groups FFNs into blocks (MLP blocks, attention blocks, tail layers).
+3. Applies per-layer INT8 quantization (QuantizeLinear/DequantizeLinear insertion).
+4. Supports `--list-only` mode for inspection without modification.
+5. Supports `--layer-filter` regex for selective quantization.
+
+**Invocation:**
+
+```
+/vai-ffn-quantize --model <path.onnx> [--precision int8|bf16|fp32] [--output <quantized.onnx>] [--list-only] [--layer-filter <regex>]
 ```
 
-Recommended environment variables for verbose error output:
-```bash
-export DEBUG_VAIML_PARTITION=1
-export FLEXML_PRINT_VITISTOOLS_OUTPUT=1
+**Key insight:** All FFN layers (MLP AND attention projections) are reliably
+quantizable to INT8 without accuracy loss. The accuracy-sensitive components
+are typically residual-stream Adds and attention score computations — not the
+weight MatMuls. This makes INT8 FFN quantization a safe default.
+
+### Skill: `vai-quantization-guide` (Orchestrator)
+
+This is the entry point for mixed-precision quantization with AI. It is a
+high-level orchestrator that inspects the model, selects a quantization
+strategy, applies it, validates accuracy, and iterates until targets are met.
+
+**What it does:**
+
+1. Analyzes the input model -- determines if it is already quantized, identifies structure and sensitive layers.
+2. Establishes a BF16 accuracy baseline -- runs the model in full BF16 for reference.
+3. Applies quantization -- uses Quark with the specified config (or selects one automatically).
+4. Validates accuracy -- compares against baseline with configurable tolerances.
+5. Explores mixed-precision configs (if `--explore`) -- tries float head/tail and mixed VINT8+FP32 assignments, where the non-INT8 layers stay FP32; specialized formats are applied via optional plugin skills.
+6. Iterates -- dequantizes and requantizes with adjusted configs until accuracy + performance targets are met.
+7. Compiles and executes on NPU -- after quantization it **prompts the user (a choice)** to compile the model with the VAIML compiler, and only after a successful compile runs the model on the board according to the board-execution choice made at the start of the session. Between the two it can run `/vai-partition-analysis` to check the partitioning.
+
+### Skill: `vai-partition-analysis`
+
+Inspects the result of a VAIML compilation and drives the model toward a
+**single NPU partition**.
+
+**What it does:**
+
+1. Parses the compiler operation statistics (matched `kernel:` / `templatedGraph:` entries with their dtypes and counts).
+2. Reads the partition count and the AIE/CPU offload split; success is **1 partition / 100% on AIE**.
+3. When more than one partition is produced, reads the `CpuBecause` messages and compilation warnings (reusing the `vai-compiler-options-template` skill's `offload_gap.py` parser) and classifies each boundary.
+4. Proposes remediation **frontend-flags-first** (`fe_args` / `vaiml_config`), and — when the break is caused by quantization — proposes Quark-config changes instead. It never patches or modifies the ONNX graph.
+5. Always closes by proposing a VAIML **re-compilation** to evaluate the change, looping until a single partition is reached or no proposable change remains.
+
+**Invocation:**
+
+```
+/vai-partition-analysis --compile-dir <vaiml_compile_dir> [--model <onnx>] [--config <vitisai_config.json>] --device <device-id> [--quark-config <quark.json>]
 ```
 
-#### List available tests
+### Skill: `vai-accperf-pareto`
 
-```bash
-python scripts/run_tests.py --list
+Puts the candidates of a mixed-precision exploration on **separate accuracy and
+performance axes** and marks the **Pareto frontier** — the candidates no other
+candidate beats on both axes — instead of ranking them on the single
+`quant_score`. `mixed_precision_metrics.py` splits that score into its two
+objectives, `quant_score = accuracy_factor * perf_factor`, with
+`perf_factor = icc_ratio / num_npu_partitions` the post-compilation
+performance objective.
+
+**What it does:**
+
+1. **Prediction (level 1):** CPU accuracy, one plot per metric (mAP, F1, PSNR, pass rate, `accuracy_factor`, or an external eval's task metric), against `perf_factor` normalized to a reference candidate. Needs only compiles.
+2. **Validation (level 2):** board accuracy against measured board latency, plus the rank correlation between `perf_factor` and board speed. Appears once board results are recorded.
+3. Writes PNG/SVG plots, a self-contained HTML page, a markdown summary and a JSON data file under `<workdir>/accperf_pareto/`.
+
+**Invocation:**
+
+```
+/vai-accperf-pareto --workdir <exploration_root> [--level all|prediction|validation] [--metric <name>]... [--perf-reference <candidate|variant>]
 ```
 
-#### Compile only (no board required)
+### Agent: `vai-mixed-precision-worker`
 
-```bash
-# All stx-compatible tests:
-python scripts/run_tests.py --stage compile
+`vai-mixed-precision-worker` is a constrained executor agent spawned by the `vai-quantization-guide` orchestrator. You do not invoke it directly -- the orchestrator spawns it for sub-tasks.
 
-# A specific test:
-python scripts/run_tests.py --test vint8_fp32_tobf16 --stage compile
+**What it does:**
 
-# Include ve2/fp16 tests:
-python scripts/run_tests.py --device ve2 --stage compile
+- Executes specific sub-tasks assigned by the orchestrator: quantization, dequantization, patching, compilation, or accuracy evaluation.
+- Works within defined scope -- uses only the tolerances and configs specified by the orchestrator.
+- Reports structured results (accuracy pass/fail, PSNR, performance, CpuBecause count).
+- Escalates to the orchestrator when stuck (after 2 failed attempts).
+
+**Key constraints:**
+
+- Works **only** with files and models explicitly assigned.
+- Does **not** change quantization strategy without orchestrator approval.
+- Does **not** skip accuracy validation steps.
+- Reports ALL CpuBecause messages -- these indicate potential mapping issues.
+
+> **Note:** The orchestrator + worker pattern is currently fully supported only by **Claude Code**, which has multi-agent orchestration capabilities. VS Code Copilot and Cursor can still use these skills, but typically with a single agent.
+
+### Plugin Skills
+
+Plugin skills live under `skills/experimental-methods/` and are **not loaded by
+default**.  The orchestrator and worker discover them at runtime by checking
+whether the skill directory exists — no plugin is hard-coded in any core skill
+or agent definition.  Each plugin defines its own scope, hardware constraints,
+experimental-feature consent banner, version checks, and sub-commands/options.
+
+To invoke a plugin skill:
+
+```
+/vai-quantization-guide --model model.onnx --plugin <plugin-name> [plugin-specific args...]
 ```
 
-#### Compile and execute (board required)
+or the shorthand:
 
-```bash
-python scripts/run_tests.py --stage exec
-
-# With custom tolerances:
-python scripts/run_tests.py --stage exec --rtol 0.02 --atol 0.02
+```
+/vai-plugin <plugin-name> --model model.onnx [plugin-specific args...]
 ```
 
-### Running on a Board
+The orchestrator/worker will:
+1. Check if `skills/experimental-methods/<plugin-name>/SKILL.md` exists
+   (validation without a fixed list of plugin names).
+2. If present, load and follow the plugin's protocol, obtaining consent for any
+   experimental-feature banner and passing through the plugin's own
+   sub-commands/options.
+3. If absent, report that the plugin is not installed and list what **is**
+   available under `skills/experimental-methods/`.
 
-By default, use the `run_on_board.py` script provided by the `vai-custom-op-implementation` skill. It handles SSH, file syncing, environment setup, custom-op registration, and board locking for Telluride targets, and can run locally or remotely.
-If the user tells you to do board runs another way, follow their instructions and use their commands.
+To see which plugins are available, list the contents of
+`skills/experimental-methods/`.
 
-### Example Reference
+#### Available Plugins
 
-| Test Name | Category | Model Structure | Device | What It Demonstrates |
-|-----------|----------|-----------------|--------|----------------------|
-| `raw_int8` | int8 only | `int8 → int8` | all | Non-quantized int8 model — supported ops in raw int8 |
-| `vint8` | int8 only | `int8 → int8` | all | Fully quantized baseline — all ops in QDQ patterns run as int8 on AIE |
-| `vint8_fp32_tobf16` | int8 → fp | `int8 → fp32` | all | Quantized core with fp32 output tail (force-converted bf16 operations) |
-| `vint8_fp32_tofp16` | int8 → fp | `int8 → fp32` | **ve2** | Quantized core with fp32 output tail (force-converted fp16 operations) |
-| `vint8_bf16` | int8 → fp | `int8 → bf16` | all | Same as above but output in bf16; ORT uses fp32 substitute |
-| `vint8_fp16` | int8 → fp | `int8 → fp16` | **ve2** | Same as above but output in fp16; requires AIE2ps |
-| `fp32_vint8_tobf16` | fp → int8 | `fp32 → int8` | all | FP32 input head feeding into quantized core (force-converted bf16 operations)|
-| `fp32_vint8_tofp16` | fp → int8 | `fp32 → int8` | **ve2** | FP32 input head feeding into quantized core (force-converted fp16 operations) |
-| `bf16_vint8` | fp → int8 | `bf16 → int8` | all | BF16 input head; ORT uses fp32 substitute |
-| `fp16_vint8` | fp → int8 | `fp16 → int8` | **ve2** | FP16 input head; requires AIE2ps |
-| `fp32_vint8_fp32_tobf16` | fp → int8 → fp | `fp32 → int8 → fp32` | all | FP32 head + tail with quantized middle (multi-input model) |
-| `fp32_vint8_fp32_tofp16` | fp → int8 → fp | `fp32 → int8 → fp32` | **ve2** | FP32 head + tail with quantized middle (multi-input model) |
-| `bf16_vint8_bf16` | fp → int8 → fp | `bf16 → int8 → bf16` | all | BF16 head + tail; ORT uses fp32 substitute |
-| `fp16_vint8_fp16` | fp → int8 → fp | `fp16 → int8 → fp16` | **ve2** | FP16 head + tail; requires AIE2ps |
-| `mx6_vint8` | multi-island | `... int8 → mx6 → int8 ...` | **ve2** | MX6 operators + int8 quantized operators |
-| `mx6_fp32_tobf16` | multi-island | `... fp32 → mx6 → fp32 ...` | **ve2** | MX6 operators + fp32 operators (force-converted bf16 operations) |
-| `vint8_fp32_vint8_tobf16` | int8 → fp → int8 | `int8 → fp32 → int8` | all | Quantized head and tail with fp32 middle (multi-input model) |
-| `vint8_fp32_vint8_tofp16` | int8 → fp → int8 | `int8 → fp32 → int8` | **ve2** | Quantized head and tail with fp32 middle (multi-input model) |
-| `vint8_bf16_vint8` | int8 → fp → int8 | `int8 → bf16 → int8` | all | Same with bf16 middle; ORT uses fp32 substitute |
-| `vint8_fp16_vint8` | int8 → fp → int8 | `int8 → fp16 → int8` | **ve2** | Same with fp16 middle; requires AIE2ps |
-| `fp32_vint8_four_islands_tobf16` | 4 islands | `fp32 → int8 → fp32 → int8` | all | FP32/int8 four-island (to-bf16 conversion) |
-| `fp32_vint8_four_islands_tofp16` | 4 islands | `fp32 → int8 → fp32 → int8` | **ve2** | FP32/int8 four-island (to-fp16 conversion) |
-| `vint8_fp32_four_islands_tobf16` | 4 islands | `int8 → fp32 → int8 → fp32` | all | Int8/fp32 four-island (to-bf16 conversion) |
-| `vint8_fp32_four_islands_tofp16` | 4 islands | `int8 → fp32 → int8 → fp32` | **ve2** | Int8/fp32 four-island (to-fp16 conversion) |
-| `eqdq` | eqdq only | `fp → eqdq → fp` | all | Pure EQDQ — Conv + Relu wrapped in Extended QDQ (bf16 kernels) |
-| `vint8_eqdq` | multi-island | `int8 → eqdq → int8 → eqdq → int8` | all | 2 vint8 Conv islands + 2 EQDQ islands (Sigmoid, Add) |
-| `conv_vint8_eqdq` | int8 → eqdq | `int8(conv+relu) → eqdq(conv+relu)` | all | QDQ Conv+Relu (vint8) then EQDQ Conv+Relu |
+Experimental plugins, when shipped, are found under `experimental-methods/` and are
+deployed by the installer when requested (see
+[Installing / Deploying Plugins](#installing--deploying-plugins)):
+
+Each plugin's `SKILL.md` documents its full argument set, warnings, and
+compiler-flag requirements.
+
+#### Installing / Deploying Plugins
+
+A plugin's `SKILL.md` lives under `skills/experimental-methods/<name>/`,
+alongside the Python scripts it needs. The
+installer only deploys experimental plugins when explicitly requested via the
+`--include-experimental-methods` option:
+
+```bash
+# Include every experimental plugin (default)
+install.py --include-experimental-methods all
+
+# Include only specific plugins
+install.py --include-experimental-methods my-experimental-method
+```
+
+When a plugin is not deployed, the core mixed-precision skill continues to work
+unchanged — the orchestrator and worker simply report the plugin as unavailable
+if it is requested.
+
+### Board Execution
+
+Before it does anything else, the skill asks whether you want to run on a board:
+
+1. **No** — compile only; accuracy is validated on CPU against the FP32
+   reference, and on-hardware behavior stays unverified.
+2. **Yes** — you describe how to reach and run on your board (host, SSH
+   configuration, board type, and the script/harness/command you use), and the
+   skill uses exactly that.
+3. **Yes, with the bundled board-run script** — only offered when a
+   `run_on_board.py` script is present next to the skill in your installation.
+   It handles SSH, file syncing, environment setup, `com.amd.quark` custom-op
+   registration, and board locking for VE2 targets, and can run locally
+   (when already on the board host) or remotely via SSH:
+
+   ```bash
+   # Execute on a remote Strix board
+   python run_on_board.py --boardhost myhost -p . \
+       -- model_quantized.onnx
+
+   # Execute on a remote VE2 board (with board locking)
+   python run_on_board.py --boardhost myhost --board-type telluride \
+       -t /path/to/vitis-ai-activate -p . \
+       -- model_quantized.onnx
+
+   # Execute locally (already on the board host)
+   python run_on_board.py -p . -- model_quantized.onnx
+   ```
+
+The skill never invents a board command: if you pick option 2 it uses your
+command verbatim, and it only mentions `run_on_board.py` when that script is
+actually part of your installation.
 
 ---
 
-## Limitations and Known Issues
+## 7. Quirks
 
-- **BF16 not supported in ONNXRuntime**: BF16 models cannot be loaded directly
-  by ORT. Use the fp32 variant with `enable_f32_to_bf16_conversion` instead.
-- **FP16 requires AIE2ps**: Float16 operations are only supported on the
-  `ve2` device. Tests are skipped automatically on other platforms.
-- **Tolerance considerations**: Comparisons between fp32 CPU reference and
-  bf16/fp16 AIE execution use relaxed tolerances (default: 1% relative, 0.015
-  absolute) due to reduced floating-point precision.
+### BF16 Models Cannot Run on CPU via ONNXRuntime
+
+ONNXRuntime does not natively support BF16 tensor types. For models that have
+been converted to BF16 (via `enable_f32_to_bf16_conversion`), you cannot run
+them directly on CPU for reference outputs. Instead:
+
+- Use the original FP32 model as the CPU reference.
+- The VAIML compiler handles the FP32→BF16 conversion internally.
+
+### Quark Custom Op Registration
+
+If your quantized model contains `com.amd.quark` custom ops (e.g., extended
+quantization / EQDQ nodes), these must be registered with ONNXRuntime before
+creating an inference session:
+
+```sh
+ONNX_RUNTIME_PATH=$(python -c "import onnxruntime; print(onnxruntime.__path__[0])")
+export LD_LIBRARY_PATH=${ONNX_RUNTIME_PATH}/capi:${LD_LIBRARY_PATH}
+```
+
+The bundled `run_on_board.py` workflow, when present, handles this
+automatically; otherwise export it yourself in the board-run shell.
+
+### VAIP Shape/Dtype Patching
+
+Models with `com.amd.quark` ops (Extended QDQ, Quark BFP QDQ / MX) need shape
+and dtype attributes added for VAIP compatibility. The
+`/vai-quark-op-registration` sub-skill and `vaip_quark_op_registration.py`
+script handle this, and the orchestrator **stages them automatically** — you do
+not need to ask for the patch. It is run on every quantized model (a no-op copy
+when there are no custom ops), and the patched model is what every later step
+uses.
+
+Note that the patch is not VAIP-only: its zero-point bf16/fp16 cast is also
+required by the VAIML frontend, which otherwise aborts with
+`'onnx.AMDQuarkExtendedQuantizeLinearOp' op operand #2 ... got 'tensor<f32>'`.
+The VAIP-specific additions are ignored by VAIML and do not change the
+partitioning result, so a single patched artifact serves both paths.
+
+### Final binaries always go through VAIP
+
+Compile deliverables with `compile.py`, which runs ONNXRuntime with the
+`VitisAIExecutionProvider`. `vaiml-lite-cli` drives `flexml` directly and
+bypasses the VAIP component that takes part in what is compiled, so it can
+produce a different result from the end-to-end flow a user runs.
+`compile_probe.py --mode capability` goes through VAIP but stops at
+`partition-mlir` and builds no AIE binary. Both are good for fast iteration on
+flags and partitioning but only that.
+
+### VE2 Board Locking
+
+VE2 (VEK385) boards are a shared resource. When the bundled
+`run_on_board.py` script is available it uses `flock` to acquire a machine-wide
+lock before running, preventing concurrent access. If another run is in
+progress, it will wait up to 30 minutes before timing out. With your own board
+harness, make sure it serializes access the same way.
+
+---
+
+## 9. Workflow Flowchart
+
+```mermaid
+flowchart TD
+    A["INPUT: ONNX Model<br/>(quantized or non-quantized)"] --> B{"Is model quantized?"}
+
+    B -- NO --> C["Full BF16 baseline<br/>(accuracy reference)"]
+    B -- YES --> D["Analyze quantization pattern<br/>→ /vai-fe-args"]
+
+    C --> E["Full VINT8 quantization"]
+    D --> F["/vai-quark-op-registration (always)"]
+
+    E --> G{"Accuracy OK?"}
+    F --> H["Compile + run<br/>on NPU board"]
+
+    G -- YES --> I["DONE<br/>(vint8)"]
+    G -- NO --> J["Mixed-precision exploration<br/>• FP32 head/tail + VINT8 core<br/>• Mixed VINT8+FP32 assignments<br/>• Specialized formats via plugins"]
+
+    J --> K["Iterate: adjust config,<br/>/vai-dequantize → /vai-quantize<br/>until accuracy + perf met"]
+```
+
+---
+
+## 10. Quark Configuration Presets
+
+Pre-built JSON configurations for common scenarios:
+
+| Config File | Description |
+|-------------|-------------|
+| `full_vint8.json` | Full INT8 quantization (maximum performance) |
+| `full_bf16.json` | Full BF16 (maximum accuracy, baseline) |
+| `backbone_int8_all_layers_other_fp32.json` | Backbone in INT8, rest excluded from quantization (stays FP32, converted by the compiler) |
+
+A mixed-precision config is always an **INT8 `global_config` plus an
+`exclude.node_names` list**. The inverted shape — a `BFloat16Spec`/`Float16Spec`
+`global_config` with `XInt8Spec` `specific_layer_config` islands — is rejected
+by `mixed_precision_quantize.py`: it makes Quark wrap every non-INT8 node in a
+`Cast(to=BFLOAT16)`/`Cast(to=FLOAT)` pair, which forces the compiler to undo
+the casts. A top-down exploration that starts from a
+full-BF16 base naturally produces that shape; convert it before the final run:
+
+```bash
+python mixed_precision_quantize.py --input model_fp32.onnx \
+    --config bf16_base_with_int8_islands.json --rewrite-config vint8_fp32.json
+```

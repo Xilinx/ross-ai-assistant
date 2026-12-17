@@ -12,8 +12,9 @@ layer runs locally.**
 
 > **Prerequisite:** deploy the RAG database first — see
 > [RAG Database Setup](README.md). This document
-> assumes `amd-embedded-doc-search` is already running and reachable at
-> `http://127.0.0.1:<DOCSEARCH_MCP_PORT>/mcp/doc-search`.
+> assumes `amd-embedded-doc-search` is already running. The package's
+> `README.md` explains how to find its URL,
+> `http://<host>:<port>/mcp/doc-search`.
 
 ## Who It's For
 
@@ -80,13 +81,8 @@ without redoing the other. Pairing the **local** RAG database with a
 
 ### Step 1 — Confirm RAG
 
-```bash
-amd-embedded-doc-search ps
-```
-
-All three containers (Weaviate, llama.cpp, MCP server) should show as
-running. Note the port from `~/.config/amd-embedded-doc-search/.env`
-(`DOCSEARCH_MCP_PORT`, default `8080`).
+Check that the stack is up and note its server URL, both as the package's
+`README.md` describes.
 
 ### Step 2 — VS Code
 
@@ -111,14 +107,13 @@ make it available everywhere):
   "servers": {
     "amd-embedded-doc-search": {
       "type": "http",
-      "url": "http://127.0.0.1:8080/mcp/doc-search"
+      "url": "http://<host>:<port>/mcp/doc-search"
     }
   }
 }
 ```
 
-Replace `8080` with your actual `DOCSEARCH_MCP_PORT` if you configured a
-different port. Reload VS Code when prompted.
+Use the server URL from Step 1, then reload VS Code when prompted.
 
 ### Step 4 — Verify
 
@@ -209,8 +204,7 @@ every turn, while a scoped custom agent pays for none of them.
 
 **1. Retrieval itself is not the bottleneck — it's fast and constant.**
 Timing five real `tools/call` round trips straight against the `amd-embedded-doc-search`
-MCP server (bypassing any client/model, `curl` directly to
-`http://127.0.0.1:8080/mcp/doc-search`) gives:
+MCP server (bypassing any client/model, `curl` directly to its URL) gives:
 
 | Query | Round-trip time |
 |---|---|
@@ -259,7 +253,8 @@ round trip, not just tokens.
 
 ## Validation
 
-**MCP server:** `amd-embedded-doc-search ps` — all three containers up.
+**MCP server:** the stack is up, checked as the package's `README.md`
+describes.
 
 **Client:** ask in VS Code Agent mode (with a Copilot model selected):
 
@@ -281,7 +276,7 @@ Search UG904 for incremental compile.
 | Symptom | Likely cause / fix |
 |---------|--------------------|
 | `vivado_doc_search` tool not offered | Chat must be in **Agent** mode; confirm `.vscode/mcp.json` is valid and reload VS Code. |
-| MCP server not reachable | Run `amd-embedded-doc-search ps` and `amd-embedded-doc-search doctor` (see [Operate & Troubleshoot](operate.md)); confirm the URL matches `http://127.0.0.1:<DOCSEARCH_MCP_PORT>/mcp/doc-search`. |
+| MCP server not reachable | Confirm the client's URL and see the troubleshooting in the package's `README.md`. |
 | Copilot answers without calling the tool | Some prompts don't clearly signal the model needs current/internal info — rephrase to explicitly ask it to search the documentation, or use the `@amd-embedded-doc-search` custom agent (Step 5) which forces an immediate tool call. |
 | Copilot chat unavailable / no models in picker | This is a GitHub Copilot sign-in/licensing issue unrelated to `amd-embedded-doc-search` — confirm your GitHub account has an active Copilot plan. |
 

@@ -286,6 +286,28 @@ class MergedDatabaseTests(unittest.TestCase):
         self.assertEqual(reply['build'], self.database.build)
         self.assertGreater(reply['ip_count'], 0)
 
+    def test_single_letter_operand_names_reach_their_own_parameter(self):
+        """dsp_macro names its operands A, B, C, D, P. One-letter words used to be dropped, so
+        every one of these searched for "width" alone and C's width never made the four
+        results; the exact key CONFIG.c_width did not either."""
+        vlnv = 'xilinx.com:ip:dsp_macro:1.0'
+        top = lambda query: self.database.parameter_candidates(query, vlnv, None, 4)[0]['key']
+        self.assertEqual(top('C width 37 bits signed'), 'CONFIG.c_width')
+        self.assertEqual(top('CONFIG.c_width'), 'CONFIG.c_width')
+        self.assertEqual(top('B width 18 bits signed'), 'CONFIG.b_width')
+        self.assertEqual(top('D width'), 'CONFIG.d_width')
+        self.assertEqual(top('P output width'), 'CONFIG.p_width')
+
+
+class NameLetterTests(unittest.TestCase):
+    def test_capitals_and_identifier_segments_are_names_lowercase_prose_is_not(self):
+        from merged_database import name_letters
+        self.assertEqual(name_letters('C width 37 bits'), {'c'})
+        self.assertEqual(name_letters('CONFIG.c_width'), {'c'})
+        self.assertEqual(name_letters('the S_AXI data width'), {'s'})
+        self.assertEqual(name_letters('use a 32-bit bus'), set())
+        self.assertEqual(name_letters("Port B's width"), set())
+
 
 @unittest.skipUnless(DB_PATH, SKIP_REASON)
 class ReleaseDatabaseAdoptionTests(unittest.TestCase):

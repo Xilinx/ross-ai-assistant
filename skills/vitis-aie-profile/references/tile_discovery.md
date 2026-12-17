@@ -9,10 +9,10 @@ Discover the map **before** writing `graph_based_*` or `tile_based_*` settings.
 
 ## Method 1 — Vitis Analyzer compile summary (recommended)
 
-1. Locate `Work/<graph_name>.aiecompile_summary` from the AIE compile.
+1. Locate `Work/<graph-source-file>.aiecompile_summary` from the AIE compile (for `src/mygraph.cpp`, `Work/mygraph.aiecompile_summary`).
 2. Open in Vitis Analyzer (or set compile directory when viewing `xrt.run_summary`).
 3. Use **Graph** view: graph name → kernel instances → **tile column/row**.
-4. Use **Array** / **Partition** views for memory tiles and interface tiles.
+4. Use the **Array** view for memory tiles and interface tiles.
 
 Record for each kernel of interest:
 
@@ -33,7 +33,7 @@ xclbinutil --input <design.xclbin> \
 
 ### Tile mapping
 
-`TileMapping.AIEKernelToTileMapping[]` entries:
+`aie_trace_metadata.TileMapping.AIEKernelToTileMapping[]` entries:
 
 ```json
 {
@@ -49,7 +49,7 @@ Use these coordinates in `tile_based_*` ini keys.
 
 ### Event trace compile check
 
-`aiecompiler_options`:
+`aie_trace_metadata.aiecompiler_options`:
 
 ```json
 "event_trace": "runtime",
@@ -67,12 +67,12 @@ Hand off to **`vitis-aie-profile`** when trace is required but metadata is absen
 
 ### Trace plumbing
 
-`PLIOs`, `GMIOs`, `EventGraphs` — confirm trace offload path exists (pairs with compile
-`event-trace-port`).
+With GMIO trace, `TraceGMIOs` lists the trace streams. Confirm the trace offload path exists
+(pairs with compile `event-trace-port`).
 
 ## Method 3 — Graph source / constraints
 
-If the design uses `location_constraint bounding_box(c0,r0,c1,r1)` (UG1079), ini tile
+If the design uses a bounding box placement (`location<graph>(*this) = bounding_box(...)`, UG1079), ini tile
 ranges should **align** with those regions when scoping trace/profile to a subgraph.
 
 ## Validating ini after a run
@@ -82,7 +82,7 @@ settings are skipped:
 
 1. Re-check spellings against compile summary.
 2. Confirm partition / `config_one_partition` if using multi-partition designs.
-3. Try `all:all:<metric>` on one graph first, then narrow.
+3. Try `all:<metric>` on one graph first, then narrow.
 
 ## Translating user language → ini scope
 

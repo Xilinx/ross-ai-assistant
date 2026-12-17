@@ -1,19 +1,13 @@
 ---
 name: vivado-ipi-assembler
 description: >
-  Use this skill to ASSEMBLE a full Vivado IP-Integrator block design from a system
-  specification — not just configure one IP, but create + configure MULTIPLE cells and
-  then CONNECT them, build clock/reset domains, assign the address map, and validate the
-  result. Trigger whenever the user wants to "build the block design", "assemble the
-  system", "wire up the IPs", "stand up the Versal design", turn a spec/diagram/manifest into
-  a working BD, or connect/clock/address/validate an existing multi-cell design. This skill
-  depends on and orchestrates the vivado-ip-configurator skill (ipcfg::*) for the per-cell work
-  and adds the assembly layer (ipiasm::*). It is AUTOMATION-FIRST: apply_bd_automation is
-  always tried before manual wiring.
+  Use to build or rewire a multi-IP Vivado IP Integrator (IPI) block design from a request,
+  DesignSpec or CED: creates and connects the IPs, clocks, resets, Versal NoC and address map,
+  validates, and writes the XSA. For one IP's settings use vivado-ip-configurator.
 license: MIT
-compatibility: Requires Vivado 2026.1 or newer, Vivado MCP, AMD documentation search MCP and the sibling vivado-ip-configurator skill. Python 3.10+ is resolved automatically through vivado-ip-configurator.
+compatibility: Requires Vivado 2026.1 or newer, Vivado MCP, AMD documentation search MCP and the sibling vivado-ip-configurator and vivado-spec-generator skills. Python 3.10+ is resolved automatically through vivado-ip-configurator.
 metadata:
-   version: "1.0.0"
+   version: "1.0.7"
    stage: beta
 ---
 
@@ -51,6 +45,65 @@ Every quantity, name and window comes from the user's spec or from what the boar
 selected in Vivado reports. If a number is not in the spec and Vivado cannot supply it, it is
 escalated, never invented.
 
+## Choose the path
+
+Decide before the first build command, from facts you can check, and write the choice and its
+reason in `plan.md`. A path the user asks for wins.
+
+1. **The open design was built from a plan by this skill** (`ipiasm::plan_execution_status
+   <plan>` reports `PLAN_EXECUTION:OK`): edit that plan and rerun the affected stage (step 5 below).
+2. **New design:** in the delivery project (board and part set) run `ipiasm::reference_search
+   <out> {<request>}`. If the best CED is `STRONG`, check its fit as step 0 below says (CED
+   first). `EXACT` or `CONFIG_ONLY`: deliver it with `ipiasm::deliver_ced`. A `STRUCTURAL` fit,
+   or no `STRONG` CED, goes on to item 3.
+3. **Lite path** when every item holds:
+   - Every IP setting comes from the request, the board file (presets, block automation) or the
+     IP's defaults. Nothing needs a trial in a scratch project.
+   - Every new cell runs on a clock the design already has, or on the processing system's
+     default fabric clock. No frequency needs the clock search.
+   - No performance contract: no bandwidth, latency, video or camera target, and no AI Engine.
+   - On an existing design, the change only adds to it: existing cells keep their IP and
+     settings, existing connections keep their ends, existing address windows stay where they
+     are. The exceptions are the existing cells the change must extend or the request names,
+     declared up front as the touch list (for example the NoC that gets a new port).
+4. **Otherwise the full path:** [Minimum successful path](#minimum-successful-path) (a
+   `STRUCTURAL` CED seeds its plan).
+
+## Lite path
+
+It skips the DesignSpec, the scratch project, the binding probe, the assembly plan and its
+rehearsal. It keeps the board, inventory and qos gates, the helpers, every check and the guarded
+export.
+
+1. Open or create the delivery project (board part set) and the block design, then load the
+   libraries ([Setup and lifecycle](#setup-and-lifecycle): two `source` lines, `ipiasm::init`,
+   `ipiasm::policy`).
+2. `puts [ipiasm::lite_begin <out> {<the request, and why it meets the rule>} {<touch list>}]`
+   -> `LITE:OK`. It records the reason, the touch list and a snapshot of the design in
+   `<out>/lite_path.json` and `<out>/lite/`, and opens the `plan` gate. After a Vivado restart, or
+   to add a cell to the touch list, call it again with the same `<out>`: `LITE:RESUMED` keeps the
+   first snapshot. `LITE_REFUSED` names the plan the design was built from, also after a
+   restart: edit that plan instead (item 1 of [Choose the path](#choose-the-path)).
+3. Build with the helpers, in the stage order of the full path: `require_board_preset` (board
+   gate), the processing system and memory from the board presets and block automation, then
+   `create_cell` (or `ipcfg::create_cell_cfg`) for the rest. Hierarchies are allowed
+   ([Hierarchy and NoC INI](REFERENCE.md#hierarchies-with-a-static-to-partition-noc-ini)). Once every cell exists and each BRAM controller is connected to its
+   memory, `gate_inventory {<each IP the request names> <its count in the finished design> ...}`
+   opens the inventory gate; `connect_intf` and `connect_net` refuse other connections until it
+   does. Then connect and clock with the helpers. On a NoC design,
+   `apply_qos_plan` (or `set_qos`), `check_qos` and `check_noc_solution` open the qos gate. Then
+   `auto_address`.
+4. `puts [ipiasm::deliver_lite <out>]` -> `DELIVERED ... path=lite`. It runs `validate_bundle`
+   (validation, QoS, memory, NoC legality, and `check_overmap` with limit 0: pass the request's
+   limit as the second argument when a PL master must see processing-system windows), the
+   undriven-clock check, every slave segment assigned, the PS NoC masters, registered interrupt
+   and clock contracts, the configurator's requirements, and the scope check: the design
+   compared with the snapshot (`LITE_SCOPE_FAIL` names each change outside the touch list).
+   Fix what a `DELIVER_FAIL` names and call it again.
+5. Report the path and its reason, what was added (`<out>/lite_changes.json`), the address map
+   and the `DELIVERED` line. `lite_changes.json` and the exported block design Tcl are the
+   record of what was built.
+
 ## Minimum successful path
 
 Keep this state card in `plan.md` and update it after each stage:
@@ -65,6 +118,14 @@ refuses a `none` plan. A plan runs only beside its `design_spec.json` (`PLAN_SPE
 and the final gate refuses spec `none`: generate the DesignSpec first.
 
 For a greenfield build, do exactly this:
+
+Every step below calls `ipiasm::*` or `ipcfg::*` procs, so right after `vivado_start` and the
+scratch project's `create_project`, load them with the block in
+[Setup and lifecycle](#setup-and-lifecycle) (two `source` lines, then `ipiasm::init` and
+`ipiasm::policy`). Outside the [lite path](#lite-path), a design built with raw
+`create_bd_cell`/`connect_bd_*` commands instead of the plan is not a delivery: `final_contract_gate` refuses it, so a hand build is time spent on a
+result that cannot pass. When a Tcl command fails, look its usage up (`<command> -help`,
+`vivado_doc_search`) instead of guessing options.
 
 0. **CED first.** In a scratch project (board and part set) run
    `ipiasm::reference_search <out> {<request>}`, and read the board's reference document's
@@ -86,13 +147,43 @@ For a greenfield build, do exactly this:
    blocked by the `plan` gate.
 3. Complete the drafted `assembly_plan.template.json` (its TODO list says what is left) from the
    DesignSpec and the scratch evidence, then bind and compile it
-   (`compile_assembly_plan.py`) until it reports `ASSEMBLY_PLAN:OK` -> `PLAN_OK`. Close the
-   scratch project and create the clean delivery project in the same session.
+   (`compile_assembly_plan.py`) until it reports `ASSEMBLY_PLAN:OK`. Then, with the scratch
+   project still open, run `ipiasm::rehearse_plan <absolute-plan>`: it builds every stage of
+   the plan on a throwaway BD and removes it. When a step outside the plan assigns the
+   addresses, it first places the windows the plan's own `check_window_scope` and
+   `check_visibility` operations name, so the address and validate stages are rehearsed too.
+   `ASSEMBLY_PLAN:OK` only proves the plan is well formed; `REHEARSAL_FAIL:<stage> ...` is a
+   plan defect only a live build shows (a pin the configured IP does not have, a cell a later
+   stage creates, an undriven clock, a window no route reaches, a NoC path the forced
+   validation refuses): fix the plan, recompile and rehearse again. `REHEARSAL:OK` -> `PLAN_OK`.
+   Never report the plan as passing without `REHEARSAL:OK`, and do not stop at a
+   `REHEARSAL_FAIL`: it is a failing check like any other, so it is work remaining. Its text
+   names the failing operation and the cause; repair the plan and rehearse again until the
+   attempt budget is spent. Each rehearsal starts from the
+   scratch project's own attempt budget. If the scratch project's own budget is spent
+   (`ATTEMPT_LIMIT`), open a new scratch project and rehearse there. Close the scratch project and create the clean delivery project in the same session.
 4. Build the delivery design with `ipiasm::assemble_from_plan <absolute-plan>` (it opens the
    `plan` gate). Then repair with one Tcl script per stage. Use `ipiasm::*`/`ipcfg::*`; direct
    commands are diagnostic probes, not the primary build.
-5. Do not advance past a failed gate. Repair that stage, rerun its checks once, checkpoint,
-   and update the state card.
+5. Do not advance past a failed gate. Repair that stage, rerun its checks, checkpoint,
+   and update the state card. **A failed gate is work remaining, not a final result.** In an
+   unattended run, do not end the run or write the final report while any stage is unbuilt
+   and time remains: read the failing check's message, fix the plan or the live design (for a
+   plan defect, fix the plan and replay it with `assemble_from_plan`), and rerun the gate, as
+   often as each repair makes progress. Stop only for the capability or ambiguity reasons
+   below, or when two consecutive repairs of the same gate report the same failure; then
+   report that gate, its message and both repairs.
+   A plan edit keeps every built stage when it changes only the operation that failed, adds
+   operations to the failed stage, or touches later stages: rerun the failed stage, nothing
+   else. An edit to an operation that already ran is refused (`PLAN_PREREQUISITE_FAIL:... built
+   from an earlier version of the plan`, or `PLAN_EDIT_FAIL` for the failed stage itself),
+   because nothing undoes what that operation built: restore it, or build the edited plan in a
+   new project from its first stage. Do not patch the live design to match an edited plan.
+   The same holds for work not yet done. A plan that still lacks coverage mappings or stage
+   operations, a checker refusal with many items, or a long remaining list is not a reason to
+   stop: there is no "resumed run" and no one to hand it to. Work through it in batches (one
+   script per stage or per refusal group) and keep going until the requested stages are built,
+   whatever the run has taken so far. The report is written once, at the end.
 6. On the first `VALIDATE:PASS`, immediately create all deliverables before optional audits
    or compile work. Never claim an artifact that does not exist.
 
@@ -114,6 +205,8 @@ look for a reference design in two places:
   - **EXACT or CONFIG_ONLY:** it instantiates the CED, applies the setting changes (clock-wizard
     outputs, CONFIG values), validates, re-checks the delivered design against the checklist and
     writes the XSA. No DesignSpec, no plan: about 2 minutes in Vivado.
+  - **No board file for the part** (`DELIVER_FAIL:... no board file is registered`): only after the
+    user approves building without one, run `ipiasm::gate_override board "<their words>"`, then retry.
   - **STRUCTURAL** (counts differ, IP missing or extra): it refuses. Build through the plan
     instead, starting from the CED: the first cells-stage operation is
     `ipiasm::instantiate_ced <ced> {<option> <value>}`.
@@ -153,7 +246,9 @@ reference's own units (four AXI GPIO blocks), not pins.
   (`xilinx.com:bd_rule:microblaze_riscv`), choosing the `preset` that matches the processor's role
   (`Microcontroller` for bare-metal I/O control), with `axi_intc 1` whenever any interrupt is used
   and the interrupt wiring the reference describes. A processor with no interrupt path when the
-  reference has one is a defect, not a simplification.
+  reference has one is a defect, not a simplification. On Versal CIPS nothing connects the PS BSCAN
+  to the MDM by default; when the design uses the PS debug path, build that link as in
+  [connectivity](references/build-stages.md#3-connectivity-automation-first).
 
 **Keep tool output short.** Every tool result stays in the conversation and is re-read on every
 later turn, so a long result slows the rest of the build. Measured on the GitHub-issue designs:
@@ -186,6 +281,14 @@ experiments for the round in one script of `ipcfg::capture` calls and run it in 
 Edit the drafted template (its TODO list is `<out>/assembly_plan.template.todo.md`) instead of
 writing the plan from scratch; rerun `scratch_bind` only when the binding intent changes.
 
+**The plan is made to meet the DesignSpec, never the reverse.** The first scratch bind records
+what the spec requires (`<out>/spec_baseline.json`: device, board, blocks, their interfaces and
+parameters, clock domains, required functional contracts). Every plan check compares the spec
+with that record and refuses with `SPEC_BASELINE_FAIL:<requirements>` when one is gone or has
+a different value. Adding requirements (an interface or contract the scratch evidence showed
+is needed) is fine. When a requirement cannot be built, restore it and report it as the
+blocker; do not delete it, weaken it, or remove the record.
+
 The technology binder is optional when live discovery already resolves every
 operation, but plan execution is mandatory: run the normalized operation list
 through `ipiasm::assemble_from_plan` before manual repair.
@@ -199,8 +302,10 @@ batched internally. This is the sole exception to the script-per-stage rule.
 
 In an unattended run, an absent connection or unapplied parameter already required by the
 validated DesignSpec is **work remaining, not a reason to stop**. Build it with the documented
-helper and verify it. Stop only when the board/catalog lacks a required capability or Vivado
-offers multiple functionally different choices that the DesignSpec cannot distinguish.
+helper and verify it. A failing check (`PORTS_FAIL`, `CONNECT_FAIL`, `REACH_FAIL`, ...) is
+the same: repair it and rerun it. Stop only when the board/catalog lacks a required capability
+or Vivado offers multiple functionally different choices that the DesignSpec cannot
+distinguish.
 A closed gate blocks operations *after* that gate; it never blocks the earlier cell,
 clock, or connection work needed to open it.
 
@@ -226,7 +331,11 @@ clock, or connection work needed to open it.
 
    Read your own return from the tool result — `verbosity: full`, and
    `vivado_log_messages` to recover a truncated one. Same REFERENCE section.
-3. **Automation-first.** `apply_bd_automation` before any manual `set_property`/
+3. **Automation-first, within the user's authorization.** In manual mode, or when the user
+   restricts the cell list/configuration, do not run a rule in their BD that can add unapproved
+   IP or change those settings. Rehearse on a scratch copy, show the proposed changes and why,
+   and wait for approval or use a permitted explicit connection. Never treat an unsupported
+   setting as permission to substitute another. For normal assembly, try `apply_bd_automation` before manual `set_property`/
    `connect_bd_*`. Discover the rule (`::bd::util_cmd rules dump` once per session →
    `ipcfg::rule_for_vlnv`), read its live `-config` schema and context-legal values
    (`ipcfg::automation_rule_options <cell> <rule>`), run it and read the changes it reports. Manual wrappers are the fallback
@@ -241,7 +350,9 @@ clock, or connection work needed to open it.
 4. **Respect hardened coupling.** Supply only currently documented Vivado
    diagnostics to `detect_fabric_coupling`; `FABRIC:coupled` means discover and
    use the matching subsystem automation rather than prescribing NMU/NSU/INI
-   wiring from another design.
+   wiring from another design. For an explicitly requested static-to-hierarchy
+   INI between configured NoC instances, use the plan operations in
+   [Hierarchy and NoC INI](REFERENCE.md#hierarchies-with-a-static-to-partition-noc-ini).
 5. **Board file first.** The board file is the source of every parameter it owns
    (`*_BOARD_INTERFACE`, presets, memory controller count/speed grade, pin LOCs). Bind the
    hook, then stop writing those parameters. A board-supported part with zero
@@ -439,7 +550,7 @@ the section for the stage you are in (`Grep` its heading, then `Read` that secti
 - **[2. Clocks / resets](references/build-stages.md#2-clocks--resets-automation-first)**: automation first;
   clock contracts carry the spec's tolerances (never invent one).
 - **[3. Connectivity](references/build-stages.md#3-connectivity-automation-first)**: automation first;
-  required ports, interrupts and reachability checked.
+  required ports, interrupts, the PS BSCAN to MDM link (MicroBlaze V) and reachability checked.
 - **[3b. NoC traffic gate](references/build-stages.md#3b-noc-traffic-gate-versal-with-a-noc-na-elsewhere--say-so)**:
   QoS plan, `check_qos` and `check_noc_solution` (NA without a NoC).
 - **[4. Address map](references/build-stages.md#4-address-map-automation-first)**: automation first, named
@@ -448,10 +559,22 @@ the section for the stage you are in (`Grep` its heading, then `Read` that secti
   `validate_bundle`, then the final gate (`ipiasm::deliver` runs it from the plan).
 
 ### 6. Deliverables — the moment `VALIDATE:PASS` first appears
+Maintain `<out>/assembly-changes.md` **as the design changes**, including partial or failed stages.
+Before an automation or repair, save the BD and copy its `.bd` file to a fresh evidence path.
+Save and snapshot again afterward, even if the operation reported a failure. For each pair run
+`python3 scripts/change_report.py BEFORE.bd AFTER.bd --operation 'rule and target or plan operation' --reason 'requirement and reason for this change' >> <out>/assembly-changes.md`.
+For a compiled stage, compare at least the saved stage boundaries and use the operation receipts
+to explain each unrequested addition or substitution; distinguish observed effects from inferred
+reasons. If a snapshot or explanation is unavailable, say so. Link the report and summarize
+unexpected changes in the response, including when blocked; a clean validate is not a change log.
+
 **One call does all of this:** `puts [ipiasm::deliver <out>]` (with `verbosity: "digest"`) runs the
 final gate from the plan, `delivery_guard`, the exports below, the guard again, the delivery
 context check and the timing report, and returns `DELIVERED xsa=... bd_tcl=... timing=...` or
-`DELIVER_FAIL:<step>`. Fix what a `DELIVER_FAIL` names and call it again; the steps it runs are:
+`DELIVER_FAIL:<step>`. `DELIVERED` gives its paths relative to the Vivado working directory (the
+workspace). Give every path in the final report the same way, including a block design Tcl you
+export to another location yourself (`outputs/hw/bd.tcl`, never `/tmp/.../outputs/hw/bd.tcl`).
+Fix what a `DELIVER_FAIL` names and call it again; the steps it runs are:
 
 Require `ipiasm::delivery_guard` → `DELIVERY_GUARD:OK` immediately before:
 `save_bd_design`; `generate_target all`; `make_wrapper -top` + add it; `write_bd_tcl

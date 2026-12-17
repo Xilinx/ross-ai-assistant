@@ -11,7 +11,8 @@ Outputs appear under the process working directory or **`Debug.profiling_directo
 | File | Source | Content |
 |------|--------|---------|
 | `xrt.run_summary` | XDP summary writer | **Primary** — open in Vitis Analyzer |
-| `aie_profile.csv` | AIE profile plugin | Counter samples per tile/metric |
+| `aie_profile_*.csv` | AIE profile plugin | Counter samples per tile/metric |
+| `aie_status_<device>_<timestamp>.json` | AIE status plugin when `[Debug] aie_status=true` | Tile status for a hardware hang, written with the runtime error message. No event-trace compile. `xrt-smi examine -r aie` writes the same kind of JSON (see `methodologies.md`) |
 | `summary.csv` | Database summary | May include AIE-related summary rows |
 | `aie_trace_*.txt` / `aie_trace_plio_*` / `aie_trace_gmio_*` | AIE trace offload | Raw event trace packets |
 | `aie_event_runtime_config.json` | Trace config snapshot | Metrics active for the run |
@@ -23,12 +24,10 @@ Outputs appear under the process working directory or **`Debug.profiling_directo
 vitis_analyzer xrt.run_summary
 ```
 
-1. **Set compile directory** → `Work/<graph>.aiecompile_summary` (kernel/source correlation).
+1. **Set compile directory** → `Work/<graph-source-file>.aiecompile_summary` (kernel/source correlation).
 2. **Profile view** — counter tables, heat maps, interface latency, throughput columns.
 3. **Trace view** — per-tile event timelines (requires `aie_trace=true` run).
-4. **Timeline (system)** — when **`enable_system_timeline=true`** (runtime-only; no extra
-   compile flags) and host / PL / AIE trace were captured with their **normal** trace
-   settings in the same run; Analyzer post-processes using polled AIE timestamps
+4. **Timeline (system)** — when **`enable_system_timeline=true`** and AIE event trace, host trace and PL data trace were captured in the same hardware run; Analyzer post-processes using polled AIE timestamps
    (e.g. `aie_event_timestamps.bin`).
 
 ## Answering the three canonical questions
@@ -38,7 +37,7 @@ vitis_analyzer xrt.run_summary
 | Artifact | What to read |
 |----------|--------------|
 | Profile: Interface Latency table | Cycles between configured port pairs (`interface_tile_latency`) |
-| Profile: `execution` per kernel | Compute time vs waiting |
+| Profile: `heat_map` + `stalls` per kernel | Active vs stall time |
 | Trace: interface + core rows | Time from port event to kernel `functions` entry |
 
 `interface_tile_latency` gives **one cycle count** for the selected transaction; trace gives timing
@@ -51,8 +50,9 @@ for **every** transaction.
 | Profile `stalls` / `conflicts` / `*_stalls` | Tile or port with highest counts | Not available — counts only |
 | Trace `all_stalls`, `*_channels*` | Same tiles in trace legend | Event timestamps — zoom timeline |
 
-Black bars or gaps in trace → buffer overflow; increase `buffer_size` or narrow
-`tile_based_*` range.
+Black bars or gaps in trace are dropped packets on the trace streams: add streams or
+`trace-plio-width=128`, use fewer tiles per stream, or vertical placement
+(`compile_failure_recovery.md`). `buffer_size` only helps a full trace buffer.
 
 ### Tile-to-tile transfer inefficiency
 
@@ -68,7 +68,7 @@ Black bars or gaps in trace → buffer overflow; increase `buffer_size` or narro
 |-------------|-----------|
 | AIE trace only | Internal AIE timebase |
 | AIE + host / PL raw CSVs | **Not** directly aligned without post-processing |
-| `enable_system_timeline=true` + normal trace capture in same run | Unified Timeline in Analyzer (**runtime** flag; polls AIE timestamps; no extra compile options) |
+| `enable_system_timeline=true` + AIE, host and PL trace in the same hardware run | Unified Timeline in Analyzer (polls AIE timestamps) |
 
 See **`vitis-host-profile`** for host trace contamination when PL offload is on.
 
@@ -80,7 +80,7 @@ See **`vitis-host-profile`** for host trace contamination when PL offload is on.
 | Profile warnings, empty tiles | Wrong graph/kernel/tile names in ini |
 | Trace for some tiles only | Compile routing partial (`Xrouter=skipunroutabletracenets`) |
 | No latency row | Invalid `interface_tile_latency` ports or empty `stream_ids` |
-| `aie_profile.csv` missing | `aie_profile=false` or no valid metric config |
+| `aie_profile_*.csv` missing | `aie_profile=false` or no valid metric config |
 
 ## Multi-run consolidation
 

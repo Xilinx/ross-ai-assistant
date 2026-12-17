@@ -4,10 +4,14 @@ description: Program Versal hardware using Vivado Hardware Manager in Segmented 
 license: MIT
 compatibility: Requires Vivado Hardware Manager, access to AMD Versal hardware, and matching boot.pdi and pld.pdi images.
 metadata:
-   version: "1.0.0"
+   version: "1.0.2"
    stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 Guide the user through programming Versal hardware via the Vivado Hardware Manager in Segmented Configuration mode.
 

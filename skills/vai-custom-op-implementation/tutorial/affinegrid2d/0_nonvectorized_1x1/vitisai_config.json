@@ -15,16 +15,15 @@
                 "logging_level": "info",
                 "fe_args": "small-tensor-threshold-unwrapping=0",
                 "experiment_features": [
-                    "KeepOrphanNodes"
+                    "KeepOrphanNodes",
+                    "RequireFullNPUOffload"
                 ],
                 "max_num_partitions": 100,
                 "threshold_gops_percent": 0,
-                "aiecompiler_args": "--compile-for-x86sim=true --x86sim-as-shared-library=true --Xelfgen=-j2",
+                "aiecompiler_args": "--compile-for-x86sim=true --x86sim-as-shared-library=true --custom-op-debug-info=true --Xelfgen=-j2",
                 "runner_type": "x86sim",
-                "custom_ops": {
-                    "mydomain.myAffineGrid2D": {
-                        "op_config": "customop_affinegrid2d/customop_affinegrid2d.yaml"
-                    }
+                "custom_ops_patterns": {
+                    "post_frontend_mlir": ["customop_affinegrid2d/customop_affinegrid2d_match.pdll"]
                 }
             }
         }

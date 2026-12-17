@@ -46,7 +46,19 @@ def _tcl(value: str) -> str:
 
 
 def load_object(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text())
+    """The JSON object in path; a parse error names the file and quotes the offending line.
+
+    A bare json error ("Extra data: line 41 column 1") does not say which input broke: an
+    agent whose shell left a heredoc terminator (EOF) in binding_intent.json kept re-running
+    scratch_bind unchanged instead of repairing the file."""
+    text = path.read_text()
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        lines = text.splitlines()
+        bad = lines[exc.lineno - 1].strip() if 0 < exc.lineno <= len(lines) else ""
+        raise BindError(f"{path.name} is not valid JSON ({exc.msg} at line {exc.lineno}: "
+                        f"{bad[:80]!r}); rewrite the file, then rerun") from None
     if not isinstance(value, dict):
         raise BindError(f"{path}: root must be an object")
     return value
@@ -55,7 +67,9 @@ def load_object(path: Path) -> dict[str, Any]:
 def validate_intent(intent: dict[str, Any]) -> None:
     blocks = intent.get("blocks")
     if intent.get("schema_version") != 1:
-        raise BindError("binding intent schema_version must be 1")
+        raise BindError("binding intent schema_version must be 1 (binding_intent.json maps each "
+                        "role to version-free vlnv_candidates, see ASSEMBLY_PLAN.md \"Binding "
+                        "intent\"; it is not a copy of design_spec.json)")
     if not isinstance(blocks, dict) or not blocks:
         raise BindError("binding intent blocks must be a non-empty object")
     for role, block in blocks.items():
@@ -69,8 +83,8 @@ def validate_intent(intent: dict[str, Any]) -> None:
                 f"blocks.{role}.vlnv_candidates must be version-free vendor:library:name"
             )
         if "instance" in block and (not isinstance(block["instance"], str)
-                                    or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", block["instance"])):
-            raise BindError(f"blocks.{role}.instance must be a cell name (a letter, then letters, digits or _)")
+                                    or not re.fullmatch(r"(?:[A-Za-z][A-Za-z0-9_]*/)?[A-Za-z][A-Za-z0-9_]*", block["instance"])):
+            raise BindError(f"blocks.{role}.instance must be a cell name or hierarchy/cell (each starts with a letter)")
 
 
 def _reference_configs(spec: dict[str, Any] | None) -> dict[str, dict[str, str]]:
@@ -130,6 +144,12 @@ def generate_probe_tcl(
             '  set __defs [lsort -dictionary -decreasing [get_ipdefs -all -quiet "${__candidate}:*"]]',
             "  foreach __definition $__defs {",
             "    incr __attempt",
+            # Issue 546: when ipcfg is loaded, its part gate (SUPPORTED_PARTS) predicts the create-time
+            # [BD 5-683] for this part, so record that and skip the create instead of trying it.
+            f"    if {{[llength [info commands ::ipcfg::part_status]] && ![catch {{ipcfg::part_status $__definition}} __part] && $__part eq {{WRONG_PART}}}} {{",
+            f"      __bind_emit catalog.{role}.attempt_${{__attempt}} \"$__definition: WRONG_PART, not created (SUPPORTED_PARTS excludes the open part)\"",
+            "      continue",
+            "    }",
             # Through ipiasm's probe helper, so the guard on hand-made create_bd_cell lets it run.
             f"    if {{[catch {{if {{[llength [info commands ::ipiasm::_probe_create]]}} {{::ipiasm::_probe_create $__definition {probe}}} else {{create_bd_cell -type [expr {{[lindex [split $__definition :] 1] eq \"inline_hdl\" ? \"inline_hdl\" : \"ip\"}}] -vlnv $__definition {probe}}}}} __create]}} {{",
             f"      __bind_emit catalog.{role}.attempt_${{__attempt}} \"$__definition: $__create\"",

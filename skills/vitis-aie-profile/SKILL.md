@@ -5,16 +5,15 @@ description: >-
   Covers counters-vs-trace decisions, v++ event-trace flags, trace compile-failure recovery, and
   xrt.ini [AIE_profile_settings] and [AIE_trace_settings] for tile-scoped capture. Answers
   questions like "What is the latency of my AIE kernel?", "Where and when are my data transfers
-  stalling?", "What is the average throughput/bandwidth on my PLIO or GMIO port?", and "Are my AIE
-  kernels overlapping in time?" Interprets aie_profile.csv, aie_trace outputs, and Vitis Analyzer
-  timelines. For PL or host-only profiling, use vitis-pl-profile or vitis-host-profile. Load it
-  before answering even if it seems familiar: it holds version-checked metric names and documented
-  stall fixes general knowledge gets wrong. Not for general Vitis work without a profiling or
+  stalling?", "What is the average throughput/bandwidth on my PLIO or GMIO port?", "Are my AIE
+  kernels overlapping in time?", and "Which AI Engine tiles are stuck on a hardware hang?" Interprets aie_profile_*.csv, aie_trace output, and Analyzer
+  timelines. For PL or host-only profiling, use vitis-pl-profile or vitis-host-profile. Load before
+  answering: it holds version-checked metric names and documented stall fixes. Not for general Vitis work without a profiling or
   trace question (e.g. HLS or ADF code, SD-card images, platforms). The Versal `v++ --package`
   step is in scope when the xclbin must carry AIE profile or trace metadata.
 license: MIT
 compatibility: >-
-  Versal / AI Engine design with XRT; hardware or hw_emu (sw_emu not supported).
+  Versal / AI Engine design with XRT; hardware (event trace; hw_emu for counters only; sw_emu not supported).
   Event trace requires graph compile with event-trace=runtime. Unified host+PL+AIE
   timeline may require vitis-host-profile and vitis-pl-profile.
 metadata:
@@ -34,21 +33,10 @@ Help users **profile AI Engine kernels** end to end: choose **counters vs event 
 add **compile-time trace infrastructure** only when needed, configure **runtime** `xrt.ini`,
 recover from **trace-related build failures**, and **interpret** profiling/trace artifacts.
 
-**When asked directly whether a "standard" or "documented" procedure exists, check before
-answering — don't default to "yes," and don't default to "no" either.** Some AMD
-documentation genuinely does contain a named, citable procedure for a question that sounds
-like it might be open-ended (e.g. UG1076's **Memory Stall Analysis** section gives a real
-repeated/loop-pattern-vs-one-time-or-small-count heuristic for telling a real stall
-bottleneck from noise — see `references/methodologies.md`). Denying that such a procedure
-exists when it does is the same overclaiming problem as inventing one that doesn't — both
-misrepresent what's actually documented. If the procedure that exists is scoped to a
-different tool/flow than this skill covers (e.g. UG1076's stall-analysis heuristic above is
-written for the `aiesimulator` + Vitis IDE/Analyzer trace-view workflow, not this skill's
-`xrt.ini`/hardware-runtime domain), say so explicitly — cite the real procedure, name the
-scope it applies to, and give this skill's own closest hardware-runtime equivalent (compare
-the tile's stall count/percentage against the rest of the array, check whether it recurs
-across runs) as general practice, not as an equivalent named procedure if one doesn't exist
-in this skill's own domain.
+**When asked whether a "standard" or "documented" procedure exists, check before answering;**
+don't default to "yes" or "no." If a documented procedure exists but is scoped to another tool
+or flow, cite it, name that scope, and give this skill's hardware-runtime equivalent as general
+practice (see `references/methodologies.md`).
 
 **Diagnosis first, then the documented fix — not invented code.** This skill's own content
 covers *reading* metrics/counters/trace and naming the mechanism (memory, stream, lock, or
@@ -57,7 +45,7 @@ guides — this skill does not reproduce them, but it must point to them instead
 
 | Diagnosed mechanism | Documented resolution to cite |
 |---------------------|-------------------------------|
-| Memory stall | **UG1315** `AIE_MEMORY_STALLS` / `AIE_STALL` and **UG1076** *Memory Stall Analysis* (scenario/solution table: separate banks, `BufferOptLevel`, virtual resource annotations) |
+| Memory stall | [**UG1315**](https://docs.amd.com/r/en-US/ug1315-vitis-guidance/) `AIE_MEMORY_STALLS` / `AIE_STALL` and **UG1076** *Memory Stall Analysis* (scenario/solution table: separate banks, `BufferOptLevel`, virtual resource annotations) |
 | Stream / cascade stall | **UG1315** `AIE_STALL` (FIFO depth, balance stream reads/writes in the loop, maximize PL-to-AIE interface bandwidth) |
 | Lock stall | **UG1315** `AIE_STALL` → LOCK_STALL (acquire/release on time, ping-pong buffers, balance kernel throughput, local buffers, match PL interface throughput) |
 | Kernel compute itself is slow (cycles not explained by stalls) | **UG1079** (AIE) / **UG1603** (AIE-ML) kernel optimization: vectorization, software pipelining, `chess_loop_range` |
@@ -78,7 +66,7 @@ Required answer shape for any "how do I fix / optimize this?" question:
 | Skill | Scope |
 |-------|-------|
 | **`vitis-pl-profile`** | PL `v++ --profile.*` monitors and `debug_ip_layout` (system-level PL trace for unified timeline). |
-| **`vitis-host-profile`** | Host trace; **`enable_system_timeline=true`** at runtime aligns AIE with host (no extra compile flags). |
+| **`vitis-host-profile`** | Host trace; **`enable_system_timeline=true`** aligns AIE with host when both are captured in the same hardware run. |
 
 ## When to apply this skill
 
@@ -88,8 +76,9 @@ Required answer shape for any "how do I fix / optimize this?" question:
 - User needs to **add event trace at compile time** (`event-trace=runtime`, trace routing).
 - **AIE graph compile or system link fails** after enabling event trace.
 - User is unsure whether **`aie_profile` counters** are enough vs full **event trace**.
-- User shares **`xrt.run_summary`**, `aie_profile.csv`, or `aie_trace_*.txt` outputs.
+- User shares **`xrt.run_summary`**, `aie_profile_*.csv`, or `aie_trace_*.txt` outputs.
 - User configured wrong graph/tile names and gets XRT warnings about invalid tiles.
+- User reports a **hardware hang** and wants to know **which AI Engine tiles are stuck**.
 
 **Run targets:** **`sw_emu` (`-t sw_emu`) is no longer supported** — new designs
 **cannot** be built targeting software emulation. Use **`hw`** for trace-enabled graph
@@ -103,7 +92,12 @@ and link builds.
 | **Runtime switch** | `[Debug] aie_profile=true`, `[AIE_profile_settings]` | `[Debug] aie_trace=true`, `[AIE_trace_settings]` |
 | **Data shape** | Aggregated samples (rates, heat maps, conflict counts) | Timestamped event streams (function entry/exit, stall episodes) |
 | **Overhead** | Lower | Higher (routing resources, DDR/PL bandwidth) |
-| **Best for** | Throughput, utilization %, DMA lock conflicts, port bandwidth averages | *When* kernels run relative to each other, stall *sequences*, function-level timeline, debug hangs |
+| **Best for** | Throughput, utilization %, DMA lock conflicts, port bandwidth averages | *When* kernels run relative to each other, stall *sequences*, function-level timeline |
+
+**Hardware hang (which tiles are stuck):** do not recompile for event trace. Use
+`[Debug] aie_status=true`, or while the design is hung run
+`xrt-smi examine -r aie -d 0 -f json -o aie_status.json` or XSDB `aiestatus examine`.
+Procedure: `references/methodologies.md`.
 
 **Default stance:** recommend **`aie_profile` counters first** unless the question needs
 **time order** or **per-invocation** detail. Only then add compile-time trace.
@@ -124,8 +118,8 @@ Full decision table: `references/counters_vs_trace.md`.
 3. **Last match wins (metric scoping)** — Write each ini key **once per section**.
    Multiple specifications go on that same key, separated by **`;`**. Repeating the key
    within the same section is invalid and fails at runtime. If those specifications match the **same tile**,
-   **only the last one takes effect**. Use combined metric sets (e.g.
-   `input_output_ports_stalls`) when multiple behaviors are needed on the same tiles.
+   **only the last one takes effect**. Profile input and output stalls in separate runs; no single profile set combines them. For event trace, the interface-tile trace set
+   `input_output_ports_stalls` covers both.
    See `references/parameter_outline.md`.
 
 4. **Phased methodology (default)**
@@ -136,10 +130,9 @@ Full decision table: `references/counters_vs_trace.md`.
 
 5. **Timestamp alignment / system timeline** — Raw AIE event trace is **not** on the host
    trace timebase until **post-processing**. Set **`enable_system_timeline=true`** in
-   **`[AIE_trace_settings]`** at **runtime only** — no extra compile flags beyond normal
-   trace builds. XRT polls AIE timestamps during the run; Vitis Analyzer aligns AIE with
+   **`[AIE_trace_settings]`** (default `true`; needs `aie_trace=true`). XRT polls AIE timestamps during the run; Vitis Analyzer aligns AIE with
    host and PL in post-processing. A **unified host + PL + AIE** timeline typically needs
-   all three companion skills in the same run: **`vitis-host-profile`** (host trace ini),
+   all three companion skills' trace builds in the same hardware run: **`vitis-host-profile`** (host trace ini),
    **`vitis-pl-profile`** (PL `device_trace` + profile-enabled xclbin), and this skill
    (`aie_trace` + `enable_system_timeline`).
 
@@ -161,6 +154,7 @@ Full decision table: `references/counters_vs_trace.md`.
 | Stall **type over time** (which stall, when, in which function) | Event trace (`all_stalls` / `partial_stalls`) | **Yes** |
 | Unified **host + PL + AIE** timeline | **`vitis-host-profile`** + **`vitis-pl-profile`** + `enable_system_timeline` | **Yes** for AIE trace build |
 | **"How do I fix / optimize / speed up …?"** | Confirm the mechanism with the rows above, then cite the **documented resolution** for that mechanism (UG1315 / UG1076 / UG1079 / UG1603 — see Diagnosis-first table); label anything beyond it as general guidance | Per the diagnosis row |
+| Hardware **hang** — which AI Engine tiles are stuck? | `[Debug] aie_status=true`, or while hung: `xrt-smi examine -r aie` / XSDB `aiestatus examine` (`references/methodologies.md`) | **No** |
 
 If counters suffice, skip to **§6** (runtime `xrt.ini`) and **do not** add `--event-trace`.
 
@@ -170,7 +164,7 @@ Question-specific ini recipes: `references/methodologies.md`.
 
 **Tiles / graphs**
 
-- Open `Work/<graph>.aiecompile_summary` in Vitis Analyzer → **Graph** / **Array** views.
+- Open `Work/<graph-source-file>.aiecompile_summary` in Vitis Analyzer → **Graph** / **Array** views.
 - Or dump from xclbin:
 
 ```bash
@@ -178,11 +172,11 @@ xclbinutil --input <design.xclbin> \
   --dump-section AIE_TRACE_METADATA:JSON:aie_trace_metadata.json
 ```
 
-Use `TileMapping.AIEKernelToTileMapping` (graph, column, row, function).
+Use `aie_trace_metadata.TileMapping.AIEKernelToTileMapping` (graph, column, row, function).
 
 **Event trace available?**
 
-- In the same JSON, `aiecompiler_options.event_trace` should be **`runtime`**. If section
+- In the same JSON, `aie_trace_metadata.aiecompiler_options.event_trace` should be **`runtime`**. If section
   missing or `event_trace` absent → **`aie_trace=true` will not work**; use profiling only
   or continue to **§4** (compile-time trace).
 
@@ -195,6 +189,7 @@ Details: `references/tile_discovery.md`.
 | **Kernel latency** | `interface_tile_latency` between source/dest graph ports | Trace + function/stall timeline on path tiles |
 | **Where/when transfers stall** | `stalls`, `dma_stalls_*`, interface `*_stalls` | `all_stalls`, `s2mm_channels`, `mm2s_channels` on tile ranges |
 | **Tile transfer inefficiency** | `heat_map`, throughput counters | `all_dma`, channel trace metrics on bottleneck ranges |
+| **Hang / which tile is stuck** | `aie_status=true`, or `xrt-smi examine -r aie` / XSDB `aiestatus examine` while hung | **Not required.** Do not add event trace just to name the stuck tiles |
 
 ### 4. Add compile-time trace (when required)
 
@@ -205,7 +200,7 @@ Use **`event-trace=runtime` only** — fixed compile-time values (`functions`,
 depth in **`xrt.ini`** at run time (§6).
 
 ```bash
-v++ -c --mode aie --platform <platform.xpfm> \
+v++ -c --mode aie --platform <platform> \
   --config aie_trace.cfg \
   --include ./src --include ./src/kernels \
   --aie.workdir ./Work \
@@ -227,17 +222,17 @@ xlopt=0
 |------|------|
 | `event-trace=runtime` | **Required.** Only valid compile-time value |
 | `event-trace-port=gmio` | **Default** when PL is scarce or trace fits DDR buffer |
-| `event-trace-port=plio` | PL offload — circular DDR buffer + continuous offload for large history |
+| `event-trace-port=plio` | PL offload — circular DDR buffer (`reuse_buffer=true` + `periodic_offload=true`, run time) for large history |
 | `broadcast-enable-core=true` | Aligns core start times (~100 cycle skew without it) |
 | `xlopt=0` | Disables kernel inlining so **function names** appear in trace |
-| `num-trace-streams=N` | **PLIO only** — minimum streams to avoid overruns without wasting NMU/PL |
+| `num-trace-streams=N` | **GMIO or PLIO** output trace streams — minimum to avoid overruns without wasting NMU/PL. v++ default is 4; a single-column design starts at 1 and increases if trace drops |
 
 **GMIO vs PLIO:** Assess **remaining PL resources after the application is placed** first —
 this is the dominant, non-negotiable factor, not one of two equally-weighted options. **If PL
 is already scarce/heavily consumed by the application's own compute logic, GMIO is normally the
 only path that fits** — PLIO would consume additional PL routing/stream resources on top of
 what's already scarce, risking build/link failure for no benefit. Only consider PLIO (circular
-buffer + continuous offload for long trace history) when there is confirmed PL headroom left
+buffer with `reuse_buffer=true` + `periodic_offload=true` for long trace history) when there is confirmed PL headroom left
 after the application. Right-size `num-trace-streams` — extra streams beyond what the design
 needs only waste resources.
 
@@ -252,23 +247,21 @@ always an `.xsa`. Do not "fix" a missing xclbin by changing that suffix.
 
 If the user also needs **PL** activity on a unified timeline, build PL trace with
 **`vitis-pl-profile`** (e.g. `--profile.data` at link). Those monitors are implemented
-into the XSA and carried into the xclbin by package. **`enable_system_timeline`**
-is **runtime-only** — not an extra compile or package requirement.
+into the XSA and carried into the xclbin by package. A unified timeline also needs AIE event trace built in (Step A), and host and PL trace in the same hardware run; `enable_system_timeline` (§6) aligns them.
 
-**`--profile.aie:<arg>` is a real `v++ --link` flag** for PL-routed AIE stream
+**`--profile.aie <arg>` is a real `v++ --link` flag** (space, not colon) for PL-routed AIE stream
 profiling (`<arg>` = `all` / `<pin_name>` / `<ADF_graph_argument>` — e.g.
-`--profile.aie:DataIn1`) — never deny it exists. **Pin-naming rule (always state this
+`--profile.aie all`) — never deny it exists. **Pin-naming rule (always state this
 when scoping to one stream):** `<pin_name>` must be the port's `create()` string
 (e.g. `adf::input_plio::create("DataIn1", ...)`), **not** the graph's C++ member
 variable name — the two are often the same by convention but are not required to
-be, and using the member-variable name silently profiles the wrong port (or none)
-with no build error. `--profile.aie` is usually **not** the first choice: prefer
+be, and using the member-variable name profiles the wrong port (or none). v++ link warns `VPL 60-2447 Interface not found` and continues, so check the link log for it. `--profile.aie` is usually **not** the first choice: prefer
 runtime `aie_profile`/`aie_trace` (no PL routing cost) unless PL and AIE activity
 specifically need to appear together on one PL-instrumented view. Full detail:
 `references/event_trace_options.md`.
 
 ```bash
-v++ -l -t hw --platform <platform.xpfm> \
+v++ -l -t hw --platform <platform> \
   --profile.data all:all:all \
   libadf.a <kernel.xo> ... \
   -o binary_container.xsa
@@ -303,7 +296,7 @@ xclbinutil --input binary_container.xclbin \
   --dump-section AIE_TRACE_METADATA:JSON:aie_trace_metadata.json
 ```
 
-Confirm `aiecompiler_options.event_trace` is **`runtime`**. The expected steps that
+Confirm `aie_trace_metadata.aiecompiler_options.event_trace` is **`runtime`**. The expected steps that
 produce this section are:
 
 1. Step A compiles the graph with `event-trace=runtime` and writes `libadf.a`.
@@ -316,11 +309,11 @@ Do not re-link with `-o *.xclbin`.
 
 Follow `references/compile_failure_recovery.md`. Summary:
 
-1. **Trace net routing errors** → `--aie.Xrouter=skipunroutabletracenets` (partial trace).
-2. **NMU / trace stream exhaustion** → reduce `--aie.num-trace-streams`; try **gmio**.
-3. **Congested array** → **`location_constraint bounding_box(...)`** in graph code.
-4. **Still failing** → narrow **runtime** trace scope in **`xrt.ini`** — do **not** use
-   removed fixed compile-time `event-trace` values.
+1. **Trace net routing errors** (`aiecompiler 35-4476`) → `--aie.Xrouter=skipunroutabletracenets` (partial trace). If the build still fails, always also offer bounding box placement (step 3) as the next build step.
+2. **NMU / trace stream exhaustion** (`83-2251`) → reduce `--aie.num-trace-streams`; if it persists, switch to **gmio**.
+3. **Congested array** → bounding box placement: `location<graph>(*this) = bounding_box(...)` in the graph constructor; prefer vertical placement.
+
+`xrt.ini` is read at run time, so it cannot fix a build failure. Do not add run-time steps to a routing failure.
 
 Always state **impact**: partial routing, fewer tiles traced, or placement constraints.
 
@@ -331,7 +324,8 @@ Always state **impact**: partial routing, fewer tiles traced, or placement const
 ```ini
 [Debug]
 aie_profile=true
-profiling_directory=/path/to/output
+# profiling_directory is a relative folder name; absolute paths are ignored
+profiling_directory=aie_out
 
 [AIE_profile_settings]
 interval_us=1000
@@ -350,7 +344,7 @@ aie_profile=true
 interval_us=500
 graph_based_aie_metrics=all:all:stalls
 tile_based_aie_memory_metrics=all:conflicts
-graph_based_interface_tile_metrics=all:all:input_ports_stalls:0
+graph_based_interface_tile_metrics=all:all:input_stalls:0
 ```
 
 **Event trace (requires trace-enabled build)**
@@ -373,12 +367,14 @@ Write each key **once per section**. Pass multiple specs on that same key separa
 **`;`** — repeating the key within the same section is invalid and fails at runtime.
 **Last match wins** per tile.
 
+For UG1076's default metric sets, set the tile-based selectors explicitly rather than leaving them unset (`parameter_outline.md`, Tile-based metrics).
+
 Full key reference: `references/parameter_outline.md`.
 
 ### 7. After the run — artifacts and answers
 
 See `references/artifact_map.md`. Open `xrt.run_summary` in Vitis Analyzer; set **AI
-Engine Compile Directory** to `Work/*.aiecompile_summary` for symbol resolution.
+Engine Compile Directory** to `Work/<graph-source-file>.aiecompile_summary` for symbol resolution.
 
 | Question | Where to look |
 |----------|---------------|
@@ -386,6 +382,7 @@ Engine Compile Directory** to `Work/*.aiecompile_summary` for symbol resolution.
 | Stall **where** | Profile heat/stall columns; memory `conflicts` / `dma_locks` |
 | Stall **when** | Trace timeline — stall-colored intervals per tile |
 | Tile transfer inefficiency | Throughput counters tile-to-tile; trace `all_dma` for ordering gaps |
+| Hang / deadlock: which tile is stuck | XRT warnings (`Potential deadlock/hang found…`, `Potential stuck cores found… Tile : (c,r)`) and `aie_status_<device>_<timestamp>.json` from `aie_status=true`, or the status JSON from `xrt-smi examine -r aie` / XSDB `aiestatus examine`. In Vitis Analyzer, the Tile Status table gives the stalled port and PC, and the Graph view highlights the stalled path. Procedure: `references/methodologies.md`. No event-trace rebuild |
 
 **Iterate:** change profile metrics / tiles without recompile; change trace metrics freely
 if build used `event-trace=runtime`; narrow ranges to cut volume.
@@ -436,14 +433,17 @@ answer.
   data alone can't determine that — name what the data shows and what additional
   information (graph topology, design intent) would resolve the ambiguity.
 - **Do not** add `--event-trace` when **`aie_profile` counters** answer the question.
+- **Hardware hang — which tiles are stuck — does not need an event-trace rebuild.** Use `[Debug] aie_status=true`, or while hung `xrt-smi examine -r aie -d 0 -f json -o aie_status.json` or XSDB `aiestatus examine` (`references/methodologies.md`).
 - **`event-trace=runtime` only** — never recommend removed fixed compile-time values.
 - **Choose `event-trace-port` from design resources and trace volume** — not one default for all designs.
-- **Right-size `num-trace-streams`** (PLIO) — minimum to avoid overruns.
+- **Right-size `num-trace-streams`** (GMIO or PLIO) — minimum to avoid overruns.
 - **Never** promise `aie_trace` without verifying `AIE_TRACE_METADATA`.
-- **Last match wins** — use combined metric sets when multiple behaviors are needed on same tiles.
-- **`enable_system_timeline`** is **runtime-only** — no extra compile flags beyond normal trace builds.
+- **Last match wins** — use separate runs when one tile needs two metric sets.
+- **`enable_system_timeline`** needs `aie_trace=true`. The unified timeline also needs AIE event trace built in and host and PL trace in the same hardware run.
 - **`--profile.trace_memory`** and PL options → **`vitis-pl-profile`**.
-- Warn on **trace buffer full** / black bars — increase `buffer_size`, narrow scope, or lighter metrics.
+- Black bars are dropped trace packets: fix with `num-trace-streams`, `trace-plio-width=128`, fewer tiles per stream, or vertical placement. `buffer_size` only helps a full trace buffer.
+- **Memory-tile trace is AIE-ML and later only.** `graph_based_memory_tile_metrics`, `tile_based_memory_tile_metrics`, and the memory-tile DMA metrics `s2mm_channels_stalls` / `mm2s_channels_stalls` have **no effect on AIE1 platforms such as VCK190**. Don't set them there. Use AIE-tile or interface-tile trace instead, and check the target device first (`references/parameter_outline.md`).
+- **Memory-tile features in general (profile and trace) need AIE-ML or later.** Memory-tile metrics do nothing on AIE1 platforms such as VCK190.
 - **`aie_profile` and `aie_trace` together** only when counters **and** timeline are needed in one run.
 - **`sw_emu` is not supported** for new designs.
 - **Versal link output is `.xsa`.** `v++ -l -o *.xclbin` is Zynq-7000 / Zynq UltraScale+ MPSoC only. On Versal, `v++ -p` consumes the linked `.xsa` plus `libadf.a` and writes the xclbin. Verify `AIE_TRACE_METADATA` on that packaged xclbin.
@@ -453,7 +453,7 @@ answer.
 ### In-skill references
 
 - [Counters vs trace decision guide](references/counters_vs_trace.md)
-- [Event trace compile & runtime options](references/event_trace_options.md)
+- [Event trace compile options](references/event_trace_options.md)
 - [Compile failure recovery & bounding boxes](references/compile_failure_recovery.md)
 - [Ini keys and metric syntax](references/parameter_outline.md)
 - [Finding tiles and graphs](references/tile_discovery.md)
@@ -466,15 +466,5 @@ answer.
 When the user needs official documentation beyond a minimal ini recipe — full metric tables,
 event-trace build flow, or Analyzer AIE views — point to **`references/user_guides.md`**
 and include **one or two** relevant links.
-
-| Topic | Primary guide |
-|-------|----------------|
-| AIE profile/trace metrics and event trace | **UG1076** — *AI Engine Tools and Flows* |
-| **`xrt.ini`** Debug / AIE settings keys | **UG1702** — *xrt.ini File* |
-| Profiling flow + Profile Summary | **UG1700** — *Enabling Profiling in Your Application* |
-| Event trace build / routing / troubleshooting | **UG1076** — Event Trace sections |
-| Unified host + PL + AIE timeline | **UG1076** + **`vitis-host-profile`** + **`vitis-pl-profile`** |
-| Missing PL device trace in xclbin | **`vitis-pl-profile`** + UG1700 link instrumentation |
-| Versal link vs package (`.xsa` then `.xclbin`) | **UG1701** — *Linking with the Vitis Integrated Flow* and *Packaging with Vitis and EDF* |
 
 Direct URLs and a question→guide table: [references/user_guides.md](references/user_guides.md).

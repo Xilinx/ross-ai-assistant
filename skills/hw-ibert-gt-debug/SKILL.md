@@ -12,7 +12,7 @@ description: >
 license: MIT
 compatibility: Requires ChipScoPy 2026.1+ and access to live hardware containing an IBERT core; supports Versal, UltraScale+, UltraScale, and 7 Series devices.
 metadata:
-  version: "1.3.4"
+  version: "1.3.11"
   stage: beta
 ---
 
@@ -20,9 +20,9 @@ metadata:
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# IBERT Eye Scan & Link Tuning (EA)
+# IBERT Eye Scan & Link Tuning
 
-> **Early Access** — this skill may change before general availability.
+> **Beta** — this skill may change before general availability.
 
 Debugs serial transceiver links and runs eye/YK scans on live hardware via **ChipScoPy MCP**. Three tools cover the full workflow:
 
@@ -61,6 +61,8 @@ See [REFERENCE.md](REFERENCE.md) for GT transceiver types, link configuration op
 - **Loopback for self-test** — use Near-End PMA loopback for board-independent testing.
 - **Export at scan time for YK** — GTM YK scan data is transient; use `export_path` during scan, not after.
 - **Do NOT** run scans without a configured link — the tool will error.
+- **One hardware-mutating step per `vivado_execute` call** — don't combine link creation, property configuration, a reset, an `after <ms>` wait, and a multi-property status read into a single Tcl command. Each added step adds latency against the live device, and the combined call can exceed the MCP command timeout even when every individual step would complete in time. Split them into the separate steps already shown (Vivado Steps 5-6 / chipscope Steps 4-6).
+- **If `vivado_execute` times out or hands off with `status: running`**, poll `vivado_status` until the command completes and read the result from there. Do not recover by `tail`-ing the Vivado log file directly with Bash — the raw log stream can be read mid-write and truncated before the command's output is fully flushed, giving you (and this skill's reports) partial or missing values.
 
 ---
 
@@ -72,7 +74,7 @@ See [REFERENCE.md](REFERENCE.md) for GT transceiver types, link configuration op
 
 When a Vivado MCP session is available, use Hardware Manager Tcl commands via `vivado_execute(session_id=<id>, command=<tcl>)`.
 
-**Step 1: Connect to Hardware Manager**
+**Vivado Step 1: Connect to Hardware Manager**
 
 Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 
@@ -85,7 +87,7 @@ open_hw_target
 
 **Important:** Pass `-cs_url` with the same `cs_server` URL the chipscope path uses (e.g. `TCP:<host>:3042`). Without it, Vivado connects to `localhost:3042` and launches its own `cs_server` there instead of reusing the one already running — this can hang for several minutes and leaves an orphan `cs_server` process. Omit `-cs_url` only when no `cs_server` is running anywhere reachable.
 
-**Step 2: Select FPGA Device (not ARM DAP)**
+**Vivado Step 2: Select FPGA Device (not ARM DAP)**
 
 First, discover available devices:
 
@@ -115,7 +117,7 @@ refresh_hw_device [current_hw_device]
 
 **Critical:** Always verify `get_hw_devices` output and select the FPGA device explicitly. Do NOT use `[lindex [get_hw_devices] 0]` blindly - it may select the ARM Debug Access Port instead of the FPGA.
 
-**Step 3: Discover IBERT Cores**
+**Vivado Step 3: Discover IBERT Cores**
 
 Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 
@@ -128,7 +130,7 @@ foreach core [get_hw_sio_iberts] {
 # This preserves the mapping needed for later report generation
 ```
 
-**Step 4: Discover GT Groups and Channels**
+**Vivado Step 4: Discover GT Groups and Channels**
 
 Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 
@@ -146,7 +148,7 @@ puts "GT channels: [get_hw_sio_gts]"
 - GT Groups: `IBERT_0.Quad_204`, `IBERT_0.Quad_205`, `IBERT_1.Quad_200`, `IBERT_1.Quad_201`
 - Total Channels: 16
 
-**Step 5: Create and Configure Link** (vivado-mcp)
+**Vivado Step 5: Create and Configure Link**
 
 For loopback testing, create a link between TX and RX on the same channel.
 
@@ -180,7 +182,7 @@ Then, after any Far-End PMA TX reset (the "vivado-mcp TX Reset" block below), cl
 
 Common PRBS patterns: `PRBS 7`, `PRBS 9`, `PRBS 15`, `PRBS 23`, `PRBS 31`. Loopback modes: `User Design` (off), `Near-End PMA`, `Near-End PCS`, `Far-End PMA`, `Far-End PCS`.
 
-**Step 6: Check Link Status** (vivado-mcp)
+**Vivado Step 6: Check Link Status**
 
 Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 
@@ -204,11 +206,19 @@ puts "[get_property CH${ch_num}_RX_PRBS_ERR_CNT $gt] errors (hex) in [get_proper
 
 For eye scans, continue using Hardware Manager `hw_sio_*` commands. See UG908 Chapter on IBERT for complete Tcl reference.
 
+**Cleanup:** to remove a link or scan object when done, the commands are `remove_hw_sio_link $link` and `remove_hw_sio_scan $scan` — there is no `delete_hw_sio_link`/`delete_hw_sio_scan` in this Vivado version; using those names errors. Confirm cleanup with `get_hw_sio_links -quiet` / `get_hw_sio_scans -quiet` returning empty.
+
 ### chipscope-mcp Path
 
 When chipscope-mcp is available (or vivado-mcp is not), use the following tools.
 
-**Step 1: Discover IBERT Cores**
+**chipscope Step 1: Connect**
+
+```
+chipscope_session(action="connect", hw_server_url="TCP:<host>:3121", cs_server_url="TCP:<host>:3042")
+```
+
+**chipscope Step 2: Discover IBERT Cores**
 
 ```
 chipscope_ibert(action='list')
@@ -218,7 +228,7 @@ Returns IBERT cores with transceiver type hints. Identify **GTY** or **GTYP** co
 
 **More than one core** (e.g. VPK120: `IBERT Versal GTM` and `IBERT Versal GTYP`): every call goes to the **first** core unless `ibert_name` names another. Choose the core by `transceiver_type` / `scan_type_hint` (`eye_scan` for GTY/GTYP, `yk_scan` for GTM), or for a named GT group the core whose `analyze` lists it, and pass its `name` as `ibert_name` on every later call (`analyze`, `create_link` and `reset` of a GT group or core fail or reach the wrong core without it).
 
-**Step 2: Analyze GT Groups**
+**chipscope Step 3: Analyze GT Groups**
 
 ```
 chipscope_ibert(action='analyze', ibert_name='<ibert_name>')
@@ -226,9 +236,9 @@ chipscope_ibert(action='analyze', ibert_name='<ibert_name>')
 
 Discovers GT groups and available transceivers within the named IBERT core.
 
-**Step 3: Create a Link** (chipscope-mcp)
+**chipscope Step 4: Create a Link**
 
-`create_link` takes `gt_group` (e.g. `'Quad_205'`, from Step 2's `analyze` output) plus integer `tx_channel`/`rx_channel` indices (0-3) — not string channel names. Confirmed against `chipscope-mcp/src/chipscope_mcp/tools/chipscope_ibert.py`.
+`create_link` takes `gt_group` (e.g. `'Quad_205'`, from chipscope Step 3's `analyze` output) plus integer `tx_channel`/`rx_channel` indices (0-3) — not string channel names.
 
 ```
 chipscope_ibert(action='create_link',
@@ -251,7 +261,7 @@ For a cross-quad link, pass `rx_gt_group` if the RX channel is on a different GT
 
 For vivado-mcp, use `create_hw_sio_link` command - see UG908 IBERT chapter for Tcl syntax.
 
-**Step 4: Configure Link** (chipscope-mcp)
+**chipscope Step 5: Configure Link**
 
 ```
 chipscope_ibert(action='configure_link',
@@ -281,7 +291,7 @@ commit_hw_sio $gt
 **chipscope-mcp TX Reset:**  
 ChipScoPy's `configure_link` API handles the required TX reset internally when changing to/from Far-End PMA loopback — no explicit reset call needed.
 
-**Step 5: Check Link Status** (chipscope-mcp)
+**chipscope Step 6: Check Link Status**
 
 ```
 chipscope_ibert(action='status', ibert_name='<ibert_name>', link_name='<link_name>')
@@ -289,9 +299,13 @@ chipscope_ibert(action='status', ibert_name='<ibert_name>', link_name='<link_nam
 
 Verify: PLL locked, link up, BER check PASS or NOT PROVEN ([Judging BER](#judging-ber)) before scanning.
 
-For vivado-mcp, use `refresh_hw_sio` then `get_property` on GT objects (not link objects) - status properties like `CH${ch_num}_RX_STATUS` and `CH${ch_num}_RX_PRBS_BER` are read from the GT channel. See Step 6 vivado-mcp section for example commands.
+For vivado-mcp, use `refresh_hw_sio` then `get_property` on GT objects (not link objects) - status properties like `CH${ch_num}_RX_STATUS` and `CH${ch_num}_RX_PRBS_BER` are read from the GT channel. See Vivado Step 6 for example commands.
 
 ### Step 6: Run Eye Scan
+
+This is Workflow A's own shared step (after either backend's setup above), not a continuation of Vivado Step 6 or chipscope Step 6.
+
+**Note**: A link can lock cleanly (0 errors) yet still scan 0% open right after it's created. Before judging thresholds on a first scan that reads 0% open on an otherwise-locked, error-free link: send one more RX reset (the same `CH${ch_num}_RX_RESET` 1-then-0 sequence used after a loopback change — Vivado Step 5 / chipscope Step 5 above) and wait a few seconds, then rescan once. Judge PASS/FAIL only against that second scan; don't reset and rescan more than once.
 
 **vivado-mcp Path (Hardware Manager Tcl)**
 
@@ -300,7 +314,7 @@ When a Vivado MCP session is available, use Hardware Manager Tcl for 2D eye scan
 Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 
 ```tcl
-# Create 2D eye scan object on the specific link from Step 5
+# Create 2D eye scan object on the specific link from Vivado Step 5
 # Reuse $link variable from link creation, or select by description filter
 set scan [create_hw_sio_scan -description "2D_Eye_Scan" 2d_full_eye $link]
 # Returns: SCAN_0
@@ -332,6 +346,19 @@ Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 ```tcl
 write_hw_sio_scan -force <output_file.csv> $scan
 ```
+
+**Draw the eye diagram.** `write_hw_sio_scan` writes data, not a picture. Draw
+each exported CSV (standard library only, no numpy or matplotlib needed):
+
+```bash
+python3 scripts/render_eye.py <report dir>/<output_file.csv> [<more scans>.csv ...]
+```
+
+It writes `<name>.png` (heatmap of log10 BER, opens anywhere) and `<name>.svg`
+(the same with UI/code axes, colour bar and the scan's own open/horizontal/
+vertical figures) next to each CSV. Keep both in the report folder, embed the
+PNG in REPORT.md (`![eye](<name>.png)`), and list them in the report's files.
+For a before/after comparison, draw both scans.
 
 **Proven Results** (GTYP Quad_200 CH_0, Near-End PMA, PRBS 31):
 - Eye Opening: 64%
@@ -397,14 +424,14 @@ Run via `vivado_execute(session_id=<id>, command=<tcl below>)`:
 ```tcl
 refresh_hw_sio [get_hw_sio_iberts]
 
-# Get the link created in Step 5 by description or index
+# Get the link created in Vivado Step 5 by description or index
 # If you created link with -description "Test_Link", filter by that:
 set link [lindex [get_hw_sio_links -filter {DESCRIPTION == "Test_Link"}] 0]
 # Or if only one link exists, use: set link [lindex [get_hw_sio_links] 0]
 report_property $link
 # Extract link name, TX/RX endpoints
 
-# Get the GT used in Step 5 (same pattern as before)
+# Get the GT used in Vivado Step 5 (same pattern as before)
 set gt [lindex [get_hw_sio_gts <pattern>] 0]
 # Extract channel number from GT name
 set gt_name [get_property NAME $gt]
@@ -433,15 +460,7 @@ After `wait_on_hw_sio_scan` completes, run via `vivado_execute(session_id=<id>, 
 report_property $scan
 ```
 
-Key properties to extract:
-- `OPEN_PERCENTAGE` — Overall eye opening (%)
-- `HORIZONTAL_OPENING` — Horizontal width (steps)
-- `HORIZONTAL_PERCENTAGE` — Horizontal opening (%)
-- `VERTICAL_OPENING` — Vertical height (steps)
-- `VERTICAL_PERCENTAGE` — Vertical opening (%)
-- `OPEN_AREA` — Total open area
-- `STATUS` — "Done" when complete
-- `PROGRESS` — "100%" when complete
+Key properties to extract: see the eye-scan properties listed under Step 6 (Run Eye Scan) above (`OPEN_PERCENTAGE`, `HORIZONTAL_OPENING`, `HORIZONTAL_PERCENTAGE`, `VERTICAL_OPENING`, `VERTICAL_PERCENTAGE`, `OPEN_AREA`, `STATUS`, `PROGRESS`).
 
 Scan parameters (from same `report_property` output):
 - `DWELL` — Dwell mode (e.g., "BER")
@@ -453,7 +472,7 @@ Scan parameters (from same `report_property` output):
 
 **Generate report_data.json:**
 
-Write structured JSON with all metrics. Use the canonical schema from REFERENCE.md ("Report JSON Schema" section).
+Write structured JSON with all metrics, using the schema below (same as REFERENCE.md's "Report JSON Schema" section — no need to open that file, it is reproduced here for convenience).
 
 **Converting Vivado metrics to canonical schema units:**
 - `eye_width_ui`: Multiply `HORIZONTAL_PERCENTAGE` (as decimal) by the UI range from `HORIZONTAL_RANGE` (e.g., if HORIZONTAL_PERCENTAGE=71.43% and range is 1.0 UI, then eye_width_ui = 0.7143)
@@ -505,7 +524,7 @@ Write structured JSON with all metrics. Use the canonical schema from REFERENCE.
 
 **Generate REPORT.md:**
 
-Write all requested output files with agent file tools before giving any chat summary. Use this human-readable markdown template:
+Write all requested output files with agent file tools before giving any chat summary. Use this human-readable markdown template, replacing every `<placeholder>` with the actual resolved value (link name, channel, measured number, etc.) — including in "Commands Executed": write the real link/channel identifiers there, never leave literal angle-bracket placeholder text like `<link name>` in the written file.
 
 ```markdown
 # IBERT GT Debug Report
@@ -583,6 +602,8 @@ Write all requested output files with agent file tools before giving any chat su
 - report_data.json (structured data)
 ```
 
+**Final pass before finishing:** re-read the REPORT.md you just wrote. If any line still carries this template's angle-bracket placeholder syntax instead of a real resolved value, replace it before moving on.
+
 **Assessment Logic:**
 
 Apply resolution-independent percentage thresholds (aligned with REFERENCE.md):
@@ -596,13 +617,13 @@ Overall assessment:
 
 #### Judging BER
 
-With 0 errors the reported BER is only `1 / bits received`, so an error-free link reads above 1e-12 until 1e12 bits have arrived (40 s at 25 Gbps). Judge it with the link state, error count and bit count (chipscope-mcp `status`: `status`, `error_count`, `bit_count`; vivado-mcp Step 6: `RX_STATUS`, `RX_PRBS_ERR_CNT`, `RX_RECEIVED_BIT_COUNT.NORMALIZED`), from a read taken after the link reset that follows the last pattern or loopback change.
+With 0 errors, the upper bound on BER at confidence CL is `-ln(1-CL) / bits received`: `1/N` only reaches ~63% confidence, `3/N` reaches ~95%. So at 95% confidence an error-free link reads above 1e-12 until 3e12 bits have arrived (120 s at 25 Gbps). Judge it with the link state, error count and bit count (chipscope-mcp `status`: `status`, `error_count`, `bit_count`; Vivado Step 6: `RX_STATUS`, `RX_PRBS_ERR_CNT`, `RX_RECEIVED_BIT_COUNT.NORMALIZED`), from a read taken after the link reset that follows the last pattern or loopback change.
 
 | Reading (use the first row that matches) | BER check |
 |---------|-----------|
 | Link down (`No link`; BER reads 1.0) | FAIL |
-| 0 errors, bit count ≥ 1e12 | PASS: "no errors in N bits (BER < 1/N)" |
-| 0 errors, bit count < 1e12 | NOT PROVEN, never FAIL: wait once for `(1e12 - bits) / (line rate in bit/s)` seconds (25 Gbps = 2.5e10 bit/s), read once more without resetting, and judge that read. If the wait is over about two minutes, do not wait: keep NOT PROVEN and report "no errors in N bits (BER < 1/N)" |
+| 0 errors, bit count ≥ 3e12 | PASS: "no errors in N bits (BER < 3/N, 95% confidence)" |
+| 0 errors, bit count < 3e12 | NOT PROVEN, never FAIL: wait once for `(3e12 - bits) / (line rate in bit/s)` seconds (25 Gbps = 2.5e10 bit/s), read once more without resetting, and judge that read. If the wait is over about two minutes, do not wait: keep NOT PROVEN and report "no errors in N bits (BER < 3/N, 95% confidence)" |
 | Errors > 0 | PASS if BER < 1e-12, otherwise FAIL |
 
 **Note**: Use percentage metrics only. Raw step counts and open area depend on scan resolution and produce inconsistent assessments across different scan configurations.
@@ -628,14 +649,15 @@ Output directory: `vivado_agentic_ai_reports/hw-ibert-gt-debug/`
 |------|--------|---------|
 | `report_data.json` | JSON | Link config, scan parameters, eye metrics |
 | `REPORT.md` | Markdown | Summary with eye opening assessment |
-| `eye_scan.png` | PNG | Eye diagram (if `save_plot` used) |
+| `eye_scan.png` | PNG | Eye diagram (chipscope-mcp: `save_plot`; vivado-mcp: `scripts/render_eye.py`) |
+| `<scan>.svg` | SVG | Labelled eye diagram (vivado-mcp: `scripts/render_eye.py`) |
 | `eye_scan_data.csv` | CSV | Raw scan data (if `export_path` used) |
 
 ---
 
 ## Workflow B: YK Scan (GTM, 56+ Gbps)
 
-**Proven end-to-end on real hardware (VPK120, 2026-07-01).** GTM transceivers exist only on Versal Premium/HBM-series devices (e.g. VPK120/180). `chipscope_ibert_yk_scan` was run against a real GTM link on VPK120 (Quad_204 CH_0, 56.4 Gbps, Near-End PMA, PRBS 31) and returned SNR 16.75 dB. Workflow A (GTY/GTYP eye scan) has been proven on real hardware (VCK190).
+GTM transceivers exist only on Versal Premium/HBM-series devices (e.g. VPK120/180).
 
 **GTM YK scan is chipscope-mcp-only — confirmed at all three Vivado Hardware Manager Tcl layers, not just documented.** `yk`, `1d_bathtub`, and `2d_full_eye` were each tried against a real GTM link on VPK120 and every one fails, at a different layer:
 
@@ -647,9 +669,9 @@ Output directory: `vivado_agentic_ai_reports/hw-ibert-gt-debug/`
 
 Do not treat `1d_bathtub` and `yk` as interchangeable or as testing the same thing — they fail for different reasons (unrecognized type vs. unsupported-for-this-GT), and neither is equivalent to a YK scan. `2d_full_eye` is the most dangerous case: it looks like it worked (a named `SCAN_N` object comes back) but produces zero real data once run — always check `run_hw_sio_scan`'s return, not just `create_hw_sio_scan`'s, before trusting a Vivado-mcp-path GTM scan result.
 
-### Steps 1-5: Same as Workflow A
+### Setup: Same as Workflow A
 
-**CRITICAL: GTM requires chipscope-mcp for YK scans.** If using vivado-mcp for Steps 1-5 (link setup), you CANNOT use `chipscope_ibert_yk_scan` in Step 6 - the ChipScoPy link object does not exist. For GTM workflows requiring YK scans, use chipscope-mcp path for ALL steps.
+**CRITICAL: GTM requires chipscope-mcp for YK scans.** If using vivado-mcp for setup (Vivado Step 1 through Vivado Step 6, link creation and status check), you CANNOT use `chipscope_ibert_yk_scan` in this workflow's own Step 6 (Run YK Scan) below — the ChipScoPy link object does not exist. For GTM workflows requiring YK scans, use chipscope-mcp path for ALL steps.
 
 Discover, create link, configure, check status. Use a **GTM** IBERT core.
 
@@ -735,14 +757,15 @@ For multi-lane links (PCIe x4/x8/x16, multi-lane Ethernet):
 
 | Error | Symptom | Action |
 |-------|---------|--------|
-| No IBERT cores | list returns empty | Design has no IBERT IP. Check bitstream. |
+| No IBERT cores | list returns empty | Design has no IBERT IP. Check bitstream. To build a Versal IBERT example design for a quad, use the `vivado-ced-configurator` skill to find/build a Configurable Example Design for the part/board (e.g. a Versal transceiver/IBERT-capable CED). |
 | Wrong scan type | eye_scan on GTM | GTM uses YK scan. Use `chipscope_ibert_yk_scan`. |
 | Vivado-mcp on GTM | `create_hw_sio_scan ... yk` errors `Unknown Scan Type: yk`; `1d_bathtub` errors `27-3784 not supported`; `2d_full_eye` creates a scan object but `run_hw_sio_scan` errors `Xicom 50-230 ...Eye scan is not supported!` | None of Vivado Hardware Manager's Tcl scan types work on GTM at any layer (parse, per-object, or execution). Route to chipscope-mcp's `chipscope_ibert_yk_scan` for any GTM link — do not fall back to vivado-mcp for this one capability. |
 | No link created | scan fails | Create link first with `chipscope_ibert(action='create_link')` |
 | Wrong IBERT core | `ELEMENT_NOT_FOUND: GT group '<name>' not found`, listing another core's GT groups | The call went to the first core. Pass the `ibert_name` of the core that owns the GT group. |
-| PLL not locked | status shows unlocked | Check: reference clock? loopback mode? board connections? |
+| PLL not locked | status shows unlocked | Check: reference clock (read `*PLL*_LOCKED` and the reference clock property the design selected, e.g. `GTY_QUAD_<n>_ref` in a Versal IBERT design — board oscillators may need programming before the clock is present)? loopback mode? board connections? |
 | Scan timeout | max_wait exceeded | Increase `max_wait_minutes`. Check link stability. |
 | High BER | status shows `error_count` > 0 | Tune TX emphasis, check SI, verify pattern match. BER above 1e-12 with 0 errors is not high BER: see [Judging BER](#judging-ber). |
+| 0% open on locked link | locked, 0 errors, but `OPEN_PERCENTAGE` reads 0 | Send one more RX reset and re-run the scan once before failing it — see the note under [Run Eye Scan](#step-6-run-eye-scan). |
 | Export after YK | no data available | YK data is transient. Must export during scan with `export_path`. |
 
 ---

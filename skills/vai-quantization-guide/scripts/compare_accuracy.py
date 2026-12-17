@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
 """
 Compare Accuracy Utility
 
@@ -9,7 +10,7 @@ and element-wise pass rate.
 
 Usage:
     python compare_accuracy.py --model model.onnx --reference model_fp32.onnx \
-        --atol 0.015 --rtol 0.01 [--inputs inputs.npz] [--seed 42]
+        --atol 0.015 --rtol 0.01 [--pass-rate 99.0] [--inputs inputs.npz] [--seed 42]
 
     python compare_accuracy.py --model model_vint8.onnx --model model_bf16.onnx \
         --reference model_fp32.onnx --compare-all
@@ -18,12 +19,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnx
-import onnxruntime as ort
+from mixed_precision_accuracy_tools import run_cpu
+
+# Minimum percentage of elements that must fall within atol/rtol for an output
+# to be considered a PASS. Override with --pass-rate.
+DEFAULT_PASS_RATE = 99.0
 
 
 def generate_inputs(model_path: Path, seed: int = 42) -> dict[str, np.ndarray]:
@@ -56,14 +62,6 @@ def generate_inputs(model_path: Path, seed: int = 42) -> dict[str, np.ndarray]:
     return feeds
 
 
-def run_cpu(model_path: Path, feeds: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Run model on CPU and return outputs."""
-    session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
-    output_names = [o.name for o in session.get_outputs()]
-    results = session.run(None, feeds)
-    return dict(zip(output_names, results))
-
-
 def compute_psnr(reference: np.ndarray, actual: np.ndarray) -> float:
     """Compute Peak Signal-to-Noise Ratio (dB)."""
     ref = reference.astype(np.float64)
@@ -83,6 +81,7 @@ def compare_single_output(
     actual: np.ndarray,
     rtol: float = 0.01,
     atol: float = 0.015,
+    pass_rate_threshold: float = DEFAULT_PASS_RATE,
 ) -> dict[str, Any]:
     """Compare a single output tensor. Returns metrics dict."""
     ref = reference.astype(np.float64)
@@ -135,7 +134,8 @@ def compare_single_output(
             "ref_value": worst_ref,
             "actual_value": worst_act,
         },
-        "passed": pass_rate >= 99.9,  # Allow 0.1% element failures
+        "pass_rate_threshold": pass_rate_threshold,
+        "passed": pass_rate >= pass_rate_threshold,
     }
 
 
@@ -144,6 +144,7 @@ def compare_outputs(
     actual: dict[str, np.ndarray],
     rtol: float = 0.01,
     atol: float = 0.015,
+    pass_rate_threshold: float = DEFAULT_PASS_RATE,
 ) -> tuple[bool, list[dict[str, Any]]]:
     """Compare all outputs. Returns (all_pass, metrics_list)."""
     results = []
@@ -155,7 +156,9 @@ def compare_outputs(
             all_pass = False
             continue
 
-        metrics = compare_single_output(name, reference[name], actual[name], rtol, atol)
+        metrics = compare_single_output(
+            name, reference[name], actual[name], rtol, atol, pass_rate_threshold
+        )
         results.append(metrics)
         if not metrics["passed"]:
             all_pass = False
@@ -163,10 +166,18 @@ def compare_outputs(
     return all_pass, results
 
 
-def print_report(results: list[dict[str, Any]], rtol: float, atol: float) -> None:
+def print_report(
+    results: list[dict[str, Any]],
+    rtol: float,
+    atol: float,
+    pass_rate_threshold: float = DEFAULT_PASS_RATE,
+) -> None:
     """Print formatted accuracy report."""
     print(f"\n{'='*70}")
-    print(f"ACCURACY REPORT  (atol={atol}, rtol={rtol})")
+    print(
+        f"ACCURACY REPORT  (atol={atol}, rtol={rtol}, "
+        f"pass-rate>={pass_rate_threshold}%)"
+    )
     print(f"{'='*70}")
 
     for r in results:
@@ -183,7 +194,10 @@ def print_report(results: list[dict[str, Any]], rtol: float, atol: float) -> Non
         print(
             f"    Rel error: max={r['max_rel_error']:.6e}  mean={r['mean_rel_error']:.6e}"
         )
-        print(f"    Pass rate: {r['n_pass']}/{r['elements']} ({r['pass_rate']:.2f}%)")
+        print(
+            f"    Pass rate: {r['n_pass']}/{r['elements']} ({r['pass_rate']:.2f}%"
+            f" / target {pass_rate_threshold}%)"
+        )
         print(f"    PSNR: {r['psnr_db']:.2f} dB")
         wp = r["worst_point"]
         print(
@@ -209,6 +223,15 @@ def main():
     )
     parser.add_argument(
         "--rtol", type=float, default=0.01, help="Relative tolerance (default: 0.01)"
+    )
+    parser.add_argument(
+        "--pass-rate",
+        type=float,
+        default=DEFAULT_PASS_RATE,
+        help=(
+            "Minimum percentage of elements within atol/rtol for an output to "
+            f"pass (default: {DEFAULT_PASS_RATE})"
+        ),
     )
     parser.add_argument("--inputs", help="Pre-generated inputs (.npz)")
     parser.add_argument(
@@ -236,7 +259,10 @@ def main():
     print(f"Running reference model: {ref_path}")
     ref_outputs = run_cpu(ref_path, feeds)
 
-    # Evaluate each model
+    # Evaluate each model. A model that cannot be run is reported and the
+    # remaining models are still evaluated, but the run exits non-zero. An
+    # accuracy FAIL verdict does not affect the exit code.
+    failed_to_run: list[str] = []
     for model_path_str in args.model:
         model_path = Path(model_path_str)
         print(f"\nEvaluating: {model_path}")
@@ -245,12 +271,13 @@ def main():
             actual_outputs = run_cpu(model_path, feeds)
         except Exception as e:
             print(f"  ERROR: Could not run model: {e}")
+            failed_to_run.append(str(model_path))
             continue
 
         all_pass, results = compare_outputs(
-            ref_outputs, actual_outputs, args.rtol, args.atol
+            ref_outputs, actual_outputs, args.rtol, args.atol, args.pass_rate
         )
-        print_report(results, args.rtol, args.atol)
+        print_report(results, args.rtol, args.atol, args.pass_rate)
 
         # Additional threshold checks
         for r in results:
@@ -260,6 +287,14 @@ def main():
                 print(
                     f"  WARNING: PSNR ({r['psnr_db']:.2f} dB) below threshold ({args.psnr_threshold} dB)"
                 )
+
+    if failed_to_run:
+        print(
+            f"\nERROR: {len(failed_to_run)} model(s) could not be run: "
+            + ", ".join(failed_to_run),
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ description: >
 license: MIT
 compatibility: Requires Vivado 2026.1+ or ChipScoPy 2026.1+ with access to a programmed AMD Versal device containing a DDRMC.
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
   stage: beta
 ---
 
@@ -22,9 +22,9 @@ metadata:
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# DDRMC Calibration Debug (EA)
+# DDRMC Calibration Debug
 
-> **Early Access** — this skill may change before general availability.
+> **Beta** — this skill may change before general availability.
 
 Debugs DDR memory controller calibration and health on live Versal hardware.
 **Versal only** — DDRMC debug cores exist only on Versal devices.
@@ -278,47 +278,3 @@ Report values verbatim from the tool; never invent a configuration or margin.
 **Keywords:** DDR, DDRMC, calibration, eye scan, margins, byte lane, memory, DDR4,
 DDR5, LPDDR, VRef, write leveling, read gate, calibration window.
 **Confidence Threshold:** 0.80
-
----
-
-## Changelog
-
-### Version 1.3.0-ea (2026-08-26)
-- Remove the direct `sys_dbg_util` CLI cross-check path; chipscope-mcp `sysdbg_*`
-  tools remain valid MCP paths. Skill forbids terminal commands with no exceptions.
-- Rewrite for determinism and multi-agent clarity: single **Path Selection**
-  table (Vivado MCP primary, ChipScoPy MCP fallback, explicit STOP) replacing the
-  prior routing contradiction.
-- Add deterministic Vivado bring-up + `get_hw_ddrmcs` enumeration; read each
-  enabled controller with one `report_hw_ddrmc -return_string` call.
-- Remove the hardcoded 8-stage table and the `ddr_0` literal; stages and
-  controller names are now read dynamically (DDR4 shows 12 `CAL_STAGE.*`; other
-  memory types differ).
-- Correct the "no flat calibration property" claim — `CAL_STATUS` exists; use it,
-  and fall back to `CAL_STAGE.*` if absent.
-- Define the visualization per path: Vivado = margin-window PNG+CSV; ChipScoPy = true 2D eye.
-- Make output-file generation mandatory and unconditional; add a prompt-mapping
-  table; fix all output paths under `vivado_agentic_ai_reports/hw-ddrmc-debug/`.
-- Add a non-authoritative "zero-DDRMC-before-scan / `debug_ready`" guard.
-- Add a version gate (Vivado/ChipScoPy >= 2026.1).
-- Pin ChipScoPy tool signatures to the live chipscope-mcp v1.5.0 schema.
-- Restore the eye-scan timeout row to Error Handling; add one grounded example
-  (validated live on a vpk120 LPDDR4 design).
-
-### Version 1.2.0-ea (2026-07-16)
-- Designate skill as Early Access (`-ea`); add `maturity: early-access`
-- Rename skill identity to hw-ddrmc-debug: update `name:` frontmatter, report
-  output path, and cross-skill references to match the renamed directory
-
-### Version 1.1.0 (2026-07-01)
-- Fix stale `chipscopy_*` tool prefix -> `chipscope_*`
-- Add Vivado MCP fallback path (`get_hw_ddrmcs`/`report_hw_ddrmc`), which is
-  actually the primary path per the routing policy since it works natively
-  on Versal; chipscope-mcp remains available as the documented alternative
-- Confirmed `chipscope_ddr`'s action list (list/status/calibration/health/
-  report/config/stages/margins/eye_scan/eye_scan_data/eye_scan_defaults)
-  matches this skill's usage exactly against the live tool source
-
-### Version 1.0.0 (2026-05-01)
-- Initial release — DDRMC calibration debug + eye scan via ChipScoPy MCP
-- Per-stage analysis, per-byte margins, 2D eye scan with inline PNG

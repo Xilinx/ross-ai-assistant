@@ -59,12 +59,19 @@ proc ipcfg::ruleopts::format_schema {schema} {
 }
 
 # Live adapter: the loaded rule namespace, e.g. ::xilinx.com:bd_rule:axi_noc2:1.0.
+# Versioned namespaces take the one-argument call live_widgets makes (RULE.OBJ).
+# The underscored legacy namespace can take other arguments (obj param), so it is
+# only a fallback when no versioned namespace has get_rule_options.
 proc ipcfg::ruleopts::live_namespace {rule} {
-    set found [namespace children :: "${rule}:*"]
-    lappend found {*}[namespace children :: [string map {: _} $rule]]
-    set found [lsort -dictionary [lsearch -all -inline -not $found ""]]
-    if {![llength $found]} { return "" }
-    return [lindex $found end]
+    foreach candidates [list [namespace children :: "${rule}:*"] \
+                             [namespace children :: [string map {: _} $rule]]] {
+        set loaded {}
+        foreach ns $candidates {
+            if {[info procs ${ns}::get_rule_options] ne ""} { lappend loaded $ns }
+        }
+        if {[llength $loaded]} { return [lindex [lsort -dictionary $loaded] end] }
+    }
+    return ""
 }
 
 proc ipcfg::ruleopts::live_widgets {cell rule} {

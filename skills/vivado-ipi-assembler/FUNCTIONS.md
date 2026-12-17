@@ -1,3 +1,8 @@
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+
 # Function index: vivado-ipi-assembler
 
 Generated from the code by `vivado-ipi-assembler/tests/support/build_function_index.py`;
@@ -44,6 +49,8 @@ STEPS (one notebook stage at a time; ipiasm::stage <name> first, ipiasm::checkpo
                                 final_contract_gate_from_plan (plan-built) or
                                 final_contract_gate; assembly_report
  6  deliver    -> DELIVERED     delivery_guard assert_delivery_context
+Lite path (small or incremental change, rule at the top of SKILL.md): lite_begin replaces stages
+0 and 0a; stages 0b to 5 keep their helpers and gates; deliver_lite replaces deliver.
 Each plan stage carries the checks its own design needs: an IP check only when the design
 has that IP, a contract check only when the spec states that contract, and never in a
 stage before the one that does the work it checks. The plan compiler enforces this when
@@ -52,7 +59,7 @@ Status at any point: gate_status, timings, stage_execution_status.
 ipiasm::api <word> for call shapes and results; the rules stay in SKILL.md.
 ```
 
-## Tcl helpers: `ipiasm::` (151)
+## Tcl helpers: `ipiasm::` (160)
 
 Load the library in the Vivado session first. `ipcfg::help <word>` prints the same entry live.
 
@@ -162,6 +169,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::check_feasibility checks phase sources expected_fingerprint`
   Check scratch-proven feasibility entries owned by one phase against the live design and matching fingerprints.
   ok: FEASIBILITY:OK   fail: FEASIBILITY_FAIL
+- `ipiasm::check_ini_partition static boundary inner segment spaces offset range`
+  Check a prospective RP's single data boundary and one fixed PS-visible window in the validated flat BD.
+  ok: PARTITION:OK   fail: PARTITION_FAIL
 - `ipiasm::check_interface_clock_domains`
   Every connected SmartConnect AXI boundary with resolvable metadata must match its peer. A hierarchy boundary may legitimately omit interface metadata; that
   ok: CLOCK_DOMAIN:NA CLOCK_DOMAIN:OK   fail: CLOCK_DOMAIN_FAIL
@@ -184,7 +194,7 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
   does the memory NoC publish a DRAM segment for every DesignSpec region? regions: {<name> <size> ...}, or DesignSpec {name base size} dicts (then a failure
   ok: MEM_REGION:NA MEM_REGION:OK   fail: MEM_REGION_FAIL
 - `ipiasm::check_memory_subsystem want_mc`
-  Check the number of memory controllers (want_mc 0, 1, 2 or 4) and that memory responds.
+  Check the design's total number of memory controllers (want_mc, summed over its memory NoCs) and that memory responds. NUM_MC 0, 1, 2 or 4 is the rule for each
   ok: MEM:OK   fail: MEM_FAIL
 - `ipiasm::check_mipi_video_clocks ?margin_mhz=auto?`
   PG232 AXI-stream video_aclk throughput gate. The output packs PPC pixels of the configured format each cycle, so its minimum is aggregate lane payload
@@ -192,7 +202,7 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::check_noc_legality ?force=1?`
   Run the NoC compiler (validate -force, skipped on an unchanged design) and report illegal NoC routes.
   ok: NOCLEGAL:NA NOCLEGAL:OK   fail: NOCLEGAL_FAIL
-- `ipiasm::check_noc_post_address`
+- `ipiasm::check_noc_post_address ?want_memory=1?`
   Post-address gate: the published aperture must now be present in functional master address spaces. Never override this result; repair addressing instead.
   ok: NOC_POST:OK   fail: NOC_POST_FAIL
 - `ipiasm::check_noc_pre_address ?want_mc=0?`
@@ -207,7 +217,7 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
   PS fabric-interrupt capacity after PS automation, before IRQ wiring
   ok: IRQ_CAPACITY:OK   fail: IRQ_CAPACITY_FAIL
 - `ipiasm::check_ps_noc_masters`
-  Check every coherent PS NoC manager port reaches the NoC the same way. The PS drives its coherent (CCI) NoC ports in interleaving mode: if any is used,
+  Check every coherent PS NoC manager port is connected and reaches the same memory. The PS drives its coherent (CCI) NoC ports in interleaving mode: if any is us
   ok: PS_NOC:NA PS_NOC:OK   fail: PS_NOC_FAIL
 - `ipiasm::check_qos ?allow={}?`
   Check every NoC route has declared, non-placeholder QoS; feeds half of the qos gate.
@@ -233,6 +243,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::check_visibility slave_seg ?allowed_spaces={}?`
   Offset-free visibility assertion, read-only. check_window_scope proves a FIXED window sits in exactly the right spaces at exactly the right address; a slave
   ok: VISIBILITY:OK   fail: VISIBILITY_FAIL
+- `ipiasm::check_window_reachability windows`
+  pre-address reachability of every window the plan checks after addressing windows: flat {<slave segment> <allowed address spaces> ...}, the first two arguments
+  ok: REACH:NA REACH:OK   fail: REACH_FAIL
 - `ipiasm::check_window_scope slave_seg allowed_spaces offset range`
   Prove exact scope and placement after all address work. allowed_spaces may contain globs; each must resolve to concrete address spaces.
   ok: WINDOW_SCOPE:OK   fail: WINDOW_SCOPE_FAIL
@@ -261,6 +274,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::connect_external_axi port slave ?rule={}? ?config={}? ?sc_cell=external_axi_sc? ?clk_pin={}? ?rst_pin={}?`
   connect a top-level AXI ingress to an internal slave Vivado's axi4 automation does not always admit a top-level port as Master.
   ok: EXT_AXI:OK   fail: EXT_AXI_FAIL
+- `ipiasm::connect_hier_control boundary sink`
+  Wire a hierarchy clock/reset input to a matching direct child input on its lower side.
+  ok: HIER:OK   fail: HIER_FAIL
 - `ipiasm::connect_intf src dst`
   connect two interface pins (idempotent) src/dst are "cell/PIN" strings (e.g. gmsl_camera_rx_0/pixel_out).
   ok: SKIP:already SUCCESS:intf   fail: INTF_FAIL
@@ -272,6 +288,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::create_cell vlnv cell ?d={}?`
   gated cell creation: the board must be settled before the first cell
   fail: CONFIGURE_FAIL
+- `ipiasm::create_hier name ?controls={}?`
+  Create a top-level hierarchy for bound instances such as blockA/gpio. Never move existing IP.
+  ok: HIER:OK   fail: HIER_FAIL
 - `ipiasm::create_module_ref module cell sources ?config={}?`
   Create an RTL module-reference cell from source files, with optional CONFIG properties.
   ok: SUCCESS:module   fail: CONFIGURE_FAIL
@@ -287,6 +306,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::deliver_ced out ced ?options={}?`
   deliver a CED that already meets the request: no DesignSpec, no plan For a request the release's CED meets as it is (EXACT) or with setting changes only
   ok: DELIVER_CED_REFUSED: DELIVER_CED_REFUSED:ced_reference DELIVER_CED_REFUSED:no   fail: DELIVER_FAIL
+- `ipiasm::deliver_lite out ?overmap_limit=0? ?required_irqs=0?`
+  Deliver a lite-path change: scope against the lite_begin snapshot, validate_bundle, clocks, addresses, then the guarded export. DELIVERED ... path=lite or DELIV
+  fail: DELIVER_FAIL LITE_SCOPE_FAIL
 - `ipiasm::delivery_guard`
   Call immediately before save/export and again afterward. Any changed cell, property, net, or address mapping invalidates the final-contract evidence.
 - `ipiasm::detect_fabric_coupling console ?documented_codes={}?`
@@ -341,6 +363,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::gate_status`
   Current state of the plan, board, inventory and qos gates with the reason each opened.
   ok: GATES:
+- `ipiasm::hier_ini action static boundary inner`
+  Connect or check exact static, boundary and inner NoC INI endpoints without resizing IP or replacing nets.
+  ok: INI:OK   fail: INI_FAIL
 - `ipiasm::illegal_msg_ids`
   documented compiler message ids that mean a route is not buildable
 - `ipiasm::init`
@@ -358,6 +383,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::legal_pin_targets pin`
   Enumerate compatible standalone PIN destinations (clk/rst/intr/data/ce), interface-members already filtered out by Vivado. Returns "PIN_TARGETS:<list>".
   ok: PIN_TARGETS:   fail: CC_ERR
+- `ipiasm::lite_begin out reason ?touch={}?`
+  Start or resume a lite-path change in <out>: snapshot, reason, touch list; opens the plan gate. LITE:OK|LITE:RESUMED, LITE_FAIL or LITE_REFUSED.
+  ok: LITE: LITE_REFUSED:this   fail: LITE_FAIL
 - `ipiasm::load_clock_contracts path`
   Restore clock contracts saved by save_clock_contracts into this same design, without re-running the clock stage.
   ok: CLOCK_CONTRACTS:RESTORED   fail: CLOCK_CONTRACTS_LOAD_FAIL
@@ -374,9 +402,12 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::normalize_sim_model ?mode=tlm?`
   normalize SELECTED_SIM_MODEL across NoC/AIE cells A NoC created standalone is `rtl` while AIE-automation's internal axi_noc is
   ok: SIM_MODEL:
+- `ipiasm::place_asserted_windows assertions`
+  Make true, on the open BD, the address state a plan's own checks assert, so that a plan whose addresses an outside step assigns (a lab or project address script
+  ok: ADDRESS_REHEARSAL:OK   fail: ADDRESS_REHEARSAL_FAIL
 - `ipiasm::place_named_windows windows`
   place named address windows from the manifest (spec sizes -> ranges) Generic: each window's SIZE comes from the spec; the master address SPACE, the
-  ok: NAMED_WINDOWS:placed
+  ok: NAMED_WINDOWS:OK   fail: NAMED_WINDOWS_FAIL
 - `ipiasm::plan_execution_status ?plan_path={}?`
   Report whether an assembly plan reached ASSEMBLY_PLAN:PASS and still matches the plan on disk. A build run across Vivado processes passes when its newest receip
   ok: PLAN_EXECUTION:OK   fail: PLAN_EXECUTION_FAIL
@@ -423,6 +454,9 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
 - `ipiasm::register_clock_contracts checks fingerprint_file`
   Plan operation (clocks stage, after the clock and reset wiring): register the DesignSpec's clock requirements, reading only the measured fields from the live de
   fail: CLOCK_CONTRACT_FAIL
+- `ipiasm::rehearse_plan plan_path ?last_stage={}?`
+  Rehearse a checked plan in the open scratch project before it is delivered: build its stages, one assemble_from_plan call each, on a throwaway BD of the plan's
+  ok: REHEARSAL:OK   fail: REHEARSAL_FAIL
 - `ipiasm::remove_cell cell`
   Plan operation: remove a cell that a CED seed brought in and the DesignSpec does not ask for, with the nets that only it used and the external ports on those ne
   ok: SKIP:no SUCCESS:removed   fail: CONFIGURE_FAIL
@@ -481,7 +515,7 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
   One verdict bundle per repair iteration. This prevents a validate-only loop from fixing the next QoS/memory/AIE/clock defect one expensive pass at a time.
   ok: BUNDLE:OK IRQ_CAPACITY:NA   fail: BUNDLE_FAIL
 - `ipiasm::wire_clk_rst_auto clk_pin rule ?config={}?`
-  AUTOMATION-FIRST: build/clock a clock+reset off a source clock pin Applies the clkrst rule to a clock source pin (e.g. a PS/clock-wizard clk out).
+  Apply the clkrst rule to one unconnected clock INPUT. Supply the clock source in the discovered rule's config (e.g. {Clk /ps/pl0_ref_clk}). The rule has
   fail: CLK_FAIL
 - `ipiasm::wire_hier_clk inner_pin src_pin ?bname=aclk_in?`
   drive a clock pin buried inside a subsystem cell that exposes no boundary Block automation can leave an internal clk pin (e.g. aie_ml_inference_ss/
@@ -490,7 +524,7 @@ Load the library in the Vivado session first. `ipcfg::help <word>` prints the sa
   Drive every memory NoC sys_clk pin from the PS hsm reference clock.
   ok: MEM_SYSCLK:DEFER MEM_SYSCLK:NA MEM_SYSCLK:OK   fail: MEM_SYSCLK_FAIL
 
-## Python scripts: `scripts/` (18)
+## Python scripts: `scripts/` (21)
 
 Run with the configurator's `lib/ipcfg/vivado_python.sh`; `--help` prints the same usage.
 
@@ -566,6 +600,27 @@ options:
   --reference REFERENCE
   --checklist CHECKLIST
   --out OUT
+```
+
+### change_report.py
+
+Print one entry for assembly-changes.md from two saved Vivado BD snapshots.
+
+```text
+usage: change_report.py [-h] --operation OPERATION --reason REASON
+                        before after
+
+Print one entry for assembly-changes.md from two saved Vivado BD snapshots.
+
+positional arguments:
+  before
+  after
+
+options:
+  -h, --help            show this help message and exit
+  --operation OPERATION
+                        plan operation ID or exact automation rule and target
+  --reason REASON       why this operation was needed; quote the requirement
 ```
 
 ### compile_assembly_plan.py
@@ -722,6 +777,24 @@ options:
   -h, --help   show this help message and exit
   --plan PLAN
   --spec SPEC
+```
+
+### lite_scope.py
+
+Did a lite-path change stay inside its declared scope?
+
+```text
+usage: lite_scope.py [-h] --baseline BASELINE --current CURRENT
+                     [--touch [TOUCH ...]] [--out OUT]
+
+Did a lite-path change stay inside its declared scope?
+
+options:
+  -h, --help           show this help message and exit
+  --baseline BASELINE
+  --current CURRENT
+  --touch [TOUCH ...]
+  --out OUT
 ```
 
 ### manifest_expect.py
@@ -887,6 +960,23 @@ options:
   --text TEXT
   --spec SPEC
   --roles ROLES
+```
+
+### spec_baseline.py
+
+Keep a DesignSpec from losing requirements while a plan is written against it.
+
+```text
+usage: spec_baseline.py [-h] --spec SPEC {record,check}
+
+Keep a DesignSpec from losing requirements while a plan is written against it.
+
+positional arguments:
+  {record,check}
+
+options:
+  -h, --help      show this help message and exit
+  --spec SPEC
 ```
 
 ### timing_report.py

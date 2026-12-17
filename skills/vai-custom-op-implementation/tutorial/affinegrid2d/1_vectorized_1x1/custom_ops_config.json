@@ -1,0 +1,7 @@
+{
+	"mydomain.myAffineGrid2D": {
+		"inputs": 2,
+		"outputs": 1,
+		"custom_ops_patterns": {"post_frontend_mlir": ["customop_affinegrid2d/customop_affinegrid2d_match.pdll"]}
+	}
+}

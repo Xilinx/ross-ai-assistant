@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-# Copyright (C) 2022 - 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2022 - 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Run compiled ONNX models on VitisAI hardware using a pre-built inputs.npz.
+"""Run compiled ONNX models on VitisAI hardware on pre-built inputs.
+
+The inputs are read from ``inputs.npz``, or from one ``<input_name>.npy`` per
+input, in the input directory.
 
 Examples:
     # Run with inputs from <model_stem>_inputs/inputs.npz
@@ -16,15 +20,23 @@ Examples:
 
 import argparse
 import importlib.util
-import json
 import statistics
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Dict
 
 import numpy as np
 import onnxruntime as ort
+
+# run_on_board.py stages custom_ops_utils.py next to this file, and the board
+# runs `python scripts/run.py`, so that directory is sys.path[0] there.
+try:
+    import custom_ops_utils  # noqa: E402
+except ImportError:
+    sys.path.append(str(Path(__file__).resolve().parent))
+    import custom_ops_utils  # noqa: E402
 
 if importlib.util.find_spec("onnxruntime") is None:
     print(
@@ -33,21 +45,50 @@ if importlib.util.find_spec("onnxruntime") is None:
     sys.exit(1)
 
 
-def load_inputs(input_dir: Path) -> Dict[str, np.ndarray]:
-    """Load inputs from input_dir's inputs.npz.
+def _file_stem(tensor_name: str) -> str:
+    """File stem save_outputs gives a tensor: path separators become ``_``."""
+    return tensor_name.replace("/", "_").replace("\\", "_")
 
-    Loads the npz directly, without checking the ONNX model's input names.
+
+def load_inputs(
+    input_dir: Path, input_names: Sequence[str] | None = None
+) -> Dict[str, np.ndarray]:
+    """Load the model inputs from *input_dir*: its inputs.npz, or else one
+    .npy per input, named after the session's inputs as save_outputs names them.
     """
     input_npz = input_dir / "inputs.npz"
-    if not input_npz.exists():
+    if input_npz.exists():
+        print(f"Loading inputs from {input_npz}")
+        feeds = dict(np.load(input_npz))
+    elif input_names is not None:
+        feeds = {}
+        missing = []
+        for name in input_names:
+            npy = input_dir / f"{_file_stem(name)}.npy"
+            if npy.exists():
+                feeds[name] = np.load(npy)
+            else:
+                missing.append(npy.name)
+        if missing:
+            raise FileNotFoundError(
+                f"No inputs.npz in {input_dir}, and no .npy file for each input: "
+                f"missing {', '.join(missing)}"
+            )
+        print(f"Loading inputs from the .npy files in {input_dir}")
+    else:
         raise FileNotFoundError(f"No inputs.npz found in {input_dir}")
 
-    print(f"Loading inputs from {input_npz}")
-    data = np.load(input_npz)
-    feeds = dict(data)
     for name, arr in feeds.items():
         print(f"  Input '{name}': shape={arr.shape}, dtype={arr.dtype}")
     return feeds
+
+
+def _check_input_dir(input_dir: Path) -> None:
+    """Fail before the (slow) session creation when no input can be loaded."""
+    if not (input_dir / "inputs.npz").exists() and not any(input_dir.glob("*.npy")):
+        raise FileNotFoundError(
+            f"No inputs.npz and no .npy input files found in {input_dir}"
+        )
 
 
 def save_outputs(output_dict: Dict[str, np.ndarray], output_dir: Path) -> None:
@@ -65,8 +106,7 @@ def save_outputs(output_dict: Dict[str, np.ndarray], output_dir: Path) -> None:
 
     # Save individual .npy files
     for name, arr in output_dict.items():
-        safe_name = name.replace("/", "_").replace("\\", "_")
-        filepath = output_dir / f"{safe_name}.npy"
+        filepath = output_dir / f"{_file_stem(name)}.npy"
         np.save(filepath, arr)
         print(
             f"  Output '{name}': shape={arr.shape}, dtype={arr.dtype}, "
@@ -74,88 +114,10 @@ def save_outputs(output_dict: Dict[str, np.ndarray], output_dir: Path) -> None:
         )
 
 
-def split_domain_and_name(op_fully_qualified_name: str):
-    try:
-        domain_name_separator = op_fully_qualified_name.rindex(".")
-        op_domain = op_fully_qualified_name[:domain_name_separator]
-        op_name = op_fully_qualified_name[domain_name_separator + 1 :]
-    except ValueError:
-        op_name = op_fully_qualified_name
-        op_domain = ""
-    return op_domain, op_name
-
-
-def get_num_inputs_from_op_config(op_config_path: str) -> int:
-    """
-    Determine the number of inputs from an op config YAML file.
-
-    Args:
-        op_config_path: Path to the op config YAML file
-
-    Returns:
-        Number of inputs defined in the signature, or 1 if not available
-    """
-    if not op_config_path:
-        return 1
-
-    import yaml
-
-    op_config_file = Path(op_config_path)
-    if not op_config_file.exists():
-        return 1
-
-    with open(op_config_file) as yf:
-        op_yaml = yaml.safe_load(yf)
-
-    sig = op_yaml.get("signature", {})
-    inputs = sig.get("inputs", [])
-
-    return len(inputs) if inputs else 1
-
-
 def register_custom_ops_from_vitisai_config(vitisai_config: Path):
-    from onnxruntime_custom_ops import (
-        register_dynamic_custom_ops_to_onnxruntime,
-        vaiml_custom_op_schema,
-    )
-
-    assert (
-        vitisai_config.exists()
-    ), f"File {vitisai_config} does not exist in the filesystem."
-
-    with open(vitisai_config) as f:
-        vitisai_config = json.load(f)
-
-    ops = []
-
-    # Account for the fact that sometimes the vitisai_config has a init pass
-    # {
-    #     "name": "init",
-    #     "plugin": "vaip-pass_init"
-    # },
-    passes = vitisai_config["passes"]
-    custom_ops = None
-    for p in passes:
-        if p["name"] == "vaiml_partition":
-            custom_ops = p.get("vaiml_config", {}).get("custom_ops")
-            break
-
-    if not custom_ops:
-        print("No custom ops found in the Vitis AI config, skipping registration.")
-        return
-
-    for op, op_info in custom_ops.items():
-        op_domain, op_name = split_domain_and_name(op)
-        nb_inputs = get_num_inputs_from_op_config(op_info.get("op_config"))
-        ops.append(
-            vaiml_custom_op_schema(
-                domain=op_domain,
-                name=op_name,
-                nb_inputs=nb_inputs,
-                nb_outputs=1,
-            )
-        )
-    register_dynamic_custom_ops_to_onnxruntime(ops)
+    """Register the custom ops of vitisai_config, and of the custom_ops_config.json
+    next to it, with onnxruntime."""
+    custom_ops_utils.register_custom_ops_from_vitisai_config(vitisai_config)
 
 
 def run_vitisai(
@@ -165,16 +127,20 @@ def run_vitisai(
     cache_dir: Path | None = None,
     vitisai_config: Path = Path("vitisai_config.json"),
     num_runs: int = 1,
+    session_config: dict[str, str] | None = None,
 ) -> dict[str, np.ndarray]:
     """Run model on VitisAI hardware.
 
     Args:
         model_path: Path to ONNX model
-        input_dir: Directory containing inputs.npz (default: <model_stem>_inputs/)
+        input_dir: Directory containing inputs.npz or one .npy per input
+            (default: <model_stem>_inputs/)
         output_dir: Directory to save outputs
         cache_dir: Cache directory (default: model stem)
         vitisai_config: Path to vitisai_config.json
         num_runs: Number of inference runs (for timing)
+        session_config: ONNX Runtime session config entries (default: none);
+            the same entries the model was compiled with
 
     Returns:
         Dict mapping output names to numpy arrays (from the last run)
@@ -199,11 +165,10 @@ def run_vitisai(
     if vitisai_config.exists():
         register_custom_ops_from_vitisai_config(vitisai_config)
 
-    # Load inputs from the npz file (no ONNX graph parsing)
-    feeds = load_inputs(input_dir)
+    _check_input_dir(input_dir)
 
     # Create session
-    options = ort.SessionOptions()
+    options = custom_ops_utils.vitisai_session_options(session_config)
     session = ort.InferenceSession(
         str(model_path),
         options,
@@ -219,6 +184,10 @@ def run_vitisai(
             }
         ],
     )
+
+    # Load inputs from inputs.npz, or per-input .npy files named after the
+    # session's inputs (no ONNX graph parsing)
+    feeds = load_inputs(input_dir, [i.name for i in session.get_inputs()])
 
     # Run inference
     output_names = [o.name for o in session.get_outputs()]
@@ -265,7 +234,8 @@ def main() -> int:
     parser.add_argument(
         "--input-dir",
         type=Path,
-        help="Input directory containing inputs.npz (default: <model_stem>_inputs/)",
+        help="Input directory containing inputs.npz, or one <input_name>.npy per "
+        "input (default: <model_stem>_inputs/)",
     )
     parser.add_argument(
         "--output-dir",
@@ -287,8 +257,21 @@ def main() -> int:
         default=10,
         help="Number of inference runs for timing statistics (default: 10)",
     )
+    parser.add_argument(
+        "--session-config",
+        type=custom_ops_utils.session_config_entry,
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="ONNX Runtime session config entry, repeatable with a different KEY "
+        "each time (default: none). Pass the entries the model was compiled with.",
+    )
 
     args = parser.parse_args()
+    try:
+        session_config = custom_ops_utils.session_config_dict(args.session_config)
+    except ValueError as e:
+        parser.error(f"--session-config: {e}")
 
     if not args.model.exists():
         print(f"Error: Model not found: {args.model}", file=sys.stderr)
@@ -302,6 +285,7 @@ def main() -> int:
             cache_dir=args.cache_dir,
             vitisai_config=args.vitisai_config,
             num_runs=args.num_runs,
+            session_config=session_config,
         )
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)

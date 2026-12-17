@@ -1,8 +1,8 @@
 ---
 name: esw-xsa-to-sdt
-description: Generate a System Device Tree (SDT) from a Xilinx Support Archive (XSA) for AMD Zynq, ZynqMP, Versal, Versal Gen 2, and Versal-Net platforms. SDTGen has limited support for MicroBlaze and MicroBlaze V and does not generate Linux device trees for either. Use when the user asks to generate an SDT, run sdtgen, or turn an XSA exported by Vivado into a device tree. Produces the SDT directory consumed by the downstream gen-machine-conf step. For a runtime device tree overlay (.dtbo) to reload the PL, use /segcfg-petalinux-build or /segcfg-yocto-build instead.
+description: Generate a System Device Tree (SDT) from a Xilinx Support Archive (XSA) for AMD Zynq, ZynqMP, Versal, Versal Gen 2, and Versal-Net platforms. SDTGen has limited support for MicroBlaze and MicroBlaze V and does not generate Linux device trees for either. Use for XSA-to-SDT generation and for questions about configuring or troubleshooting SDTGen. Covers native and legacy Tcl options, Vitis ZOCL domain YAML and reserved memory, and input, output, or working-directory errors. Produces the SDT directory consumed by the downstream gen-machine-conf step.
 metadata:
-  version: "1.0.0"
+  version: "1.1.1"
   stage: beta
 allowed-tools: Read, Bash, Write
 license: MIT
@@ -41,14 +41,32 @@ SPDX-License-Identifier: MIT
    # Custom / non-eval board — user-supplied board DTSI
    ${CLAUDE_SKILL_DIR}/scripts/gen_sdt.sh <path_to_xsa> --custom-dts <board.dtsi> --outdir ./sdt_output
    ```
-   `--custom-dts` accepts `.dtsi`/`.dtso`, not `.dts`. `--zephyr-dts` accepts a local `.dtsi` or a repository board filename; SDTGen can also copy a Zephyr board DTSI automatically from XSA metadata, even without a Linux board DTS. `--domain pmc` is the only supported domain restriction. `SDTGEN_OUTDIR` sets the default output directory; `--outdir` overrides it.
+   `--custom-dts` accepts `.dtsi`/`.dtso`, not `.dts`. `--zephyr-dts` accepts a local `.dtsi` or a repository board filename; SDTGen can also copy a Zephyr board DTSI automatically from XSA metadata, even without a Linux board DTS. `--domain pmc` is the only supported domain restriction and applies only to Versal XSAs. `SDTGEN_OUTDIR` sets the default output directory; `--outdir` overrides it.
 
    Add `--debug` for trace output, `--clean` to wipe a previous output dir first, `--env-check` to only validate the environment, `--list-boards` to enumerate available board DTS names, or `--validate-only` to re-check an existing output.
 
+   For Vitis kernels, use the linked XSA for the target you intend to run. Use the `hw_emu` link XSA for emulation. Pass the domain YAML from `v++ package` (the Vitis tutorials show how it is prepared using the `zocl.bma` and `package_zocl` flow):
+
+   ```bash
+   ${CLAUDE_SKILL_DIR}/scripts/gen_sdt.sh ./vadd.xsa --board-dts versal-vck190-rev1.1-x-ebm-01-reva \
+       --outdir ./sdt_output -- \
+       -zocl "legacy false domain-yaml ./vck190-linux-overlay.yaml vpp_hier_name VitisRegion"
+   ```
+
+   The hierarchy defaults to `VitisRegion` for a domain YAML. The YAML form generates the ZOCL node with memory-region references. The wrapper preprocesses the SDT with `cpp` and checks for a ZOCL node with a `memory-region` property. Pass the same YAML to `gen-machine-conf --hw-description <sdt-dir> parse-sdt --domain-file <yaml>`. Compile the merged Linux DTS with `dtc` using the build's include paths. In the final DTB, use `dtc -I dtb -O dts <system.dtb>` and verify that every expected ZOCL reserved-memory region is present and its phandle appears in the ZOCL node's `memory-region` property. If the tooling or inputs cannot produce the requested ZOCL properties, report the missing capability or required input.
+
+   For another generation option supported by your installed SDTGen version, place native `set_dt_param` arguments after `--`. Keep each multiword value quoted as one argument:
+
+   ```bash
+   ${CLAUDE_SKILL_DIR}/scripts/gen_sdt.sh ./design.xsa --outdir ./sdt_output -- -verbose enable
+   ```
+
+   Both entry points support this syntax. Supply the XSA and output directory through the wrapper or template arguments. For native query modes or launcher switches, invoke `sdtgen` directly. Use absolute paths for native file arguments if SDTGen has to switch to a writable working directory. Native `-zocl` with `domain-yaml` enables staged validation and the reserved-memory handoff. The shell wrapper uses `tclsh` to read structured native ZOCL values.
+
 5. **What the wrapper does** (three phases, all in `scripts/gen_sdt.sh`):
    1. **Environment check** — resolve `sdtgen` via `XILINX_VITIS` → `XILINX_VIVADO` → `PATH`.
-   2. **Generate** — `sdtgen -xsa <xsa> -dir <outdir> [-user_dts <board.dtsi> [overlay.dtsi ...]] [-debug enable -trace enable]`.
-   3. **Validate** — require `system-top.dts` and any `pcw.dtsi` or `pl.dtsi` it includes; report separate clock files and node/CPU counts as information, and compile with `cpp` and `dtc` when both are available.
+   2. **Generate** — invoke `sdtgen` with the shared Tcl driver, which passes the XSA, output directory, and optional settings to `set_dt_param` before calling `generate_sdt`.
+   3. **Validate** — require `system-top.dts` and any `pcw.dtsi` or `pl.dtsi` it includes; report separate clock files and node/CPU counts as information, and compile with `cpp` and `dtc` when both are available. For a Vitis ZOCL SDT, compile after the Linux domain merge.
 
 6. **On failure**, read `${CLAUDE_SKILL_DIR}/references/troubleshooting.md` and compare the full log with the documented signatures.
 
@@ -57,10 +75,10 @@ SPDX-License-Identifier: MIT
    | Script | Purpose |
    |--------|---------|
    | `scripts/gen_sdt.sh` | Main wrapper — generate → validate pipeline |
-   | `scripts/validate_sdt.sh` | Standalone output validator using generated includes |
-   | `scripts/gen_sdt.tcl` | Tcl template: generation via `-user_dts <board.dtsi> [overlay.dtsi ...]` (plus `-zocl` to create a Zocl node); omit `-user_dts` to generate without a board DTS |
+   | `scripts/validate_sdt.sh` | Standalone output validator using generated includes. Pass `--vitis-zocl <domain.yaml>` for a Vitis SDT. |
+   | `scripts/gen_sdt.tcl` | Tcl template: generation via `-user_dts <board.dtsi> [overlay.dtsi ...]` (supports the same Vitis YAML options and legacy `-zocl 1` for a basic ZOCL node without YAML-derived memory references); omit `-user_dts` to generate without a board DTS |
 
-   `gen_sdt.sh` is the default entry point; the `.tcl` file is a standalone alternative that drives `sdtgen` via its `set_dt_param`/`generate_sdt` API.
+   `gen_sdt.sh` is the default entry point; the `.tcl` file is its shared driver and can also be invoked directly with `sdtgen`.
 
 8. **Output and handoff** — a successful run typically produces `system-top.dts`, `pl.dtsi`, and `include/`, with hardware artifacts such as `*.pdi` and `extracted/` where applicable. PS designs also produce `pcw.dtsi` and a SoC DTSI. Check the platform family when looking for clock information.
 
@@ -83,7 +101,7 @@ SPDX-License-Identifier: MIT
    #           →  $esw-yocto-build     (bitbake targets → images/boot artifacts)
    # The Yocto stages share one clean shell; $esw-xsa-to-sdt must use a separate shell
    # because Vitis/Vivado settings corrupt the OE environment.
-   gen-machine-conf parse-sdt --hw-description ./sdt_output ...    # only after the env is sourced
+   gen-machine-conf --hw-description ./sdt_output parse-sdt ...    # only after the env is sourced
    ```
 
 ## Gotchas
@@ -129,8 +147,9 @@ SPDX-License-Identifier: MIT
 ## When NOT to Use
 
 - Parsing an existing SDT into a machine config → that's the downstream `$esw-gen-machine-conf` step (after `$esw-yocto-source-setup`).
+- Derive PL deletion targets from the downstream generated overlay using the
+  [PL input DTSI procedure](../esw-gen-machine-conf/references/pl-input-dtsi.md).
 - Running a BitBake build → that's `$esw-yocto-build`, after a machine config exists.
-- Generating a device tree overlay (`.dtbo`) for runtime PL reload → use `/segcfg-petalinux-build`, `/segcfg-yocto-build`, or `/segcfg-linux-runtime`.
 
 ## References
 

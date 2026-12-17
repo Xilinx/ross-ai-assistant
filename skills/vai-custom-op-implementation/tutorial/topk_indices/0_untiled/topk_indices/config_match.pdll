@@ -1,0 +1,19 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that binds the `cse.topk_indices` node of the model to the
+// custom op implemented by config.yaml.
+//
+// There is no stock ONNX op computing the same thing, so the model uses the
+// custom `cse.topk_indices` node, which the ONNX frontend imports as an
+// onnx.Custom op with `domain_name = "cse"` and `function_name =
+// "topk_indices"`. The node attributes (other than these names) are
+// forwarded to the custom op.
+#include "shared/custom_ops.pdll"
+
+Pattern match_topk_indices with benefit(0) {
+    let custom = op<onnx.Custom>(values: Value<valuesType: Type>) {domain_name = attr<"\"cse\"">, function_name = attr<"\"topk_indices\"">} -> (outType: Type);
+    isTopLevel(custom);
+    // This creates the `cse.topk_indices` custom op, implemented by the op
+    // YAML given as the last argument.
+    replace custom with createPythonCustomOp(custom, (values), "cse.topk_indices", "config.yaml");
+}

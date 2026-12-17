@@ -27,10 +27,11 @@ CONTEXT = 3
 SUPPORTED_RELEASES = ("2023.2", "2024.1", "2024.2")
 # Newest standalone BSP of each supported Classic release (a workspace uses its own release's newest).
 STANDALONE_RELEASE = {"standalone_v9_0": "2023.2", "standalone_v9_1": "2024.1", "standalone_v9_2": "2024.2"}
-# ponytail: a hand edit rarely touches more than this many files of one component, while a reference from another build
+# A hand edit rarely touches more than this many files of one component, while a reference from another build
 # of the same release differs in dozens. One component over the limit makes the whole reference suspect: nothing is
-# applied, everything stays as patches. A real edit that large needs a manual port (raise the limit); a mismatch where
-# every component stays within the limit is not caught.
+# applied, everything stays as patches. A real edit that large is ported by hand by the user. Never change this limit
+# to make a run pass: ask the user for the data/embeddedsw of the Classic install that created the workspace. A
+# mismatch where every component stays within the limit is not caught.
 MAX_EDITED_FILES = 5
 
 

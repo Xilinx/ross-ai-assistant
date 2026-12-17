@@ -1,0 +1,9 @@
+Board set to OSPI boot mode. No UART capture is available.
+The PLM log was saved over JTAG with the plain command, with no size options:
+
+xsdb% targets -set -filter {name =~ "*Versal*"}
+xsdb% set fp [open plm.log w]; plm log -handle $fp; close $fp
+WARNING: cannot retrive log buffer information. Using default address 0xf2019000
+         and size 1024. Use -log-mem-addr or -log-size to change default values
+xsdb% file size plm.log
+1025

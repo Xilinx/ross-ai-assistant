@@ -4,7 +4,7 @@ description: "Debug Versal NoC performance issues using chipscope-mcp (chipscope
 license: MIT
 compatibility: chipscope-mcp (chipscope_session, chipscope_device, chipscope_scan, chipscope_noc, chipscope_noc_perfmon, sysdbg_noc optional), sys-dbg-util + chipscope-xrdb (optional, for error sanity-check)
 metadata:
-  version: "3.0.0"
+  version: "3.0.2"
   stage: beta
 ---
 
@@ -12,9 +12,9 @@ metadata:
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# NoC Performance Debug (EA)
+# NoC Performance Debug
 
-> **Early Access** — this skill may change before general availability.
+> **Beta** — this skill may change before general availability.
 
 Automate NoC bandwidth/latency/QoS debugging on AMD Versal devices. Produces a report identifying the bottleneck NoC site(s), measured vs. configured bandwidth/latency, and actionable tuning guidance.
 
@@ -96,7 +96,9 @@ chipscope_scan(action="scan", ltx_path="<ltx_path>")
 ```
 sysdbg_noc(action="analyze", output_format="json")
 ```
-If `findings_count > 0`, tell the user NoC errors are present and may explain the perceived slowdown (the `hw-noc-debug` skill root-causes these). Ask whether to address those first or continue with performance measurement regardless — do not silently skip this warning.
+This is a count-only check: do not re-run with `verbose=true`. Validate `result.schema_version == "subsystem.1.0.0"`. Count the modules in `result.modules[]` whose `REG_ISR` or `REG_1ST_ERR_NUM` property has `status` `"fail"` or `"warn"`. Do not use `issue_count` alone, because it can be 0 while a latched error is present in `modules[]`.
+
+If the count is non-zero, tell the user NoC errors are present and may explain the perceived slowdown (the `hw-noc-debug` skill root-causes these). Ask whether to address those first or continue with performance measurement regardless. Do not silently skip this warning. If the count is zero but `summary.modules_accessible < summary.modules_found`, say the check was incomplete rather than clean.
 
 **PASS:** Programming succeeded and scan completed.
 **FAIL:** Programming failed → STOP.
@@ -285,7 +287,7 @@ Also save the raw perfmon samples (and, if run, the `sysdbg_noc` JSON) at:
 | Board | {{hw_server_url}} |
 | PDI | `{{pdi_path}}` |
 | Design artifacts | {{noc_report.json / .ncr / .nts supplied, or "none — hardware site names only"}} |
-| Error sanity-check | {{sysdbg_noc findings_count, or "not run"}} |
+| Error sanity-check | {{sysdbg_noc finding count (modules with failing REG_ISR), or "not run"}} |
 
 ## Measured Sites ({{count}} total, {{deferred_count}} deferred — see below)
 

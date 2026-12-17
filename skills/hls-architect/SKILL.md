@@ -1,12 +1,12 @@
 ---
 name: hls-architect
-description: HLS Design Architecture — convert input code to multi-stage HLS dataflow, validate with hls* skills, then hand off to optimize.
+description: 'Convert input code to a multi-stage HLS dataflow, validate with the other hls skills, then hand off to optimize. Use when starting an HLS design from software code.'
 license: MIT
 argument-hint: "[<throughput-target e.g. '140 FPS'>] [part=<fpga-part>] [clock=<ns>]"
 metadata:
   stage: beta
   author: "Sai Akhil Ayyagari"
-  version: "1.0.0"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -668,7 +668,7 @@ Reference skills for fixes:
 | `hls-dataflow` | `/hls-dataflow`|
 | `hls-burst-inference` | `/hls-burst-inference`|
 | `hls-flattenable` | `/hls-flattenable`|
-| `hls-line-buffer` | `/hls-line-buffer` → re-check all 8 steps |
+| `hls-line-buffer` | `/hls-line-buffer` → re-check both of its rules (sections 1 and 2) |
 
 If any `❌ FAIL` → fix violation, re-run that specific skill, reprint the table; repeat until clean.
 

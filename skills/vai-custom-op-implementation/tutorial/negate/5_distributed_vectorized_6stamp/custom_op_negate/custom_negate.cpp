@@ -1,78 +1,77 @@
-// Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include <adf.h>
 #include <aie_api/aie.hpp>
 
-using namespace adf;
-
+// loop pragmas: real `#pragma clang loop` on the AIE build, nothing on other
+// front-ends (x86sim rejects them)
+#if defined(__AIECC__)
 #ifndef __STRINGIFY
 #define __STRINGIFY(a) #a
 #endif
 #define AIE_LOOP_MIN_ITERATION_COUNT(x)                                        \
   _Pragma(__STRINGIFY(clang loop min_iteration_count(x)))
-// Disable the early pipelining to get the (better) post-pipelining algorithm.
-#define AIE_PIPELINE _Pragma("clang loop pipeline(disable)")
+#define AIE_LOOP_MAX_ITERATION_COUNT(x)                                        \
+  _Pragma(__STRINGIFY(clang loop max_iteration_count(x)))
+#define AIE_LOOP_RANGE(a, ...)                                                 \
+  AIE_LOOP_MIN_ITERATION_COUNT(a)                                              \
+  __VA_OPT__(AIE_LOOP_MAX_ITERATION_COUNT(__VA_ARGS__))
+#else
+#define AIE_LOOP_MIN_ITERATION_COUNT(x)
+#define AIE_LOOP_MAX_ITERATION_COUNT(x)
+#define AIE_LOOP_RANGE(a, ...)
+#endif
 
 namespace custom_ops {
-// Size of the lp_params that the tiling defines.
-static constexpr int negate_kernel_lp_size = 1;
 
-// See
-// https://download.amd.com/docnav/aiengine/xilinx2025_1/aiengine_api/aie_api/doc/group__group__basic__types.html
-// for available vector sizes per data type.
-static constexpr int negate_vec_size = 16;
+// lp_params: [t0, ifm_rows_factor]
+static constexpr int custom_negate_kernel_lp_size = 2;
 
-static void kernel(bfloat16 *__restrict ifm, bfloat16 *__restrict ofm,
-                   int trip_count) {
-  // IMPORTANT: The ifm and ofm addresses must be aligned to the vector size
-  // or they will silently read/write wrong data.
-  auto in = aie::cbegin_restrict_vector<negate_vec_size>(ifm);
-  auto out = aie::begin_restrict_vector<negate_vec_size>(ofm);
+// bf16 lanes per vector op (64 B); the tile t0 is a multiple of it and every
+// core tile starts on a 64 B boundary
 
-  // The AIE_LOOP_RANGE macro promises to the compiler that the loop
-  // will at least iterate the specified number of times.
-  // This is important to optimize the loop.
-  // If the loop runs fewer iterations than promised here, it can produce
-  // invalid results.
-#ifndef __X86SIM__
-  AIE_LOOP_MIN_ITERATION_COUNT(16)
-  // Pipeline the loop to improve throughput.
-  AIE_PIPELINE
-#endif
-  for (int i = 0; i < trip_count; i++) {
-    // Load 16 elements.
-    aie::vector<bfloat16, negate_vec_size> vin = *in++;
-    // Negate them.
-    aie::vector<bfloat16, negate_vec_size> negated = aie::neg(vin);
-    // Store 16 elements.
-    *out++ = negated;
+// PERFORMANCE HINT: load addresses that are multiples of the load size allow
+// aligned load_v (unaligned is slower)
+static constexpr unsigned NEG_VEC = 32;
+
+// IFM sits in bank a, OFM in bank b (L1 addresses chosen by the tiling)
+
+// PERFORMANCE HINT: __restrict tells the compiler input and output never
+// overlap, so loads need not wait for stores
+template <typename dtype_ifm, typename dtype_ofm>
+__attribute__((noinline)) void
+custom_negate_kernel_core(const dtype_ifm __aie_dm_resource_a *__restrict in,
+                          dtype_ofm __aie_dm_resource_b *__restrict out,
+                          unsigned n_vec) {
+  // PERFORMANCE HINT: the tiling makes t0 at least 8 vectors, so the loop can
+  // be software-pipelined without a guard
+  AIE_LOOP_RANGE(8, )
+  // PERFORMANCE HINT: aie::neg on bf16 flips the sign bit of 32 lanes in one
+  // vector op (exact, no rounding modes)
+  for (unsigned v = 0; v < n_vec; ++v) {
+    aie::store_v(out, aie::neg(aie::load_v<NEG_VEC>(in)));
+    in += NEG_VEC;
+    out += NEG_VEC;
   }
 }
 
 template <typename dtype_ifm, typename dtype_ofm>
-__attribute__((noinline)) void
-negate_kernel(adf::input_buffer_conf<dtype_ifm, bpc_sync_0d> &__restrict ifm,
-              adf::output_buffer_conf<dtype_ofm, bpc_sync_0d> &__restrict ofm,
-              const uint32_t (&lp_params)[negate_kernel_lp_size]) {
+__attribute__((noinline)) void custom_negate_kernel(
+    adf::input_buffer_conf<dtype_ifm, adf::bpc_sync_0d> &__restrict ifm,
+    adf::output_buffer_conf<dtype_ofm, adf::bpc_sync_0d> &__restrict ofm,
+    const uint32_t (&lp_params)[custom_negate_kernel_lp_size]) {
+  const uint32_t t0 = lp_params[0];
+  const uint32_t ifm_rows_factor = lp_params[1];
 
-  // The tiling hands the lp_params here, and this one was d0*d1, so the
-  // total number of elements.
-  int trip_count = (int)lp_params[0];
+  // a shared IFM buffer holds one tile per core row
+  const uint16_t core_row = aie::tile::current().id().row % 4;
 
-  // Because the ifm is broadcast to all cores in a column, each core only
-  // processes a fraction of the input data. We take this into account by
-  // offsetting the input pointer based on the core row.
-  static uint16_t core_row = aie::tile::current().id().row % 4;
-  const uint32_t row_offset = (uint32_t)(trip_count * core_row);
-
-  // Handles to input and output.
-  // IMPORTANT: row_offset must be a multiple of negate_vec_size
-  // because the vector loads require the addresses to be aligned.
-  dtype_ifm *in = ifm.data() + row_offset;
-  dtype_ofm *out = ofm.data();
-
-  // We call a function here because this is the only way on peano
-  // to apply 'restrict' to 'in' and 'out', i.e. to tell the compiler
-  // that these pointers do not alias.
-  kernel(in, out, trip_count / negate_vec_size);
+  // PERFORMANCE HINT: % by a run-time value is a slow library call (no
+  // divider); the factor is a power of 2, use &
+  custom_negate_kernel_core<dtype_ifm, dtype_ofm>(
+      (const dtype_ifm __aie_dm_resource_a
+           *__restrict)(ifm.data() + t0 * (core_row & (ifm_rows_factor - 1))),
+      (dtype_ofm __aie_dm_resource_b *__restrict)(ofm.data()), t0 / NEG_VEC);
 }
+
 } // namespace custom_ops

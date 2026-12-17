@@ -64,6 +64,8 @@ A name is a Vivado name pattern. There are no prefixes, no kinds and no colon sl
 | `-memory_type bram\|uram` | bram | Versal only (`C_MEMORY_TYPE` 0 or 1). `uram` needs depth 4096 or more and enough free URAM tiles. Other families stop with `ILA_OPTION_RANGE`. |
 | `-trigin`, `-trigout` | 0 | Trigger in and out. Every property is read back after it is set. On Versal `-trigin 1` is accepted by Vivado and ignored, so `apply` stops with `ILA_PROPERTY_MISMATCH`. |
 | `-broad_limit N` | 1024 | Probe bits an unscoped match-all may pick before N17. Scoped wildcards are exempt. |
+| `-probe_type data\|data_and_trigger` | `data_and_trigger` | The type of every probe port. `trigger` is accepted only as the default for names left out of `-probe_types`; on its own it is refused, because no probe would store data. |
+| `-probe_types {name type ...}` | none | A type per signal: each name (a plain name or a glob) gets its type, and each signal and type gets its own port. Give it here, in the plan, whenever the user asks for trigger-only or data-only signals. A type set later with `ila::change` cannot split the bits of one net name, and synthesis can give part of a bus its own net name (bits 11 to 0 of `count` as `count_reg_n_0_`): `ILA_CHANGE_SHARED_PORT`. |
 
 A value outside the range stops with `ILA_OPTION_RANGE`.
 

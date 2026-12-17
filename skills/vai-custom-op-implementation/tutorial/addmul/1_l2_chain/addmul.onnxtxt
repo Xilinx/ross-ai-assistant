@@ -1,0 +1,10 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+<
+    ir_version: 7,
+    opset_import: ["" : 13, "mydomain" : 1]
+>
+test(float[2,2048,96] A, float[2,2048,96] B, float[2,2048,96] C)
+    => (float[2,2048,96] out) {
+    out = mydomain.myaddmul<data_type = "float32", shape = [2,2048,96]>(A, B, C)
+}

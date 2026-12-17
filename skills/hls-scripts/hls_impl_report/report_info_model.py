@@ -7,6 +7,4 @@ from dataclasses import dataclass
 
 @dataclass
 class ReportInfo:
-    postRoute: str
-    placeRouteResourceSummary: str
-    placeRouteFailFast: str
+    implementationReportContent: str

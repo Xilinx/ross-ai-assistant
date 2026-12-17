@@ -59,6 +59,17 @@ def run_tcl(body):
                               capture_output=True, text=True, timeout=15)
 
 
+RULE_OPTIONS = SKILL / 'lib/ipcfg/rule_options.tcl'
+
+
+def run_rule_options(body):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'case.tcl'
+        path.write_text('source {%s}\n' % RULE_OPTIONS + body)
+        return subprocess.run(['tclsh', str(path)], cwd=tmp, env=dict(os.environ, TMPDIR=tmp),
+                              capture_output=True, text=True, timeout=15)
+
+
 class LiteTests(unittest.TestCase):
     def test_the_only_supported_ip_of_a_category_is_the_stand_in(self):
         """versal_cips on a Versal Gen2 part has no successor name; ps_wizard is the one
@@ -146,6 +157,78 @@ puts [lite::requirements_check $req]
 puts [lite::readback /named_cell_0 $req]
 ''', '__CELL_NAME__', 'pass 1', 'actual named_cell_0', 'failures {}')
 
+    def test_project_part_is_a_valid_assertion_key(self):
+        self.check('''set req [list [dict create id part text {move to xcvp1502} key __PROJECT_PART__ \
+ wanted xcvp1502 doc native_project_part mode assert]]
+puts [lite::requirements_check $req]
+''', '__PROJECT_PART__')
+
+    def test_pair_list_inner_value_merges_in_its_own_shape(self):
+        out = self.check('''set slot {{ALARM_ENABLE 0} {ALARM_LOWER 0.00} {MODE {4 V unipolar}} {NAME VCCO_502}}
+puts "PAIRS=[lite::inner_pairs $slot] DICT=[lite::inner_dictionary $slot]"
+puts "MERGED=[lite::inner_merge $slot {ALARM_ENABLE 1 ALARM_LOWER 3.10}]"
+puts "FLAT=[dict get [lite::inner_flat $slot] MODE]"
+puts "PLAIN=[lite::inner_merge {A 1 B 2} {B 3}]"
+''', 'PAIRS=1 DICT=1', 'FLAT=4 V unipolar', 'PLAIN=A 1 B 3')
+        self.assertIn('MERGED={ALARM_ENABLE 1} {ALARM_LOWER 3.10} {MODE {4 V unipolar}} {NAME VCCO_502}', out)
+
+    def test_partial_nested_patch_keeps_the_other_slots_and_the_pair_shape(self):
+        """The range mirror must receive the merged container, not the bare flat
+        patch: CIPS warns [PS 86-43] on each field of a slot written flat."""
+        out = self.check('''set live {SMON_ALARMS Set_Alarms_On SMON_MEAS72 {{ALARM_ENABLE 0} {ENABLE 0} {NAME VCCO_502}}}
+puts "NESTED=[lite::nested_patch $live {SMON_MEAS72 {ENABLE 1 ALARM_ENABLE 1}}]="
+puts "SCALAR=[lite::nested_patch 8 16]="
+puts "NEW=[lite::nested_patch $live {OTHER 1}]="
+''', 'SCALAR=16=', 'NEW=OTHER 1=')
+        self.assertIn('NESTED=SMON_ALARMS Set_Alarms_On SMON_MEAS72 {{ALARM_ENABLE 1} {ENABLE 1} {NAME VCCO_502}}=', out)
+
+    def test_bd_validation_reads_back_valid_or_the_first_error(self):
+        self.check('''ipcfg::create_cell xilinx.com:ip:generic:1.0 named_cell_0
+proc validate_bd_design {args} {if {$::mock::unsafe} {error "ERROR: \\[BD 41-758\\] clock pins not connected\\nmore"}}
+set req [list [dict create id v text {block design validates} key __BD_VALID__ wanted valid doc native_validate_bd_design mode assert]]
+puts [lite::requirements_check $req]
+puts "OK=[lite::readback /named_cell_0 $req]"
+set ::mock::unsafe 1
+puts "BAD=[lite::readback /named_cell_0 $req]"
+''', 'OK=', 'pass 1', 'BAD=', 'pass 0', 'invalid: ERROR: [BD 41-758] clock pins not connected')
+
+    def test_bd_validation_reports_the_error_vivado_logged_not_its_summary(self):
+        """A failed validate_bd_design returns only "[Common 17-39] ... failed due to earlier
+        errors"; the cause and the pins it names are in Vivado's log (issue #1980: a lone
+        axi_gpio fails on its unconnected s_axi_aclk, and the read-back said only Common 17-39)."""
+        self.check('''ipcfg::create_cell xilinx.com:ip:generic:1.0 gpio_ctrl
+set ::ipcfg::native_log_path [file join [pwd] vivado.log]
+set channel [open $::ipcfg::native_log_path w]
+puts $channel "ERROR: \\[BD 41-1\\] an error from an earlier command"
+close $channel
+proc validate_bd_design {args} {
+ if {!$::mock::unsafe} {return}
+ set channel [open $::ipcfg::native_log_path a]
+ puts $channel "ERROR: \\[BD 41-758\\] The following clock pins are not connected to a valid clock source: "
+ puts $channel "/gpio_ctrl/s_axi_aclk"
+ puts $channel ""
+ puts $channel "# puts \\"next command\\""
+ close $channel
+ error "ERROR: \\[Common 17-39\\] 'validate_bd_design' failed due to earlier errors."
+}
+set req [list [dict create id v text {validate the BD} key __BD_VALID__ wanted valid doc native_validate_bd_design mode assert]]
+puts "OK=[lite::readback /gpio_ctrl $req]"
+set ::mock::unsafe 1
+puts "BAD=[lite::readback /gpio_ctrl $req]"
+set ::ipcfg::native_log_path [file join [pwd] missing.log]
+puts "NOLOG=[lite::readback /gpio_ctrl $req]"
+''', 'OK=', 'pass 1',
+            'BAD=observations {v {pass 0 wanted valid actual {invalid: ERROR: [BD 41-758] The following clock pins '
+            'are not connected to a valid clock source: /gpio_ctrl/s_axi_aclk}}}',
+            "NOLOG=observations {v {pass 0 wanted valid actual {invalid: ERROR: [Common 17-39] 'validate_bd_design' "
+            "failed due to earlier errors.}}}")
+
+    def test_named_slots_are_nested_fields_carrying_a_name(self):
+        self.check('''puts [lite::named_slots {SMON_ALARMS Set_Alarms_On SMON_MEAS57 {{ALARM_ENABLE 1} {MODE {4 V unipolar}} {NAME VCCO_502}} PLAIN {a b c}}]
+''', 'SMON_MEAS57', 'NAME VCCO_502', 'MODE {4 V unipolar}')
+        result = run_tcl('puts "SLOTS=[lite::named_slots {SMON_ALARMS Set_Alarms_On PLAIN {a b c}}]="')
+        self.assertIn('SLOTS==', result.stdout)
+
     def test_begin_adopts_matching_nonempty_open_design_as_borrowed(self):
         self.check('''set ::lite::root ""
 set log [file join $::env(TMPDIR) workspace .vivado-ai native.log]
@@ -222,6 +305,52 @@ puts "RESTORED [get_property CONFIG.FIFO_DEPTH /f]"
 puts [lite::discard_cell f xilinx.com:ip:generic:1.0]
 puts "ABSENT [llength [get_bd_cells -quiet f]]"
 ''', 'PROBE:OK', 'actual 1024', 'restored 512', 'RESTORED 512', 'DISCARD:OK', 'ABSENT 0')
+
+    def test_value_check_tries_the_merged_batch_on_a_throwaway_copy(self):
+        """Issue #548: a dictionary field's legal values appear only in the refusal of a write."""
+        out = self.check('''ipcfg::create_cell xilinx.com:ip:generic:1.0 n
+dict set ::mock::cells /n CONFIG.FIFO_DEPTH 2048
+set ::mock::log {};set ::mock::written {}
+proc get_property {args} {
+ lassign [lsearch -all -inline -not -exact $args -quiet] key cell
+ if {[string match *.VALUE_SRC $key]} {return [expr {$key in {CONFIG.FIFO_DEPTH.VALUE_SRC CONFIG.MODE_CONFIG.VALUE_SRC} ? "USER" : "DEFAULT"}]}
+ return [dict get $::mock::cells $cell $key]
+}
+proc create_bd_cell {args} {dict set ::mock::cells /[lindex $args end] $::mock::defaults}
+proc delete_bd_objs {args} {dict unset ::mock::cells [lindex $args end]}
+proc set_property {args} {
+ set args [lsearch -all -inline -not -exact $args -quiet]
+ if {[lindex $args 0] eq "-dict"} {lassign $args flag d cell} else {lassign $args key value cell;set d [list $key $value]}
+ lappend ::mock::written [list $cell $d]
+ # A user value equal to the default that the IP refuses to be written (DDRMC5_CONTROLLERTYPE NA).
+ if {[dict exists $d CONFIG.MODE_CONFIG known] && [dict get $d CONFIG.MODE_CONFIG known] eq "0"} {error "known 0 refused"}
+ if {[dict exists $d CONFIG.MODE_CONFIG keep] && [dict get $d CONFIG.MODE_CONFIG keep] ne 7} {
+  append ::mock::log "ERROR: \\[IP_Flow 19-3317\\] Tcl Error found in 'validate_PARAM_VALUE.keep' method.\\n"
+  error "ERROR: \\[Common 17-39\\] 'set_property' failed due to earlier errors."
+ }
+ if {[dict exists $d CONFIG.MODE_CONFIG known] && [dict get $d CONFIG.MODE_CONFIG known] ni {0 1}} {
+  append ::mock::log "ERROR: \\[IP_Flow 19-8017\\] Value 'x' is out of the range for parameter 'Known(known)' . Valid values are - 0, 1\\n"
+  error "ERROR: \\[Common 17-39\\] 'set_property' failed due to earlier errors."
+ }
+ dict for {k v} $d {dict set ::mock::cells $cell $k $v}
+}
+proc ipcfg::_native_log_size {} {string length $::mock::log}
+proc ipcfg::_native_log_since {start} {string range $::mock::log $start end}
+set ::ipcfg::native_log_path mock
+puts "OK=[lite::value_check n {CONFIG.MODE_CONFIG {known 1}} CONFIG.MODE_CONFIG]"
+puts "WRITTEN=[lindex $::mock::written end]"
+puts "BAD=[lite::value_check n {CONFIG.MODE_CONFIG {known x}} CONFIG.MODE_CONFIG]"
+puts "MASKED=[lite::value_check n {CONFIG.MODE_CONFIG {known x keep 9}} CONFIG.MODE_CONFIG {CONFIG.MODE_CONFIG known}]"
+puts "ALONE=[lindex $::mock::written end]"
+puts "LIVE=[get_property CONFIG.MODE_CONFIG /n] CELLS=[dict keys $::mock::cells]"
+''', 'OK=VALUE_CHECK:OK status accepted context user detail {}', 'BAD=VALUE_CHECK:OK status refused context user',
+            'Valid values are - 0, 1', 'LIVE=known 0 keep 7 CELLS=/n')
+        # Another field's validator error hides the guessed field; written alone, it is judged.
+        masked = out.split('MASKED=')[1].split('\nALONE=')[0]
+        self.assertIn("validate_PARAM_VALUE.keep", masked)
+        self.assertIn('Valid values are - 0, 1', masked)
+        self.assertRegex(out, r'ALONE=/lite_value_probe_\d+ \{CONFIG.MODE_CONFIG \{known x keep 7\}\}')
+        self.assertRegex(out, r'WRITTEN=/lite_value_probe_\d+ \{CONFIG.MODE_CONFIG \{known 1 keep 7\}\}')
 
     def test_explicit_grounded_enum_token_preserves_pinned_value_on_remap(self):
         self.check('''set old [list [dict create text {link x2} wanted X2]]
@@ -471,6 +600,22 @@ puts [lite::configure axis_data_fifo f {CONFIG.TDATA_NUM_BYTES 1024} $r2]
 puts "BASE [dict get $::lite::records /f baseline width]"
 puts "AFTER [catch {lite::register /f $r}]"''', 'VALUE 1', 'CFG:OK', 'BASE 1', 'AFTER 1')
 
+    def test_released_fields_allow_one_remap_of_their_requirement_only(self):
+        """After a successful apply narrowed an output, release_fields lets the requirement that
+        pinned that width be mapped again (or waived); another requirement stays immutable."""
+        self.check('''set two {{id depth text {requested depth 1024} key CONFIG.FIFO_DEPTH wanted 1024 doc PG085}
+     {id width text {37-bit result} key CONFIG.TDATA_NUM_BYTES wanted 37 doc PG085}}
+lite::configure axis_data_fifo f {CONFIG.FIFO_DEPTH 1024 CONFIG.TDATA_NUM_BYTES 37} $two
+set waived {{id depth text {requested depth 1024} key CONFIG.FIFO_DEPTH wanted 1024 doc PG085}}
+puts "PINNED [catch {lite::register /f $waived}]"
+puts [lite::release_fields f {CONFIG.TDATA_NUM_BYTES}]
+set other {{id depth text {requested depth 1024} key CONFIG.FIFO_DEPTH wanted 512 doc PG085}}
+puts "OTHER [catch {lite::register /f $other}]"
+puts "REMAP [catch {lite::register /f $waived}]"
+puts "ONCE [catch {lite::register /f $two}]"
+puts [lite::release_fields never {CONFIG.X}]''', 'PINNED 1', 'RELEASED:1 cell /f', 'OTHER 1', 'REMAP 0',
+                   'ONCE 1', 'RELEASED:NONE')
+
     def test_a_later_prompt_can_reconfigure_a_cell_after_reset(self):
         """'Change the FIFO depth to 2048' in a later prompt is a new intent for the same cell:
         without a reset the pinned ledger rejects it; reset_cell clears it, other cells keep theirs."""
@@ -514,6 +659,65 @@ puts "EMPTY_FINISH [catch {lite::finish f {}}]"
 set missing {{id missing text {missing feature} key {} wanted true doc pending}}
 puts [lite::configure axis_data_fifo other {CONFIG.FIFO_DEPTH 1024} $missing]
 puts [lite::finish other]''', 'EMPTY 1', 'DUP 1', 'CFG:FIX', 'DONE:COVERAGE:PARTIAL', 'EMPTY_FINISH 1', 'unmapped requirement')
+
+    def test_zero_padded_hex_matches_the_value_written(self):
+        """Vivado stores 0xA5 as 0x000000A5. classify_change compared the two strings, so the
+        apply reported INTENT_FAIL and finish marked every option unapplied although the
+        read-back passed (issue 1854)."""
+        self.check('''dict set ::mock::defaults CONFIG.C_ALL_OUTPUTS 0
+dict set ::mock::defaults CONFIG.C_INTERRUPT_PRESENT 0
+dict set ::mock::defaults CONFIG.C_DOUT_DEFAULT 0x00000000
+rename ipcfg::apply_dict original_apply_dict
+proc ipcfg::apply_dict {cell config} {
+ dict for {key value} $config {
+  if {[regexp {^0x[0-9a-fA-F]+$} $value]} {dict set config $key [format 0x%08X [expr {$value}]]}
+ }
+ original_apply_dict $cell $config
+}
+set req {
+ {id outputs text {all pins are outputs} key CONFIG.C_ALL_OUTPUTS wanted 1 doc PG144}
+ {id irq text {interrupt on} key CONFIG.C_INTERRUPT_PRESENT wanted 1 doc PG144}
+ {id dout text {default output value 0xA5} key CONFIG.C_DOUT_DEFAULT wanted 0xA5 doc PG144}
+}
+puts [lite::configure axi_gpio g {CONFIG.C_ALL_OUTPUTS 1 CONFIG.C_INTERRUPT_PRESENT 1 CONFIG.C_DOUT_DEFAULT 0xA5} $req]
+puts [lite::finish g]
+puts "STORED [get_property CONFIG.C_DOUT_DEFAULT /g]"
+''', 'CFG:OK', 'DONE:COVERAGE:FULL', 'STORED 0x000000A5')
+
+    def test_one_key_that_did_not_apply_leaves_the_others_applied(self):
+        """A batch with one failed key marks only that key unapplied (issue 1854): finish
+        judges each requirement by its own read-back, not by the whole apply."""
+        out = self.check('''dict set ::mock::defaults CONFIG.C_ALL_OUTPUTS 0
+dict set ::mock::defaults CONFIG.C_INTERRUPT_PRESENT 0
+dict set ::mock::defaults CONFIG.C_DOUT_DEFAULT 0x00000000
+set ::mock::drop CONFIG.C_INTERRUPT_PRESENT
+set req {
+ {id outputs text {all pins are outputs} key CONFIG.C_ALL_OUTPUTS wanted 1 doc PG144}
+ {id irq text {interrupt on} key CONFIG.C_INTERRUPT_PRESENT wanted 1 doc PG144}
+ {id dout text {default output value 0xA5} key CONFIG.C_DOUT_DEFAULT wanted 0xA5 doc PG144}
+}
+puts [lite::configure axi_gpio g {CONFIG.C_ALL_OUTPUTS 1 CONFIG.C_INTERRUPT_PRESENT 1 CONFIG.C_DOUT_DEFAULT 0xA5} $req]
+set done [lite::finish g]
+puts [lindex $done 0]
+set channel [open [dict get [lrange $done 1 end] evidence] r]
+set record [read $channel]
+close $channel
+puts [dict get $record data coverage]
+''', 'CFG:FIX', 'DONE:COVERAGE:PARTIAL', '"all pins are outputs" (param: CONFIG.C_ALL_OUTPUTS): applied',
+            '"default output value 0xA5" (param: CONFIG.C_DOUT_DEFAULT): applied',
+            '"interrupt on" (param: CONFIG.C_INTERRUPT_PRESENT): unapplied')
+        self.assertNotIn('"all pins are outputs" (param: CONFIG.C_ALL_OUTPUTS): unapplied', out)
+
+    def test_equal_integers_in_any_radix_or_width_are_exact(self):
+        """classify_change and verify_intent use the same equality as the value check: one
+        integer written in another width or radix is EXACT, a leading-zero decimal is not
+        read as octal, and an unrequested key that differs only in padding is UNCHANGED."""
+        self.check('''ipcfg::create_cell xilinx.com:ip:generic:1.0 g
+dict set ::mock::cells /g CONFIG.C_DOUT_DEFAULT 0x000000A5
+puts [list [ipcfg::classify_change 0xA5 0 0x000000A5] [ipcfg::classify_change 0x000000A5 0 0xA5] [ipcfg::classify_change 165 0 0xA5] [ipcfg::classify_change 10 0 010] [ipcfg::classify_change {} 0x000000A5 0xA5]]
+puts "MISS [expr {[ipcfg::classify_change 8 0 010] ne {EXACT}}]"
+puts "INTENT [ipcfg::verify_intent g {CONFIG.C_DOUT_DEFAULT 0xA5 0x000000A5} 1]"
+''', 'EXACT EXACT EXACT EXACT UNCHANGED', 'MISS 1', 'suspect-no-change:default=0x000000A5')
 
     def test_nested_merge_and_unknown_subkey_rejection(self):
         self.check('''set r {{id nested text {nested feature} key CONFIG.MODE_CONFIG subkey known wanted 1 doc fixture}}
@@ -1224,6 +1428,38 @@ cd [file join $::env(TMPDIR) case1];puts [ipcfg_op::root]
         for climb in ('set outdir [file dirname $workdir]',
                       'set expected [file normalize [file dirname $workdir]]'):
             self.assertNotIn(climb, lite_tcl, 'lib/lite.tcl: a fixed climb is back')
+
+    def test_rule_options_pick_the_versioned_namespace_over_the_legacy_one(self):
+        """axi_noc loads a versioned RULE.OBJ namespace and a legacy underscored one (obj param).
+        The one-argument call live_widgets makes must go to the versioned one."""
+        out = run_rule_options(r'''
+proc get_bd_cells {args} {return [lindex $args end]}
+set rule xilinx.com:bd_rule:axi_noc
+namespace eval ::xilinx.com:bd_rule:axi_noc:1.0 {
+ proc get_rule_options {obj} {return [dict create widgets {{name noc_clk value None value_list {{None None} {New New}}} {name num_mc_ddr value 1}}]}
+}
+namespace eval ::xilinx.com_bd_rule_axi_noc {
+ proc get_rule_options {obj param} {return [dict create widgets {{name num_mc value 1}}]}
+}
+puts [ipcfg::ruleopts::live_namespace $rule]
+puts [ipcfg::automation_rule_options axi_noc_0 $rule]
+''')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        self.assertEqual(lines[0], '::xilinx.com:bd_rule:axi_noc:1.0', out.stdout)
+        self.assertTrue(lines[1].startswith('RULE_OPTIONS:keys={'), out.stdout)
+        self.assertIn('noc_clk', lines[1], out.stdout)
+
+    def test_rule_options_fall_back_to_the_legacy_namespace_only_when_no_versioned_one_loads(self):
+        out = run_rule_options(r'''
+set rule xilinx.com:bd_rule:axi_noc
+namespace eval ::xilinx.com_bd_rule_axi_noc {
+ proc get_rule_options {obj param} {return [dict create widgets {{name num_mc value 1}}]}
+}
+puts [ipcfg::ruleopts::live_namespace $rule]
+''')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), '::xilinx.com_bd_rule_axi_noc', out.stdout)
 
 
 if __name__ == '__main__':

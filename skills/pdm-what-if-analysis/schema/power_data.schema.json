@@ -1,0 +1,1361 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://amd.com/pdm/power_data.schema.json",
+  "title": "PDM power what-if data",
+  "description": "The single normative contract between the measurement run, the validator and the dashboard template. Every field's meaning lives in its own description; no other file may restate a field's shape.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "variant",
+    "generated",
+    "tool",
+    "device",
+    "source",
+    "baseline",
+    "breakdown",
+    "controls",
+    "combination",
+    "audit"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Bumped only when a change would break an existing dashboard template."
+    },
+    "variant": {
+      "enum": [
+        "whatif",
+        "estimate"
+      ],
+      "description": "Which flow produced this document. 'whatif' starts from an imported design and measures how it responds. 'estimate' starts from a part number and builds a model by asking, so most inputs are supplied or defaulted rather than measured. The two share this schema, the renderer and the validator; they differ in what 'baseline' means and in what the dashboard leads with."
+    },
+    "dashboard": {
+      "type": "object",
+      "required": [
+        "requested"
+      ],
+      "additionalProperties": false,
+      "description": "Whether the user asked for the interactive dashboard. Optional; absent means true. Only an 'estimate' document may say false: the dashboard is what a 'whatif' produces. With false there is no dashboard.html, 'controls' may be empty and 'combination.clusters' may be empty.",
+      "properties": {
+        "requested": {
+          "type": "boolean",
+          "description": "True when the dashboard was asked for, false when the user declined it."
+        }
+      }
+    },
+    "xdc": {
+      "type": "object",
+      "required": [
+        "written"
+      ],
+      "additionalProperties": false,
+      "description": "Whether power_rail.xdc was written. Optional; absent means true. Only an 'estimate' document uses it. PDM writes the .xdc export for Versal parts only: on UltraScale+ and Kria parts export_xdc raises. With false there is no power_rail.xdc and 'reason' quotes the engine's message.",
+      "properties": {
+        "written": {
+          "type": "boolean",
+          "description": "True when power_rail.xdc was exported, false when PDM refused the export for this part."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Required when written is false: the error export_xdc raised, as the engine worded it."
+        }
+      },
+      "if": {
+        "properties": {
+          "written": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "generated": {
+      "type": "string",
+      "description": "ISO 8601 timestamp, captured when the FILE is written, not when the run started. A run that stamps this early and writes late reports a time that is minutes wrong."
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "name",
+        "engine_version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "const": "PDM"
+        },
+        "engine_version": {
+          "type": "string",
+          "description": "Read from the pdm_start REPLY, not from a Python global - there is no engine_version name bound in the REPL. Different releases model the same import differently, so a comparison across versions is not valid."
+        },
+        "server_version": {
+          "type": "string",
+          "description": "The MCP server's own release version, YYYY.M.N (for example '2026.11.1'). It does not name the PDM release: that is built_for. Optional: absent on runs made before the server reported it."
+        },
+        "built_for": {
+          "type": "string",
+          "description": "From pdm_diag: the PDM release the server's embedded API reference describes. Recorded because the server can be describing one release's API while a different engine executes the calls, and an unrecognised keyword returns None instead of raising, so such a call is accepted and has no effect. Optional, for the same reason as server_version."
+        },
+        "requested_engine_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The PDM version the user or spec asked for, or null when none was asked. Compared with engine_version at the start of the run."
+        },
+        "version_match": {
+          "type": "boolean",
+          "description": "False when requested_engine_version differs from engine_version. A mismatch must appear in gaps[] as a warning, because a number from another release is not comparable."
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": [
+        "part",
+        "family",
+        "architecture",
+        "capability_signature",
+        "power_read_path",
+        "total_scope",
+        "split_available"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string",
+          "description": "prj.family, e.g. 'Versal Premium Series'. Block names are NOT stable across families within one architecture: AI Core exposes aie/noc_ddrmc/pl_pcie4/gty, and other families name these blocks differently."
+        },
+        "architecture": {
+          "type": "string",
+          "description": "prj.architecture, e.g. 'Versal', 'UltraScale+', 'Kria'."
+        },
+        "speed_grade": {
+          "type": "string"
+        },
+        "temp_grade": {
+          "type": "string"
+        },
+        "tj_min_c": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tj_max_c": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "From prj.max_junction_temperature: the device maximum junction temperature. PDM does not enforce it, so keep every junction-temperature value within it."
+        },
+        "capability_signature": {
+          "type": "string",
+          "description": "Canonical identity of this device's EXPOSED SURFACE, computed every run - never looked up from a table, or it becomes the hardcoded block list it exists to replace. Two devices with the same signature need characterising once. Recommended form: sorted 'block/resource' pairs that carry records, joined by '+'."
+        },
+        "power_read_path": {
+          "enum": [
+            "scalar",
+            "summary"
+          ],
+          "description": "How total power must be read on this device. 'scalar' = prj.total_power. 'summary' = prj.get_summary(...) because the scalars are a genuine 0.0 float rather than null, which no null-guard catches and which renders as a plausible 0.00 W. Determined at runtime by reading both and preferring the summary when the scalar is exactly 0.0 while the summary is not."
+        },
+        "total_scope": {
+          "enum": [
+            "die",
+            "board"
+          ],
+          "description": "What 'total' measures on this device. Board-level totals include DDR, regulators and PCB and can exceed die power by a large, non-constant margin. Comparing a board total to a device thermal budget is silently wrong, so the dashboard must label the axis from this field."
+        },
+        "split_available": {
+          "type": "boolean",
+          "description": "Whether static and dynamic power exist separately on this device. When false, every static_w/dynamic_w in this document is null and the dashboard must show an explicit gap rather than a zero."
+        },
+        "sku_lock": {
+          "type": "object",
+          "required": [
+            "base_device",
+            "package",
+            "speed_grade",
+            "temp_grade"
+          ],
+          "additionalProperties": false,
+          "description": "Estimate variant. The four parts of the SKU, each with who chose it. new_project() runs only after all four are fixed by the user: 'user' when they stated it, 'user_confirmed' when the agent proposed it from the engine's list and the user accepted. An agent-chosen value has no legal source here, so a run that guessed cannot validate.",
+          "properties": {
+            "base_device": {
+              "type": "object",
+              "required": [
+                "value",
+                "source"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "source": {
+                  "enum": [
+                    "user",
+                    "user_confirmed"
+                  ],
+                  "description": "Who fixed this part of the SKU."
+                }
+              }
+            },
+            "package": {
+              "type": "object",
+              "required": [
+                "value",
+                "source"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "source": {
+                  "enum": [
+                    "user",
+                    "user_confirmed"
+                  ],
+                  "description": "Who fixed this part of the SKU."
+                }
+              }
+            },
+            "speed_grade": {
+              "type": "object",
+              "required": [
+                "value",
+                "source"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "source": {
+                  "enum": [
+                    "user",
+                    "user_confirmed"
+                  ],
+                  "description": "Who fixed this part of the SKU."
+                }
+              }
+            },
+            "temp_grade": {
+              "type": "object",
+              "required": [
+                "value",
+                "source"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "source": {
+                  "enum": [
+                    "user",
+                    "user_confirmed"
+                  ],
+                  "description": "Who fixed this part of the SKU."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "description": "Provenance of the model. An imported project is NOT equivalent to a fresh one: a fresh project has every PL table empty, while an import populates them, often with more than a thousand records. Any capability fact gathered on a fresh project does not describe an import.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "xpe_import",
+            "pdmx_import",
+            "part_selection",
+            "pdm_reopen",
+            "utilization_report"
+          ],
+          "description": "How the model came to exist. 'xpe_import' - a Report Power export of a real design. 'pdmx_import' - a PDM exchange (.pdmx) file imported straight into PDM. 'part_selection' - a part number and an question; nothing is measured from a design. 'pdm_reopen' - a saved model being continued. 'utilization_report' - utilisation figures supplied from synthesis or implementation."
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file this came from, or null when the model was built from a part number."
+        },
+        "design": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "design_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "routed | placed | synthesized, from the export header. A synthesized export carries less information than a routed one; say so rather than implying equal confidence."
+        },
+        "activity_level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The export's own version, which may be years older than the engine. It is worth reporting."
+        },
+        "reported_total_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The total the export itself claims, when it carries one. Not the same quantity as PDM's model total; present it as a cross-check, never as the baseline."
+        },
+        "import_warnings": {
+          "type": "array",
+          "description": "REQUIRED, and empty only if the import genuinely produced none. Record every entry from the import reply's warnings array; it lists the assumptions made on the design's behalf (for example clocks created for unclocked logic, renamed records, skipped data).",
+          "items": {
+            "type": "object",
+            "required": [
+              "text"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "category": {
+                "enum": [
+                  "clock_invented",
+                  "clock_matched",
+                  "renamed",
+                  "skipped",
+                  "other"
+                ]
+              },
+              "affects_confidence": {
+                "type": "boolean",
+                "description": "True when the warning describes an assumption PDM made on the design's behalf, rather than a cosmetic note."
+              }
+            }
+          }
+        },
+        "part_requested": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the user actually asked for, before resolution to a full part string. Record it: 'VC1902' and 'XCVC1902-VSVA2197-2MP-E-S' are not the same claim."
+        },
+        "resume_of": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Path of the saved model this run continued, when resuming the workflow."
+        },
+        "origin": {
+          "enum": [
+            "xpe",
+            "pdmx",
+            "part",
+            "pdm"
+          ],
+          "description": "What the run was handed: 'xpe' or 'pdmx' a file imported straight into PDM, 'part' a part number or a written specification, 'pdm' a saved PDM model."
+        }
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "required": [
+        "total_w",
+        "static_w",
+        "dynamic_w",
+        "fingerprint",
+        "drift_tolerance_w"
+      ],
+      "additionalProperties": false,
+      "description": "The imported operating point. Every delta in this document is measured against it.",
+      "properties": {
+        "total_w": {
+          "type": "number"
+        },
+        "static_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "null when device.split_available is false. NEVER 0 to mean unknown."
+        },
+        "dynamic_w": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tj_c": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "process": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "drift_tolerance_w": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The threshold below which a post-restore difference counts as clean, and the reason it is not zero. Restoring by writing captured values back cannot be exact, because values are ROUNDED when read, which leaves a small residual. State the tolerance the run actually used rather than inheriting a number."
+        },
+        "fingerprint": {
+          "type": "object",
+          "required": [
+            "blocks_w",
+            "record_counts"
+          ],
+          "additionalProperties": false,
+          "description": "The baseline is a STRUCTURE, not a number. A scalar total cannot detect that a block silently lost records, because two different models reach the same watts; and record counts alone cannot detect value drift. Both are required, in opposite directions.",
+          "properties": {
+            "total_w": {
+              "type": "number",
+              "description": "Optional: the total at capture, as fingerprint() returns it. Not compared on its own."
+            },
+            "static_w": {
+              "type": "number",
+              "description": "Optional: the static total at capture, as fingerprint() returns it."
+            },
+            "blocks_w": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number"
+              }
+            },
+            "record_counts": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "description": "Keyed 'block/resource'. Catches ghost records, which draw 0 W and so never move the total."
+            },
+            "summaries": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Optional summary-table snapshot. Value drift can leave both watts and counts identical."
+            }
+          }
+        }
+      }
+    },
+    "cost_model": {
+      "type": "object",
+      "required": [
+        "seconds_per_point",
+        "points_per_call"
+      ],
+      "additionalProperties": false,
+      "description": "Measured at runtime, never assumed. Cost scales with MODEL SIZE, not with the number of axes: a large import can cost several times as much per point as a small one, so a constant written into prose would be wrong for most designs. Reads are effectively free; the write is what costs, and it costs per CALL, not per record.",
+      "properties": {
+        "seconds_per_point": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Timed over a handful of real points on THIS model before the grid pass is sized."
+        },
+        "points_per_call": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Derived, with margin, from seconds_per_point and the client's execution limit. A grid built inside one call is all-or-nothing; filled in resumable chunks it degrades instead."
+        },
+        "execution_limit_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The CLIENT's per-call limit, not a property of PDM. Record it as an observation of this environment."
+        },
+        "grid_points": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "measured_pass_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "What the pass actually took. Report it; do not predict it in prose."
+        }
+      }
+    },
+    "breakdown": {
+      "type": "array",
+      "description": "Where the power goes at baseline, largest first. Block names come from THIS device - never from a fixed list. The dashboard derives its panels and colours from these names.",
+      "items": {
+        "type": "object",
+        "required": [
+          "block",
+          "watts"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "block": {
+            "type": "string"
+          },
+          "watts": {
+            "type": "number"
+          },
+          "pct_dynamic": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "controls": {
+      "type": "array",
+      "description": "Every knob the reader can move. Sliders and segmented controls share ONE array and ONE key for their stops, because a second key for the same concept is how a control silently ends up with zero stops and empties the page.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "provenance",
+          "block",
+          "kind",
+          "stops",
+          "baseline_index",
+          "clean"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable identifier, e.g. 'logic.toggle_rate'. Referenced by combination.clusters and by audit rows."
+          },
+          "label": {
+            "type": "string"
+          },
+          "provenance": {
+            "enum": [
+              "imported",
+              "user",
+              "default",
+              "derived"
+            ],
+            "description": "Where this control's CURRENT value came from. 'imported' - read from a design. 'user' - the user supplied it. 'default' - the skill chose it because the user did not know. 'derived' - computed from something they did supply. An estimate built largely on defaults is a legitimate answer, but only if the page says so; a number that reads the same whether it was known or guessed is the failure this field exists to prevent."
+          },
+          "provenance_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For 'default' or 'derived': what the value was based on, in the user's words. Shown beside the control, not buried in a footnote."
+          },
+          "block": {
+            "type": "string",
+            "description": "Which breakdown[] block this control belongs to, so the dashboard can group it. Must be a name this device actually reported. Exception: operating-condition controls (id starting 'thermal.' or 'process.') use the fixed group name 'Environment', since junction temperature and process corner are not blocks of the device."
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "slider",
+              "segmented"
+            ],
+            "description": "Presentation only. 'segmented' for a small set of named values; 'slider' for an ordered ladder. BOTH read their values from stops[]; kind never changes where the data lives."
+          },
+          "field_type": {
+            "enum": [
+              "float",
+              "int",
+              "string",
+              "enum"
+            ],
+            "description": "The type PDM demands for this field. It is NOT inferable from the field's name: toggle_rate wants a float on one device while active_blocks wants a string on another. Read a current value and match its type rather than guessing - a wrong type raises and costs a call."
+          },
+          "range_source": {
+            "enum": [
+              "valid_values",
+              "bounds",
+              "product_decision",
+              "measured"
+            ],
+            "description": "Where the stop list came from. 'product_decision' means a human narrowed a range the engine would have allowed; say so rather than implying a tool limit."
+          },
+          "stops": {
+            "type": "array",
+            "minItems": 2,
+            "description": "Every position the reader can reach, in order. Each is a PDM-calculated measurement - there is no interpolation between stops and the dashboard must not invent any. Fewer than two distinct stops is not a control: it belongs in gaps[] with the values tried.",
+            "items": {
+              "type": "object",
+              "required": [
+                "x",
+                "label",
+                "total_w",
+                "static_w",
+                "dynamic_w"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "description": "The value written to PDM. May be number or string depending on field_type.",
+                  "type": [
+                    "number",
+                    "string"
+                  ]
+                },
+                "label": {
+                  "type": "string",
+                  "description": "What the reader sees. Always present, so the dashboard never has to format a raw value itself."
+                },
+                "total_w": {
+                  "type": "number"
+                },
+                "static_w": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "null when device.split_available is false. Null means unknown and must render as a gap; 0 means zero watts."
+                },
+                "dynamic_w": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "baseline_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Index into stops[] of the imported value, so the page opens where the design actually is and Reset returns there. null ONLY when the imported design holds a MIX of per-record values, so no single stop is the baseline - in which case the control contributes nothing until moved."
+          },
+          "span_w": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "max(total_w) - min(total_w) across stops. Must agree with the stops or the document is inconsistent."
+          },
+          "clean": {
+            "type": "boolean",
+            "description": "False when the baseline did not return within baseline.drift_tolerance_w after this control was swept. The axis is kept and flagged, not dropped - but every number derived from it is suspect and the dashboard must say so."
+          },
+          "drift_w": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "combination": {
+      "type": "object",
+      "required": [
+        "threshold_w",
+        "clusters"
+      ],
+      "additionalProperties": false,
+      "description": "How the dashboard combines controls. Adding separate deltas is only valid when settings do not influence each other, which on real designs is often false - so interaction is MEASURED and the interacting axes are gridded.",
+      "properties": {
+        "threshold_w": {
+          "type": "number",
+          "description": "Interaction below this is treated as independent. State it: it is the whole justification for the cluster map, and a reader cannot judge the grid without it."
+        },
+        "spot_checks": {
+          "type": "array",
+          "description": "Pairs re-measured to confirm the clustering held. A cluster map asserted without spot checks is an assumption.",
+          "items": {
+            "type": "object",
+            "required": [
+              "pair",
+              "measured_w",
+              "additive_w",
+              "interaction_w"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "pair": {
+                "type": "string"
+              },
+              "measured_w": {
+                "type": "number"
+              },
+              "additive_w": {
+                "type": "number"
+              },
+              "interaction_w": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "clusters": {
+          "type": "array",
+          "description": "Every control appears in exactly one cluster. A cluster of one is a singleton whose delta simply adds. A cluster of several carries a full grid.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "axes"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "axes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "control ids, in the order their indices are joined to form a grid key."
+              },
+              "grid": {
+                "type": "object",
+                "description": "Required when axes has more than one entry. Keyed by the joined STOP INDICES of axes, in order, e.g. '3-1-0'. EVERY combination of stops must be present - a missing key is a combination the dashboard cannot show. Values are objects, never bare numbers: a bare number resolves the total but destroys the static/dynamic split for the whole page, because the dashboard consults every cluster on every update.",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "total_w",
+                    "static_w"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "total_w": {
+                      "type": "number"
+                    },
+                    "static_w": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "null ONLY when device.split_available is false."
+                    },
+                    "dynamic_w": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "audit": {
+      "type": "array",
+      "description": "Evidence that the model is still the imported model. Rows are typed so the renderer always knows how to print them - an untyped free-form value is how a table ends up printing [object Object].",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "claim",
+          "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "OK",
+              "REVIEW",
+              "FAIL",
+              "DEAD"
+            ],
+            "description": "All four must be styled distinctly. REVIEW means look at this, not failure."
+          },
+          "claim": {
+            "type": "string",
+            "description": "What was checked, in words a reader understands without the code."
+          },
+          "value": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "description": "A tagged value. The renderer switches on kind; it never stringifies an object.",
+            "oneOf": [
+              {
+                "properties": {
+                  "kind": {
+                    "const": "watts"
+                  },
+                  "w": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "w"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "pair"
+                  },
+                  "a_label": {
+                    "type": "string"
+                  },
+                  "a_w": {
+                    "type": "number"
+                  },
+                  "b_label": {
+                    "type": "string"
+                  },
+                  "b_w": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "a_label",
+                  "a_w",
+                  "b_label",
+                  "b_w"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "list"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "kind",
+                  "items"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "rid": {
+            "type": "string",
+            "description": "The requirement this row checks, when the audit is a requirement check (estimate variant): exactly one row per requirement."
+          }
+        }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "description": "Named operating points measured as a single combined reading, not assembled from separate deltas.",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "total_w",
+          "source"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "total_w": {
+            "type": "number"
+          },
+          "static_w": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "dynamic_w": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "The control ids and values that define this point, so a reader can reproduce it."
+          },
+          "source": {
+            "enum": [
+              "PDM import",
+              "PDM-calculated"
+            ],
+            "description": "Vocabulary is fixed here so the page cannot drift into synonyms."
+          }
+        }
+      }
+    },
+    "advisor": {
+      "type": "array",
+      "description": "Biggest levers, ranked by measured saving.",
+      "items": {
+        "type": "object",
+        "required": [
+          "control_id",
+          "change",
+          "delta_w",
+          "new_total_w",
+          "rebuild"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "control_id": {
+            "type": "string"
+          },
+          "change": {
+            "type": "string"
+          },
+          "delta_w": {
+            "type": "number"
+          },
+          "new_total_w": {
+            "type": "number"
+          },
+          "rebuild": {
+            "type": "boolean",
+            "description": "True when acting on this requires re-implementing the design, false when it is an operating-point change."
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "description": "Contributors that draw real power but could not be turned into a control, each with the reason and the values tried. A device whose capability_signature exposes something this skill has no strategy for belongs here - stated, not silently omitted.",
+      "items": {
+        "type": "object",
+        "required": [
+          "what",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "values_tried": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "number"
+              ]
+            }
+          },
+          "watts_at_baseline": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "description": "Every input not traceable to the imported design, with its effect on the total.",
+      "items": {
+        "type": "object",
+        "required": [
+          "tag",
+          "text",
+          "effect"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "tag": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "effect": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "model_inputs": {
+      "type": "object",
+      "description": "Estimate variant only, and required there. What the model was built from, in the form the validator can check: which utilisation records exist and which clock each one references. Exists because utilisation with no clock reference is accepted, reads back as written, and prices at about nothing - nothing in the totals reveals it.",
+      "required": [
+        "static_only",
+        "utilisation"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "static_only": {
+          "type": "boolean",
+          "description": "True when the user supplied no clocks or utilisation, so the figure is leakage only and is reported as such. Must agree with utilisation: a static-only estimate has none."
+        },
+        "utilisation": {
+          "type": "array",
+          "description": "Every record entered into a utilisation resource (logic, BRAM, URAM, DSP and the like).",
+          "items": {
+            "type": "object",
+            "required": [
+              "resource",
+              "record",
+              "clock_ref"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "resource": {
+                "type": "string",
+                "description": "block/resource, discovered from the project"
+              },
+              "record": {
+                "type": "string"
+              },
+              "clock_ref": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The formatted clock reference the record carries, read back from the model after the write. null or empty means no clock is assigned."
+              }
+            }
+          }
+        }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "description": "Estimate variant. The contract the model is built to: every row is modelled, nothing else is. Confirmed with the user before any PDM write.",
+      "items": {
+        "type": "object",
+        "required": [
+          "rid",
+          "claim",
+          "source_type",
+          "target_block",
+          "expected_value",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "rid": {
+            "type": "string",
+            "description": "R1, R2 ... stable within the run; audit rows refer to it."
+          },
+          "claim": {
+            "type": "string",
+            "description": "The power-relevant requirement in the user's words."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where it came from: the answer to a question, the spec section, or the engine."
+          },
+          "source_type": {
+            "enum": [
+              "user",
+              "default",
+              "pdm_api",
+              "assumption",
+              "gap"
+            ]
+          },
+          "target_block": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The block the engine reported that models it, or null when there is none (then status is gap)."
+          },
+          "expected_value": {
+            "type": [
+              "string",
+              "number",
+              "null"
+            ],
+            "description": "What the model should hold for this row."
+          },
+          "status": {
+            "enum": [
+              "modelled",
+              "gap"
+            ]
+          }
+        }
+      }
+    },
+    "budget_w": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "The power budget the user stated in watts, or null when none was stated."
+    },
+    "verdict": {
+      "type": "object",
+      "required": [
+        "status",
+        "basis"
+      ],
+      "additionalProperties": false,
+      "description": "Estimate variant. Total power against the stated budget. OK below VERDICT_AT_RISK_FRACTION (0.8) of the budget, AT_RISK from there to the budget, OVER above it, NO_BUDGET when none was stated (the report says so plainly).",
+      "properties": {
+        "status": {
+          "enum": [
+            "OK",
+            "AT_RISK",
+            "OVER",
+            "NO_BUDGET"
+          ]
+        },
+        "basis": {
+          "type": "string",
+          "description": "One sentence: the total, the budget and the margin used."
+        },
+        "margin_w": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "budget_w minus the total; negative when OVER."
+        }
+      }
+    },
+    "rails": {
+      "type": "object",
+      "required": [
+        "available"
+      ],
+      "additionalProperties": false,
+      "description": "Power-rail data from the engine's power design. Column names come from the engine, never from this schema, so a device with different rails fills the same shape.",
+      "properties": {
+        "available": {
+          "type": "boolean",
+          "description": "False when the part has no power design; then note says so and gaps[] carries the entry. Never a zero."
+        },
+        "consolidation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The rail-consolidation setting the figures were read under."
+        },
+        "characteristics": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "columns",
+            "rows"
+          ],
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "delivery": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "columns",
+            "rows"
+          ],
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "model_replay": {
+      "type": "object",
+      "required": [
+        "total_w",
+        "steps"
+      ],
+      "additionalProperties": false,
+      "description": "Estimate variant. power_model.py was run in a second engine session and its total read back. A script that does not rebuild the same number is a description of the model, not the model.",
+      "properties": {
+        "total_w": {
+          "type": "number",
+          "description": "The total the replayed script printed."
+        },
+        "steps": {
+          "type": "integer",
+          "description": "How many recorded statements the script holds."
+        },
+        "session": {
+          "type": "string",
+          "description": "The engine session the replay ran in, never the session that built the model."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "xpe_import",
+                  "pdmx_import"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source": {
+            "required": [
+              "kind",
+              "import_warnings"
+            ]
+          }
+        }
+      },
+      "description": "import_warnings is required for an imported design (an .xpe or a .pdmx file), because the import reports its assumptions in the reply's warnings. A model built from a part number has no import and therefore no such warnings."
+    },
+    {
+      "if": {
+        "properties": {
+          "variant": {
+            "const": "estimate"
+          }
+        },
+        "required": [
+          "variant"
+        ]
+      },
+      "then": {
+        "required": [
+          "requirements",
+          "verdict",
+          "rails",
+          "model_replay"
+        ],
+        "properties": {
+          "device": {
+            "required": [
+              "sku_lock"
+            ]
+          }
+        }
+      },
+      "description": "An estimate carries the contract it was built to, the SKU lock, the verdict and the rail data. A what-if does not."
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: esw-yocto-source-setup
-description: Fetch and initialize a Yocto/OpenEmbedded build environment, including AMD/Xilinx layer availability and the gen-machine-conf command. Use when the user asks to get/clone Yocto sources, source edf-init-build-env, prepare a Yocto shell, select or create a build directory, check required layers, or make gen-machine-conf and bitbake available. Do not parse an SDT or generate a machine configuration; hand that work to $esw-gen-machine-conf. Do not run bitbake; hand builds to $esw-yocto-build in the same initialized shell.
+description: Fetch and initialize a Yocto/OpenEmbedded build environment, including AMD/Xilinx layer availability and the gen-machine-conf command. Use when the user asks to get/clone Yocto sources, source edf-init-build-env, prepare a Yocto shell, select or create a build directory, check required layers, or make gen-machine-conf and bitbake available. Do not parse an SDT or generate a machine configuration; hand that work to $esw-gen-machine-conf. Use BitBake only for configuration and parse checks; hand builds to $esw-yocto-build in the same initialized shell. Also use for OpenBMC checkout and machine-template setup with the native setup script.
 metadata:
   version: "1.0.0"
   stage: beta
@@ -16,34 +16,52 @@ SPDX-License-Identifier: MIT
 Prepare a Yocto checkout for subsequent commands. Do not run
 `gen-machine-conf parse-sdt` in this skill.
 
-## Instructions
+## OpenBMC checkout setup
+
+For the OpenBMC manifests, use the same fetch wrapper with the requested URL,
+branch, manifest, and destination. The wrapper creates a separate repo client
+when the destination is nested under another client and verifies the destination
+before syncing. Use the EDF fetch options in step 0 and supply the OpenBMC
+manifest explicitly.
+
+For a synced OpenBMC checkout, enter `<checkout>/sources/openbmc` and run
+`source ./setup <machine> <absolute-build-dir>` in the shell that will run
+BitBake. This selects the machine's OpenBMC layer template. Check `BUILDDIR`
+and `bitbake`, then run the shared storage and host checks in steps 5–6.
+Use `bitbake-layers show-layers` to verify the layers selected by the
+OpenBMC template.
+OpenBMC's setup path does not require `gen-machine-conf` on PATH. Continue
+with the OpenBMC build instructions in [esw-yocto-build](../esw-yocto-build/SKILL.md).
+
+## EDF setup and shared validation
 
 0. Obtain the sources when no Yocto checkout exists. Use the AMD/Xilinx `repo`
    manifest, with these stable defaults:
    - URL: `https://github.com/Xilinx/yocto-manifests`
-   - Branch: use the user's release when supplied via natural language, `-b`, or
-     `YOCTO_MANIFEST_BRANCH` (CLI overrides the environment). Otherwise resolve the
-     manifest repository's current default branch by passing `-b HEAD` to
-     `repo init`. Do not pin a release or invent a fallback. If initialization
+   - Branch: honor an explicit branch from the user, `-b`, or
+     `YOCTO_MANIFEST_BRANCH` (CLI overrides the environment). For a numbered
+     AMD/Xilinx release such as 2026.1, use `-b rel-v2026.1` after verifying the
+     exact branch exists on the selected manifest remote. If the remote uses a
+     different naming scheme or there is no exact match, list the available
+     branches and ask which to use. With no branch or release specified, pass
+     `-b HEAD` to `repo init` to resolve the remote default. If initialization
      fails, report the error and suggest an explicit `-b <branch>`.
    - Manifest: `default-edf.xml`
 
    Map user-supplied repository, branch/release, and manifest overrides to `-u`,
-   `-b`, and `-m`. Echo the resolved values before syncing. With no branch supplied,
-   let the fetch script pass `-b HEAD` and report the resolved branch after initialization.
+   `-b`, and `-m`. Echo the URL, branch selection, and manifest before syncing.
+   With no branch supplied, report the branch printed by the fetch script after
+   initialization.
 
-   Confirm the destination directory with the user, then fetch:
+   Use the requested destination, or default to `yocto-sources` in the
+   directory from which the fetch script will run. Resolve and echo the absolute
+   destination before syncing. Confirm it unless the user opts out, asks to use
+   defaults, or gives a destination and tells you to proceed. Then fetch:
    ```bash
-   "${CLAUDE_SKILL_DIR}/scripts/fetch_yocto_sources.sh" <dest-dir>
+   "${CLAUDE_SKILL_DIR}/scripts/fetch_yocto_sources.sh" [dest-dir]
    # override defaults when the user asks for a different source/branch/manifest:
-   "${CLAUDE_SKILL_DIR}/scripts/fetch_yocto_sources.sh" -u <url> -b <branch> -m <manifest> <dest-dir>
+   "${CLAUDE_SKILL_DIR}/scripts/fetch_yocto_sources.sh" -u <url> -b <branch> -m <manifest> [dest-dir]
    ```
-
-   **Skip the confirmation prompt when the user opts out.** If the user says "skip
-   questions", "don't ask", "non-interactive", "just fetch", "use defaults", or supplies
-   an explicit destination with an instruction to proceed, fetch immediately with the
-   resolved values — still echo them first, but do not wait for approval. Only fall back
-   to prompting when the destination is missing and cannot be derived.
 
    Skip this whole step when the user already has a checkout containing `edf-init-build-env`.
 1. Resolve the checkout root and initializer before changing directories.
@@ -74,8 +92,8 @@ Prepare a Yocto checkout for subsequent commands. Do not run
    The helper sources the initializer itself; do not source it separately first.
    Pass the initializer path explicitly when sourcing the helper. In Bash, sourcing
    without arguments inherits the calling shell's positional parameters.
-   Executing the helper in a child shell does not update the caller. The fetch script's
-   completion command uses the default initializer and build directory; adjust it
+   Executing the helper in a child shell does not update the caller. For an EDF
+   manifest, the fetch script's completion command uses the default initializer and build directory; adjust it
    when the user selects different paths.
    **Do not export `XILINX_VITIS`/`XILINX_VIVADO` or source Vitis/Vivado
    `settings64.sh` in this shell.** Their host-tool environment can conflict with
@@ -124,9 +142,8 @@ Prepare a Yocto checkout for subsequent commands. Do not run
    path to `gen-machine-conf`, the evaluated `TMPDIR` with its filesystem, host OS,
    and the host compatibility check result (including any warning or incomplete check).
 9. Hand off SDT parsing to `$esw-gen-machine-conf` in the same initialized shell.
-10. Hand off BitBake builds to `$esw-yocto-build` in that same shell. The environment does not
-   survive into a new shell or a later tool call, so the build must run where the initializer
-   was sourced. This applies whether the user asked to build immediately after setup or after
+10. Hand off BitBake builds to `$esw-yocto-build` in that same shell. The environment lives in the initialized shell. If a later tool call launches a new
+   shell, source the initializer there before running the build. This applies whether the user asked to build immediately after setup or after
    generating a machine.
 
 Read `${CLAUDE_SKILL_DIR}/references/troubleshooting.md` when setup or command
@@ -139,9 +156,10 @@ discovery fails.
   in the shell where `edf-init-build-env` is sourced. Use separate shells.
 - Default source fetches to `https://github.com/Xilinx/yocto-manifests` and manifest
   `default-edf.xml`; use the explicit branch or discover the remote default, and fail
-  clearly with guidance to pass `-b` if discovery fails. Confirm the destination directory before
-  syncing unless the user opts out ("skip questions", "non-interactive", "just fetch").
-- Do not download layers or alter an existing build configuration without approval.
+  clearly with guidance to pass `-b` if discovery fails. Follow the destination
+  confirmation rules in step 0.
+- Keep the sync scoped to the requested manifest. Get authorization before adding
+  layers outside that manifest or changing an existing build configuration.
 - Do not claim environment persistence across separate tool calls or terminal sessions.
 - Use configuration queries for the TMPDIR preflight and parse-only BitBake for host
   sanity checks; do not execute build tasks merely to validate shell setup.

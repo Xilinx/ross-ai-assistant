@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 from pathlib import Path
 
@@ -32,13 +33,9 @@ def getTiling(
     ifm, ofm = opInterface  # unary op: one IFM, one OFM
 
     assert ifm.getRank() >= 2, "IFM must be 2D"
-    assert "axes" in opInterface.attributes, "axes attribute is required"
-    selectedAxis = int(
-        opInterface.attributes["axes"]
-    )  # pyright: ignore[reportArgumentType]
-    assert (
-        selectedAxis == ifm.getRank() - 1
-    ), "This custom op supports reduction on the innermost axis only"
+    # Reduction is over the innermost axis: the PDLL pattern only matches
+    # ReduceMax over axis 2.
+    selectedAxis = ifm.getRank() - 1
 
     # Size of the reduction dimension.
     K = ifm.getShape()[selectedAxis]

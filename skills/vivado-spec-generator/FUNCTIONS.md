@@ -1,3 +1,8 @@
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+
 # Function index: vivado-spec-generator
 
 Generated from the code by `vivado-ipi-assembler/tests/support/build_function_index.py`;

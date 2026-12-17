@@ -29,7 +29,11 @@ grep -nE "ERROR|error:" log | grep -v "Executing Cmd" | head
 | `error: no viable overloaded '='` on `*po++ = …` [R] | vector type/size ≠ iterator type (`begin_vector<L>` on the wrong `T`, LANES mismatch, int32 into an int16 buffer) | match `T` and `L` on both sides. Convert with `to_vector<T>()` |
 | `error: no matching function for call to 'bit_and'` [R] | scalar operand in second position | `aie::bit_and(scalar, vec)` |
 | `no member named 'rounding_mode' in namespace 'aie'` in `KERNEL.hpp` [R] | AIE API code inline in the header (the header is also compiled for the graph) | move constructor and method bodies into `KERNEL.cpp` |
-| `ERROR: [aiecompiler 77-6317] … has inherited size, but there is no 'adf::dimensions' constraint` [R] | buffer port without `dimensions()` | add `dimensions(k.in[i]) = { NSAMP }` for every buffer port, both ends |
+| `ERROR: [aiecompiler 77-6317] … has inherited size, but there is no 'adf::dimensions' constraint` [R] | buffer port without a size in `run()` (no `extents<N>`) and without `dimensions()` | add `dimensions(k.in[i]) = { NSAMP }` for every such buffer port, both ends |
+| `error: no member named 'NSAMP_sig_o_0' in 'KERNEL'` [R] | the constant is upper case, or it is private | `KERNEL::NSAMP_SIG_O_0`, declared after `public:` (`hpp.md`) |
+| `error: restrict requires a pointer or reference` in `KERNEL.hpp`, or `couldn't infer template argument '_XILINX_ADF_Q'` in `kernel::create` [R] | `__restrict` is before the `&` on a buffer port | write `input_buffer<T>& __restrict in`, or put `__restrict` on `.data()` pointers |
+| Output equals the input plus 0, LUT contribution missing, no error [R] | graph filled the LUT vectors after `kernel::create_object` | fill them before the call (`graph.md` §Define LUT Initialization) |
+| `x86simulator: Detected deadlock … GMIO input '…' is done` [R] | GMIO port in the app, but `main` starts no transfers | `gm2aie_nb`/`aie2gm_nb`/`wait` (`app.md` §GMIO transfers), or use PLIO |
 | `fatal error: '<name>.cpp' file not found` (`wrap_<name>.cpp`) [R] | `source(k)` names a missing file | fix `source(k) = "KERNEL.cpp"` |
 | `ERROR: [aiecompiler 77-974] Out of bounds access to adf::vector using index:0, vector size:0` [R] | `registerKernelClass` missing `REGISTER_FUNCTION(KERNEL::run)` | add it (`hpp.md`) |
 | `The AI Engine kernel has 2 input stream ports, but the maximum number…` (AIE-ML hw) [R] | AIE-ML core has 1 input / 1 output stream | use a buffer port for the second input, or a merge kernel |
@@ -40,6 +44,8 @@ grep -nE "ERROR|error:" log | grep -v "Executing Cmd" | head
 | `undefined reference to 'KERNEL::run…'` | `run()` signature differs between hpp and cpp | copy the signature exactly |
 | `template argument deduction failed` in an aie:: call | mixed element types (int16 vector with an int32 scalar) | cast scalars: `(int16)3` |
 | `use of undeclared identifier` [R] | typo / missing include | fix. `make` now exits non-zero |
+| `KERNEL_app.cpp: error: expected class name`, `did you mean 'adf::input_plio'` [R] | app uses `adf` names but no `using namespace adf;` | add `#include <adf.h>` and `using namespace adf;` (`app.md`) |
+| `[aiecompiler 77-4472] Specified frequency for --pl-freq 625 is greater than maximum allowed value 500` (warning) [R] | `pl-freq` above half the AI Engine clock on a 1 GHz part grade | `pl-freq=500` (`cfg.md`) |
 
 `std::vector` or `new` inside a kernel compiles and even runs (heap) [R], but it is forbidden: see
 `coding-checklist.md`.

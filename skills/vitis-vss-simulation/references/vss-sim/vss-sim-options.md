@@ -4,7 +4,7 @@ description: >
   The AIE options-file directives that work in the VSS flow (the AIE model runs inside
   the RTL simulator), and the switches that do not.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # AIE options-file directives — VSS flow reference
@@ -21,9 +21,10 @@ the variable is described in [aie-sim-env.md](aie-sim-env.md).
 
 | Directive | Purpose |
 |---|---|
-| `AIE_DUMP_VCD=foo` | Dump the VCD to `foo.vcd` (the model appends `.vcd`). |
+| `AIE_DUMP_VCD=foo` | Dump the VCD to `foo.vcd` (the model appends `.vcd`). By default all modules except CLK and STREAM_SWITCH are included (UG1076). |
 | `AIE_DUMP_VCD_ROW=(r0,r1)` / `AIE_DUMP_VCD_COL=(c0,c1)` | Narrow the VCD to a core row / column range. |
-| `AIE_DUMP_VCD_CORE` / `_SHIM` / `_MEM` / `_IO` / `_DMA` `=true|false` | Include/exclude those module classes in the VCD (UG1076). `_MEM` had no effect in a test run on a VC1902 (AIE1) design. |
+| `AIE_DUMP_VCD_CORE` / `_SHIM` / `_MEM` `=true|false` | Include/exclude a tile type in the VCD (UG1076). `_MEM` is for AIE-ML designs only; it had no effect in a test run on a VC1902 (AIE1) design. |
+| `AIE_DUMP_VCD_IO` / `_DMA` `=true|false` | Include/exclude those submodules. Only together with a tile type option; `_DMA` only with `_CORE` or `_MEM` (UG1076). |
 | `AIE_DUMP_VCD_INTERVAL=(start,end)` | Restrict VCD capture to a time interval. |
 
 The `AIE_DUMP_VCD_*` directives only **narrow** what a VCD dump captures; they do

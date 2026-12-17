@@ -10,15 +10,13 @@ SPDX-License-Identifier: MIT
 with QuantizeLinear and DequantizeLinear for **VINT8**.
 
 The model is a ResNet50 fine-tuned on CIFAR-10 (input `1x3x32x32`, 10 classes),
-the same one used by the Vitis-AI
-[`resnet50_bf16_cifar10`](https://github.com/amd/Vitis-AI/blob/release/6.3/versal_2ve/examples/tutorials/resnet50_bf16_cifar10)
-tutorial, whose weights this example downloads.
+the same one used by the RyzenAI-SW ResNet tutorials.
 
 ## The three designs
 
 | Design | How it is built | Role |
 |--------|-----------------|------|
-| **BF16** (reference) | FP32 ONNX compiled with `enable_f32_to_bf16_conversion`. This *is* the [`resnet50_bf16_cifar10` BF16 design](https://github.com/amd/Vitis-AI/blob/release/6.3/versal_2ve/examples/tutorials/resnet50_bf16_cifar10). | Accuracy reference (BF16 ≈ FP32). |
+| **BF16** (reference) | FP32 ONNX compiled with `enable_f32_to_bf16_conversion`. This *is* the [RyzenAI-SW bf16 design](https://github.com/amd/RyzenAI-SW/tree/main/CNN-examples/getting_started_resnet/bf16). | Accuracy reference (BF16 ≈ FP32). |
 | **Full VINT8** | Quark symmetric INT8 (`XInt8Spec`) on every layer. | Fast, but loses accuracy. |
 | **VINT8+BF16** (this design) | Quark INT8 **except** the accuracy-critical layers, which are excluded → FP32 → compiler BF16. | Matches BF16 accuracy, faster than all-BF16. |
 
@@ -51,8 +49,6 @@ else), and the VAIML compiler converts those FP32 islands to **BF16** via
   `VitisAIExecutionProvider`). Provisioned inside the Vitis AI Docker container.
 - `torch` + `torchvision` and the CIFAR-10 dataset (reference model, calibration
   tensors, top-1 check).
-- Network access to the public [amd/Vitis-AI](https://github.com/amd/Vitis-AI/tree/release/6.3/versal_2ve/examples/tutorials/resnet50_bf16_cifar10)
-  repository to download the pretrained weights, or a local clone of it.
 - For the board step: a **VE2** board reachable via `/path/to/run_on_board`.
 
 ## Starting Point
@@ -61,14 +57,14 @@ Reproduction files in [`input/`](input/):
 
 | File | Role |
 |------|------|
-| [`fetch_model.py`](input/fetch_model.py) | Downloads the CIFAR-10 ResNet50 weights from the `resnet50_bf16_cifar10` tutorial and exports the FP32 ONNX — the BF16/quantization source. |
+| [`export_fp32.py`](input/export_fp32.py) | Builds the FP32 ResNet50 CIFAR model (RyzenAI-SW definition) — the BF16/quantization source. |
 | [`vint8_bf16.quark.json`](input/vint8_bf16.quark.json) | Quark config for the **VINT8+BF16** design — global `XInt8Spec` + an `exclude` list (the BF16-head layers, kept FP32 → compiler BF16). Consumed by the skill's `mixed_precision_quantize.py`. The skill can also produce this file. |
 | [`full_vint8.quark.json`](input/full_vint8.quark.json) | Quark config for the **full VINT8** baseline (global `XInt8Spec`, no exclusions). The skill can also produce this file. |
 | [`make_calib.py`](input/make_calib.py) | Exports CIFAR-10 calibration tensors as `ifm_*.npy`. |
-| [`eval_top1.py`](input/eval_top1.py) | Top-1 / top-k accuracy on the CIFAR-10 test set (CPU). With `--reference`, also reports logit fidelity against the BF16 reference: argmax agreement, cosine similarity and PSNR. |
+| [`eval_top1.py`](input/eval_top1.py) | Top-1 accuracy on the CIFAR-10 test set (CPU). |
 | [`pin_batch1.py`](input/pin_batch1.py) | Pins the dynamic batch dim to 1 (VAIML needs static shapes). |
-| [`vitisai_config_bf16.json`](input/vitisai_config_bf16.json) | BF16 **reference** compile config (`enable_f32_to_bf16_conversion`, no Quark) — the `resnet50_bf16_cifar10` tutorial config. |
-| [`vitisai_config_vint8_bf16.json`](input/vitisai_config_vint8_bf16.json) | VINT8+BF16 compile config (`ve2`, `enable_f32_to_bf16_conversion`, `group_args: "mixed_precision"`). |
+| [`vitisai_config_bf16.json`](input/vitisai_config_bf16.json) | BF16 **reference** compile config (`enable_f32_to_bf16_conversion`, no Quark) — the RyzenAI-SW bf16 config. |
+| [`vitisai_config_vint8_bf16.json`](input/vitisai_config_vint8_bf16.json) | VINT8+BF16 compile config (`ve2-xc2ve3858`, `enable_f32_to_bf16_conversion`). |
 | [`calib/ifm_*.npy`](input/calib) | 8 sample calibration tensors (regenerate the full set with `make_calib.py`). |
 
 ## How to Run
@@ -77,17 +73,9 @@ Reproduction files in [`input/`](input/):
 
 ```bash
 # 0. FP32 reference model + CIFAR-10 data, then calibration tensors:
-python input/fetch_model.py                     # -> models/resnet_trained_for_cifar10.onnx
-python input/make_calib.py --num 64 --download  # -> calib/ifm_*.npy
-```
+python input/export_fp32.py                     # -> models/resnet_trained_for_cifar10.onnx
+python input/make_calib.py --num 64             # -> calib/ifm_*.npy
 
-`fetch_model.py` pulls `models/resnet_trained_for_cifar10.pt` from the
-`resnet50_bf16_cifar10` tutorial in [amd/Vitis-AI](https://github.com/amd/Vitis-AI/tree/release/6.3/versal_2ve/examples/tutorials/resnet50_bf16_cifar10)
-(branch `release/6.3`). No credentials are needed. If you already have a clone
-of the repository, point at it directly and skip the download:
-`python input/fetch_model.py --weights <clone>/versal_2ve/examples/tutorials/resnet50_bf16_cifar10/models/resnet_trained_for_cifar10.pt`
-
-```bash
 # 1. Full VINT8 (fast, lower accuracy) — Quark config with no exclusions:
 python scripts/mixed_precision_quantize.py \
     --input models/resnet_trained_for_cifar10.onnx --output rn_vint8.onnx \
@@ -98,11 +86,10 @@ python scripts/mixed_precision_quantize.py \
     --input models/resnet_trained_for_cifar10.onnx --output rn_vint8_bf16.onnx \
     --config input/vint8_bf16.quark.json --calibration-data input/calib/ifm_*.npy
 
-# 3. Accuracy and fidelity. The FP32 model is the BF16 reference; `--reference`
-#    adds agreement / cosine similarity / PSNR of the logits against it:
-python input/eval_top1.py --model models/resnet_trained_for_cifar10.onnx --num 10000
-python input/eval_top1.py --model rn_vint8.onnx      --num 10000 --reference models/resnet_trained_for_cifar10.onnx
-python input/eval_top1.py --model rn_vint8_bf16.onnx --num 10000 --reference models/resnet_trained_for_cifar10.onnx
+# 3. Accuracy (top-1, CIFAR-10 test). The FP32 model is the BF16 reference:
+python input/eval_top1.py --model models/resnet_trained_for_cifar10.onnx --num 500  # BF16 ref
+python input/eval_top1.py --model rn_vint8.onnx      --num 500
+python input/eval_top1.py --model rn_vint8_bf16.onnx --num 500
 
 # 4. Compile all three for the NPU (pin batch first):
 python input/pin_batch1.py models/resnet_trained_for_cifar10.onnx rn_fp32_b1.onnx
@@ -166,7 +153,7 @@ latency and accuracy with the bundled script:
 
 ```bash
 python /path/to/run_on_board.py \
-    --board-type telluride --boardhost <telluride-host> --board-user <user> \
+    --board-type telluride --boardhost <ve2-board-host> --board-user <user> \
     -p <project-dir> -- rn_vint8_bf16_b1.onnx --cache-dir cache_bf16 --num-runs 10
 ```
 

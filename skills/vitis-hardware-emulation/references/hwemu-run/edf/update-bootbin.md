@@ -1,11 +1,11 @@
 ---
 name: hwemu-edf-update-bootbin
 description: >
-  EDF flow step 2 — place the packaged BOOT.bin onto the platform's boot medium
+  EDF flow STEP 3 — place the packaged BOOT.bin onto the platform's boot medium
   (selected from PLATFORM) so QEMU boots the emulated design. Consumes PACKAGE_DIR
   and YOCTO_ENV.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # HW Emulation (EDF flow) — Update BOOT.bin

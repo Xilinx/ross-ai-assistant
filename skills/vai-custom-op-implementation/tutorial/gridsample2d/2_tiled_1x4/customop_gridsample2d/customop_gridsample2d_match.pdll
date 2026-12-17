@@ -1,0 +1,17 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that turns a stock ONNX GridSample into the
+// `mydomain.myGridSample2D` custom op, implemented by the tiling script and
+// kernel of customop_gridsample2d.yaml.
+#include "shared/custom_ops.pdll"
+
+Pattern match_gridsample with benefit(0) {
+    // Only match what this kernel implements and the tutorial validates:
+    // bilinear interpolation with zero padding. `align_corners` must be explicit
+    // (any value): the tiling script reads it from the forwarded attributes.
+    let gs = op<onnx.GridSample>(x: Value<xType: Type>, grid: Value<gridType: Type>) {mode = attr<"\"linear\"">, padding_mode = attr<"\"zeros\"">, align_corners = alignCorners: Attr} -> (outType: Type);
+    isTopLevel(gs);
+    // This creates the `mydomain.myGridSample2D` custom op, implemented by the op
+    // YAML given as the last argument.
+    replace gs with createPythonCustomOp(gs, (x, grid), "mydomain.myGridSample2D", "customop_gridsample2d.yaml");
+}

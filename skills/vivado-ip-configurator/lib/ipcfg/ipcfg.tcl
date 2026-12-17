@@ -508,6 +508,13 @@ proc ipcfg::capture {path script {expect {}}} {
                 dict set record native_log $path.native.log
                 dict set record native_log_source $native_log
                 dict set record native_log_offsets [list $log_before(size) $log_after(size)]
+                # Each snapshot is the whole message history so far (about 2 MB late in a build)
+                # and a plan writes two per operation: a 140-operation rehearsal left ~1 GB and
+                # a Stage 2 run 13 GB, which slowed the run's log collection by 30+ minutes.
+                # The native slice above is the evidence of this operation; the snapshots only
+                # served to find it and are kept when there is no native log to fall back on.
+                file delete -force $path.before.log $path.after.log
+                set record [dict remove $record before_log log_path]
             }
             set unsafe 0
             foreach line [split $delta \n] {
@@ -644,7 +651,15 @@ proc ipcfg::_norm {v} {
         set v [string trimright $v 0]
         set v [string trimright $v .]
     }
+    # Zero-padded hex is the same integer: 0x000000a5 -> 0xa5.
+    if {[regexp {^0x0*([0-9a-f]+)$} $v -> digits]} {set v "0x$digits"}
     return $v
+}
+
+# --- internal: do two CONFIG values denote the same value? ---
+# Equal after _norm, or the same integer at another width or radix (see _same_param_value).
+proc ipcfg::_same_value {a b} {
+    return [expr {[ipcfg::_norm $a] eq [ipcfg::_norm $b] || [ipcfg::_same_param_value $a $b]}]
 }
 
 proc ipcfg::_is_num {s} { return [string is double -strict $s] }
@@ -699,11 +714,10 @@ proc ipcfg::_within_tolerance {cur want tolerance} {
 #   REVERTED - cur snapped back to default, or landed somewhere unrelated
 # and for unrequested keys (want==""):  UNCHANGED | CHANGED (side effect).
 proc ipcfg::classify_change {want base cur {validset {}} {tolerance ""}} {
-    set nb [ipcfg::_norm $base]
+    if {$want eq ""} { return [expr {[ipcfg::_same_value $cur $base] ? "UNCHANGED" : "CHANGED"}] }
     set nc [ipcfg::_norm $cur]
-    if {$want eq ""} { return [expr {$nc eq $nb ? "UNCHANGED" : "CHANGED"}] }
     set nw [ipcfg::_norm $want]
-    if {$nc eq $nw}                                  { return "EXACT" }
+    if {[ipcfg::_same_value $cur $want]}             { return "EXACT" }
     if {[ipcfg::_within_tolerance $nc $nw $tolerance]} { return "RESOLVED" }
     if {[ipcfg::_neighbor $nc $nw $validset]}        { return "NEAREST" }
     return "REVERTED"
@@ -884,7 +898,9 @@ proc ipcfg::ip_availability {candidates {part ""} {maxparts 8}} {
     # documented IP for that device, so swapping away to reach the other name
     # would be downgrading the device to use an older edition of the same core.
     # This must be settled here, because from the outside the pair looks exactly
-    # like the wrong-IP substitution the next clause exists to prevent.
+    # like the wrong-IP substitution the next clause exists to prevent. Other
+    # families renumber per generation instead: axi_noc ("AXI NoC", Versal Gen1)
+    # and axi_noc2 ("AXI NoC2", Gen2) share no part, so they count as one IP too.
     set variants {}
     set genuine {}
     foreach w $wrongpart {
@@ -892,15 +908,17 @@ proc ipcfg::ip_availability {candidates {part ""} {maxparts 8}} {
         set matched ""
         foreach a $available {
             set da [string trim [expr {[info exists disp($a)] ? $disp($a) : ""}]]
-            if {$dw ne "" && [string equal -nocase $dw $da]} { set matched $a; break }
+            if {$dw ne "" && ([string equal -nocase $dw $da] || [ipcfg::_generation_pair $w $dw $a $da])} {
+                set matched $a; break
+            }
         }
         if {$matched ne ""} { lappend variants "$w~$matched" } else { lappend genuine $w }
     }
     if {[llength $variants]} {
-        lappend out "VARIANT_OF:{$variants}:same DISPLAY_NAME -- these are the SAME\
+        lappend out "VARIANT_OF:{$variants}:same DISPLAY_NAME up to a generation number -- these are the SAME\
 IP partitioned by device generation, so the AVAILABLE one is the correct IP for\
-this part: USE IT and do NOT swap. (Swapping would move to an older device\
-generation to reach an older edition of the same core.)"
+this part: USE IT and do NOT swap. (Swapping would move to another device\
+generation to reach another edition of the same core.)"
     }
     # Whatever is left is the real hazard: a candidate that needs a part swap
     # sitting next to a DIFFERENT IP that happens to work here. A bare verdict
@@ -927,6 +945,18 @@ candidate you are choosing between, or a catalog glob (e.g. {*clk*wiz*}), so the
 IP is chosen by documented function against what this release ships"
     }
     return "IPAVAIL: part=$part [join $out " "]"
+}
+
+# --- internal: two IP names that differ only by a trailing generation number ---
+# Both the name and the DISPLAY_NAME must match once that number is dropped
+# (axi_noc/"AXI NoC" vs axi_noc2/"AXI NoC2", cpm4 vs cpm5), so unrelated IPs that
+# merely end in a digit do not pair up.
+proc ipcfg::_generation_pair {name_a disp_a name_b disp_b} {
+    set na [regsub {[0-9]+$} $name_a {}]
+    set nb [regsub {[0-9]+$} $name_b {}]
+    set da [string trim [regsub {[0-9]+$} [string trim $disp_a] {}]]
+    set db [string trim [regsub {[0-9]+$} [string trim $disp_b] {}]]
+    return [expr {$na ne "" && $da ne "" && $na eq $nb && [string equal -nocase $da $db]}]
 }
 
 # --- internal: bare IP name from a name or a (possibly partial) VLNV ---
@@ -1257,6 +1287,81 @@ else:
 } $scripts $database $release $part $what $vlnv} out]} {return ""}
     return [split [string trim $out] \n]
 }
+# Find a cell's CONFIG parameters from requirement words, through the release database (Vivado 2026.2+).
+# cell: a BD cell in the open design; query: the requirement in the spec's own words
+# ("video output clock 148.5 MHz", "number of GPIO channels"); limit: 1..4 candidates.
+# With a release database this is the JSON workflow's `describe` search (scripts/merged_database.py:
+# FTS5 over parameter names, display labels, enum labels and help text), so task language works
+# without knowing Vivado's parameter names. Each candidate the cell really has is returned with
+# its live value and VALUE_SRC; the database never supplies legality, so a value is proven only
+# by writing it (ipcfg::create_cell_cfg / apply_dict) and reading it back.
+# Returns "DESCRIBE:OK discovery=database ..." with one line per candidate,
+# "DESCRIBE:NONE discovery=database ..." when nothing matched, or, without a release database
+# (Vivado 2026.1), "DESCRIBE:LIVE discovery=live ..." with ipcfg::find_params' name-pattern match.
+proc ipcfg::describe_params {cell query {limit 4}} {
+    set object [get_bd_cells -quiet $cell]
+    if {[llength $object] != 1} { return "DESCRIBE_FAIL:no single BD cell $cell" }
+    if {![string is integer -strict $limit] || $limit < 1 || $limit > 4} { return "DESCRIBE_FAIL:limit must be 1..4" }
+    set vlnv [get_property VLNV $object]
+    set database [ipcfg::_release_database]
+    set scripts [file normalize [file join $::ipcfg::dir .. .. scripts]]
+    if {$database eq "" || ![file isfile [file join $scripts merged_database.py]]} {
+        return "DESCRIBE:LIVE discovery=live cell=$cell vlnv=$vlnv (no release database in this Vivado; matching parameter names only)\n  [ipcfg::find_params $cell $query]"
+    }
+    set part ""
+    catch {set part [get_property -quiet PART [current_project]]}
+    set release ""
+    catch {set release [version -short]}
+    # One tab-separated line per candidate, so no JSON parser is needed on the Tcl side.
+    if {[catch {ipcfg::python_exec -c {
+import sys
+sys.path.insert(0, sys.argv[1])
+from merged_database import MergedDatabase
+db = MergedDatabase(sys.argv[2], sys.argv[3] or None)
+def clean(text, size):
+    return " ".join(str(text or "").split())[:size]
+try:
+    reply = db.search(sys.argv[6], None, vlnv=sys.argv[5], part=sys.argv[4] or None,
+                      mode="lexical", limit=int(sys.argv[7]))
+except ValueError as error:
+    print("ERROR\t" + clean(error, 200))
+    sys.exit(0)
+for row in reply.get("candidates") or []:
+    choices = " ".join("%s=%s" % (clean(c.get("value"), 40), clean(c.get("label"), 40))
+                       for c in row.get("choices") or [])
+    requires = " ".join("%s=%s" % (k, clean(v, 40)) for k, v in (row.get("enablement_requires") or {}).items())
+    print("\t".join([row["key"], clean(row.get("label"), 80), clean(row.get("help"), 200), choices, requires]))
+} $scripts $database $release $part $vlnv $query $limit} out]} {
+        return "DESCRIBE_FAIL:release database query failed: [string range [string trim $out] 0 300]"
+    }
+    set out [string trim $out]
+    if {[string match "ERROR\t*" $out]} {
+        # A VLNV the release database does not record (custom or newer IP): fall back to live names.
+        return "DESCRIBE:LIVE discovery=live cell=$cell vlnv=$vlnv ([string range $out 6 end]; matching parameter names only)\n  [ipcfg::find_params $cell $query]"
+    }
+    set properties [list_property $object]
+    set lines {}
+    foreach row [split $out \n] {
+        if {$row eq ""} { continue }
+        lassign [split $row \t] key label help choices requires
+        if {$key ni $properties} {
+            lappend lines "$key not on this cell (label {$label})"
+            continue
+        }
+        set source ""
+        catch {set source [get_property ${key}.VALUE_SRC $object]}
+        set line "$key value=[get_property $key $object] src=$source label={$label}"
+        if {$choices ne ""} { append line " choices={$choices}" }
+        if {$requires ne ""} { append line " requires={$requires}" }
+        if {$help ne ""} { append line " help={$help}" }
+        lappend lines $line
+    }
+    if {![llength $lines]} {
+        return "DESCRIBE:NONE discovery=database cell=$cell vlnv=$vlnv query={$query} -- no parameter matched; rephrase with the IP's own words, or ipcfg::find_params $cell <name fragment>"
+    }
+    return "DESCRIBE:OK discovery=database cell=$cell vlnv=$vlnv query={$query} n=[llength $lines] (legal ranges: write and read back)\n  [join $lines "\n  "]"
+}
+
 # Seed every IP's support on this part from the release database, once per part.
 proc ipcfg::_part_seed {part} {
     variable part_seeded
@@ -1740,7 +1845,7 @@ proc ipcfg::verify_intent {cell reqmap {flag_no_change 1} {tolerances {}}} {
         set class [ipcfg::classify_change $want $base $cur {} $tolerance]
         switch -- $class {
             EXACT {
-                if {[ipcfg::_norm $want] eq [ipcfg::_norm $base] && $flag_no_change} {
+                if {[ipcfg::_same_value $want $base] && $flag_no_change} {
                     # reached the value, but it was already the default: no observable
                     # effect -> SOFT flag (re-check doc grounding; value_src=default ok).
                     lappend bad "${k}(suspect-no-change:default=$base)"
@@ -2383,6 +2488,73 @@ proc ipcfg::audit_board {{cell ""}} {
         return "BOARD_FAIL:[llength $bad]/$n hand-written over the board file\n  [join $bad "\n  "]\n  -> re-bind with ipcfg::board_bind; the board file owns these values. If the SPEC names one of these, pin it with ipcfg::require <cell> <dict> <reason> {} {spec statement} (5th argument board_override) instead -- that records the deviation and reports it here as an override.$note"
     }
     return "BOARD:OK $n/$n board-owned values intact$note"
+}
+
+# --- write back board sub-keys Vivado dropped on its own; ipiasm calls it after NoC resizes and at checkpoints ---
+# Measured on axi_noc2 (Vivado 2026.2, RAVE2 LPDDR5): after the board bind, each
+# change to NUM_SI, NUM_MI or NUM_CLKS regenerates CONFIG.DDRMC5_CONFIG and in
+# turn drops or brings back 15 board-written sub-keys (DRAM width, device type,
+# bank-group width, ...), so whether delivery passes depended on how many times a
+# plan resized the NoC. AMD documents the same class of reset (AR 000038005) and
+# gives re-entering the DDRMC5 settings as the only remedy; this is that re-entry.
+# Only sub-keys MISSING from a board-owned dict are written back, merged onto the
+# live value. A sub-key that now holds a different value is a hand-write and is
+# left for audit_board to report; a key the spec overrode is left alone.
+#   cell : one cell, or every bound cell when empty
+# Writes the merged dicts with one set_property per cell.
+# Returns BOARD:intact | BOARD:restored <cell/KEY(n)> ... | BOARD_FAIL:restore ...
+proc ipcfg::restore_board {{cell ""}} {
+    ipcfg::ledger_load
+    variable board_owned
+    variable board_override
+    set cells [expr {$cell eq "" ? [dict keys $board_owned] : [list $cell]}]
+    set restored {}; set failed {}
+    foreach c $cells {
+        if {![dict exists $board_owned $c]} { continue }
+        set obj [get_bd_cells -quiet $c]
+        if {[llength $obj] != 1} { continue }
+        set claimed {}
+        if {[dict exists $board_override $c]} {
+            foreach ov [dict get $board_override $c] { lappend claimed [lindex $ov 0] }
+        }
+        set writes [dict create]; set wanted [dict create]; set names {}
+        foreach e [lindex [dict get $board_owned $c] 0] {
+            lassign $e k want
+            if {$k in $claimed} { continue }
+            if {[catch {dict size $want} wsz] || $wsz == 0} { continue }
+            if {[catch {set cur [get_property $k $obj]}] || [catch {dict size $cur}]} { continue }
+            set missing {}
+            foreach sk [dict keys $want] {
+                if {[dict exists $cur $sk]} { continue }
+                dict set cur $sk [dict get $want $sk]
+                lappend missing $sk
+            }
+            if {[llength $missing] == 0} { continue }
+            dict set writes $k $cur
+            dict set wanted $k $missing
+            lappend names "$c/[ipcfg::_key_leaf $k]([llength $missing])"
+        }
+        if {[dict size $writes] == 0} { continue }
+        if {[catch {set_property -dict $writes $obj} e]} {
+            lappend failed "$c: [lindex [split $e \n] 0]"
+            continue
+        }
+        # Vivado can accept a dict write and still regenerate it, so the restore
+        # counts only if the sub-keys read back.
+        foreach k [dict keys $wanted] {
+            set now {}
+            catch {set now [get_property $k $obj]}
+            foreach sk [dict get $wanted $k] {
+                if {[catch {dict exists $now $sk} has] || !$has} {
+                    lappend failed "$c/[ipcfg::_key_leaf $k]<$sk> still missing after the write"
+                }
+            }
+        }
+        lappend restored {*}$names
+    }
+    if {[llength $failed] > 0} { return "BOARD_FAIL:restore [join $failed {; }]" }
+    if {[llength $restored] == 0} { return "BOARD:intact" }
+    return "BOARD:restored [join $restored { }]"
 }
 
 # Clear the board-ownership ledger for one cell, or for all cells with no argument.
@@ -3708,6 +3880,7 @@ proc ipcfg::api {{pat ""}} {
                    enable flag if refused, records what the board now OWNS
  board_owned       the keys the board wrote (apply_dict refuses to overwrite them)
  audit_board       did anything hand-write over the board file
+ restore_board     write back board sub-keys Vivado dropped (NoC resize)
  forget_board      clear the board ledger between prompts
  require           pin a requirement AND write it; survives a rebuilt dict
  requirements      dump what is pinned

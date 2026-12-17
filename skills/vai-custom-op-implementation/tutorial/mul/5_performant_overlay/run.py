@@ -1,24 +1,16 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import sys
 
 import numpy as np
 import onnxruntime as ort
-from onnxruntime_custom_ops import (
-    register_dynamic_custom_ops_to_onnxruntime,
-    vaiml_custom_op_schema,
-)
 
 
 def main() -> int:
-    register_dynamic_custom_ops_to_onnxruntime(
-        [
-            vaiml_custom_op_schema(
-                domain="mydomain", name="mymul", nb_inputs=2, nb_outputs=1
-            )
-        ]
-    )
-
+    # No custom-op schema registration is needed: mul.onnx contains a stock
+    # ONNX Mul, which the compiler turns into the custom op using the PDLL
+    # pattern in custom_op_mul/custom_mul_match.pdll.
     onnx_session = ort.InferenceSession(
         "mul.onnx",
         providers=["VitisAIExecutionProvider"],

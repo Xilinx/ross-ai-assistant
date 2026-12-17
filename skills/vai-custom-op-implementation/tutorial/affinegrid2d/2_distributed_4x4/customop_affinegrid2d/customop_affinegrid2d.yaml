@@ -1,6 +1,7 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 ---
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 tiling: "customop_affinegrid2d_tiling.py"
 kernel: "customop_affinegrid2d.cpp"
 stack_size: 4096

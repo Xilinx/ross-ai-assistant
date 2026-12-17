@@ -14,7 +14,7 @@ description: >
 license: MIT
 compatibility: Requires chipscope-mcp 1.5.2+, ChipScoPy 2026.1+, and access to a programmed AMD Versal Premium device containing a CPM5 PCIe controller.
 metadata:
-  version: "2.0.1"
+  version: "2.0.3"
   stage: beta
 ---
 
@@ -22,9 +22,9 @@ metadata:
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# PCIe Link Debug (EA)
+# PCIe Link Debug
 
-> **Early Access** — this skill may change before general availability.
+> **Beta** — this skill may change before general availability.
 
 Debugs PCIe link bring-up and link training on live AMD Versal hardware via
 **ChipScoPy MCP**. **CPM5 is the only PCIe block currently supported** — the skill

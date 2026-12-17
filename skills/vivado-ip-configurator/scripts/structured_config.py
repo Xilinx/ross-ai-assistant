@@ -121,6 +121,22 @@ def dict_tcl(value):
     return dict(zip(values[::2], values[1::2]))
 
 
+def inner_fields(value):
+    """Field names of a small inner dictionary value.
+
+    Two shapes occur: a flat Tcl dict (``A 1 B 2``) and a list of ``{key value}``
+    pairs, which CIPS uses for each SMON_MEAS slot
+    (``{ALARM_ENABLE 1} {MODE {4 V unipolar}} ...``).  Read as a flat dict, a pair
+    list of even length yields keys like ``ALARM_ENABLE 1``, so the pair shape is
+    tried first.  lite::inner_merge writes both shapes back in their own form.
+    """
+    parts = split_tcl(value)
+    pairs = [split_tcl(p) for p in parts]
+    if len(parts) > 1 and all(len(p) == 2 for p in pairs):
+        return [p[0] for p in pairs]
+    return list(dict_tcl(value))
+
+
 class RequestSchemaError(ValueError):
     def __init__(self, message, details):
         super().__init__(message)
@@ -172,6 +188,8 @@ class StructuredSession:
         self.rejected_candidates = []
         self.reselection_used = False
         self.successful_apply = False
+        # Lower-case CONFIG.<x>_width fields an apply reported as blocking narrowed outputs.
+        self.narrow_blocked = set()
         self.created_by_session = False
         self.invalid_request = None
         self.invalid_repeat_count = 0
@@ -184,6 +202,8 @@ class StructuredSession:
         self.literal_review_bypass = False
         self.literal_review_initial = []
         self.literal_review_written = {}
+        # (candidate ID, value) pairs a lite::value_check trial write accepted.
+        self.accepted_values = set()
 
     @classmethod
     async def adopted(cls, guard, upstream, sid, log_file, cell, part, task, build, requirements):
@@ -226,6 +246,8 @@ class StructuredSession:
         command = ('set __ipcfg_request_seq ' + str(self.native_serial) + '\n' + prefix + '\nset __ipcfg_reply '
                    + expression + '\nset __ipcfg_reply_seq ' + str(self.native_serial)
                    + '\nputs "__IPCFG__[binary encode base64 -maxlen 0 [encoding convertto utf-8 $__ipcfg_reply]]"')
+        if self.ended:
+            raise ValueError(self.ended)
         started = time.monotonic()
         result = await self.upstream.call_tool('vivado_execute', {'session_id': self.sid, 'command': command})
         data = payload(result)
@@ -240,8 +262,27 @@ class StructuredSession:
         output = data.get('output', '')
         matches = re.findall(r'__IPCFG__([A-Za-z0-9+/=]+)', output)
         if result.isError or data.get('exit_code', 0) != 0 or not matches:
-            raise ValueError('NATIVE_ERROR: ' + output[-700:] + '; evidence=' + str(path))
+            raise ValueError(self.native_failure(data, output, path))
         return base64.b64decode(matches[-1]).decode()
+
+    # Set once Vivado has exited under this session: every later native call fails with it.
+    ended = None
+
+    def native_failure(self, data, output, path):
+        """The error text for a failed native call; marks the session ended when Vivado exited.
+
+        A failed call's reason is in the server's `error` and `recovery_hint` when `output` is
+        empty. Forwarding only `output` turned a Vivado crash into "NATIVE_ERROR: ;", and Gemma 4
+        retried apply/finish 150 times on a session that no longer existed (DSP Macro,
+        2026-11-29)."""
+        detail = output[-700:] or ' '.join(str(data.get(k) or '') for k in ('error', 'recovery_hint')).strip()[-900:]
+        if data.get('error_type') == 'VIVADO_EXITED':
+            self.ended = ('SESSION_ENDED: Vivado exited while it ran a configurator command, so this session '
+                          'is gone and nothing more can run in it. Call vivado_start for a new session, then '
+                          'begin again; if the crash followed a selection, choose differently. Server: '
+                          + detail + '; evidence=' + str(path))
+            return self.ended
+        return 'NATIVE_ERROR: ' + detail + '; evidence=' + str(path)
 
     DETACHED_WAIT_SECONDS = 900
     DETACHED_POLL_SECONDS = 5
@@ -271,6 +312,8 @@ class StructuredSession:
                                   'detached_evidence': str(evidence), 'result': result.model_dump(mode='json')})
         output = data.get('output', '')
         matches = re.findall(r'__IPCFG__([A-Za-z0-9+/=]+)', output)
+        if data.get('error_type') == 'VIVADO_EXITED':
+            raise ValueError(self.native_failure(data, output, path))
         if result.isError or not matches:
             raise ValueError('NATIVE_ERROR: detached command did not complete: '
                              + output.split('__IPCFG_FAILED__')[-1][-600:] + '; evidence=' + str(path))
@@ -296,6 +339,56 @@ class StructuredSession:
             return dict_tcl(await self.native(expression)).get('part')
         except Exception:
             return None
+
+    @staticmethod
+    def part_move_requested(requested, task, requirements=()):
+        """True when the task or a requirement asks to move the design to ``requested``.
+
+        Either text approves a part change and names ``requested``, or a move verb
+        is followed by ``requested`` in one sentence ("move the design to <part>"):
+        the exact part number is as explicit as the word "part".  Requirements
+        count because callers often send them without the task (Gemma 4 began the
+        SYSMON case with only "move the design to xcvp1502-... and upgrade its IP").
+        """
+        wanted = requested.lower()
+        for text in [task or ''] + [t for t in requirements if isinstance(t, str)]:
+            low = text.lower()
+            if wanted not in low:
+                continue
+            if StructuredSession.part_change_approved(low):
+                return True
+            if re.search(r'\b(move|migrat|retarget|port|switch|chang)\w*\b[^.;]{0,120}?' + re.escape(wanted), low):
+                return True
+        return False
+
+    async def migrate_open_design(self, requested, live, task, requirements=()):
+        """Move the open design to ``requested`` when the task asks for that part.
+
+        ``requested`` is the part the caller passed to begin, ``live`` the open
+        project's part, ``requirements`` begin's requirement strings.  Without this
+        the open project's part silently won and a "move the design to <part>"
+        task configured the old device.  The move runs ``lite::migrate_part``
+        (part change, upgrade_ip, NAME-keyed slot relocation, restore of dropped
+        fields) only when part_move_requested finds the move asked for with
+        ``requested`` named, so a guessed part never moves a user's design.
+        Records ``self.part_migration`` for the begin reply and returns the part
+        the session must use from now on.
+        """
+        if not self.part_move_requested(requested, task, requirements):
+            self.part_migration = dict(status='PART:KEPT', part=live, requested=requested,
+                reason='the open project targets ' + live + '; neither the task nor a requirement asks to move '
+                       'the design to ' + requested + ', so its part was kept')
+            return live
+        lib = Path(__file__).resolve().parents[1] / 'lib/lite.tcl'
+        reply = split_tcl(await self.native('[lite::migrate_part ' + atom(requested) + ']',
+                                            'source -notrace ' + atom(lib) + '\n'))
+        fields = dict(zip(reply[1::2], reply[2::2])) if reply else {}
+        self.part_migration = dict(status=reply[0] if reply else 'PART:FAIL', **{
+            k: v for k, v in fields.items() if v not in ('', '{}')})
+        if not reply or reply[0] not in ('PART:MIGRATED', 'PART:MIGRATED_PARTIAL', 'PART:UNCHANGED'):
+            raise ValueError('Moving the design to ' + requested + ' failed: ' + ' '.join(reply)[:400])
+        self.migrated_part = requested
+        return requested
 
     async def existing_cell_vlnv(self, cell):
         """Resolve a named cell from the open design so prose cannot misidentify its IP."""
@@ -404,11 +497,28 @@ class StructuredSession:
                 self.native_assertions[rid] = dict(
                     requirement_id=rid, key='__CELL_NAME__', wanted=self.cell,
                     scope='native_bd_cell_identity')
+        # A "move the design to <part>" requirement is met by begin's migration, not by
+        # any CONFIG field; it is read back as the project's PART.
+        # "The block design must validate" is a design fact no CONFIG field holds; it is read
+        # back by running validate_bd_design, so it is checked rather than waived.
+        validates = re.compile(r'\b(?:block design|bd|design)\b[^.;]*\bvalidat|\bvalidat\w*\b[^.;]*\b(?:block design|bd|design)\b', re.I)
+        for rid, text in self.requirements.items():
+            if rid not in self.native_assertions and validates.search(text):
+                self.native_assertions[rid] = dict(
+                    requirement_id=rid, key='__BD_VALID__', wanted='valid',
+                    scope='native_validate_bd_design')
+        migrated = getattr(self, 'migrated_part', None)
+        if migrated:
+            for rid, text in self.requirements.items():
+                if rid not in self.native_assertions and migrated.lower() in text.lower():
+                    self.native_assertions[rid] = dict(
+                        requirement_id=rid, key='__PROJECT_PART__', wanted=migrated,
+                        scope='native_project_part')
 
     @staticmethod
     def inner_dictionary_value(candidate, value):
         """Requested keys of a small inner dictionary, as Tcl dict text; the server merges them into the live value."""
-        fields = candidate.get('fields') or list(dict_tcl(candidate.get('default', '')))
+        fields = candidate.get('fields') or inner_fields(candidate.get('default', ''))
         usage = (candidate['subkey'] + ' is a dictionary with keys ' + ' '.join(fields) +
                  '; select only the keys to change, e.g. {"' + fields[0] + '": <value>}')
         if isinstance(value, str):
@@ -777,6 +887,8 @@ class StructuredSession:
             result['covered_by_source']=list(scalar.values())
         if self.added_requirements:
             result['added_task_requirements'] = self.added_requirements
+        if getattr(self, 'part_migration', None):
+            result['part_migration'] = self.part_migration
         if self.multi_cell_scope:
             result['multi_cell_scope'] = self.multi_cell_scope
         result.update(extra)
@@ -1280,11 +1392,15 @@ class StructuredSession:
         names += [name for name in re.findall(r'VALUE_FAIL:CONFIG\.([A-Za-z0-9_]+)\b', text)]
         return [k for k in config if k[7:] in set(names)]
 
-    def validation_findings(self, reply):
-        """Disabled or rejected fields named by native validation in this apply's evidence."""
+    def validation_findings(self, reply, selections=None):
+        """Disabled or rejected fields named by native validation in this apply's evidence.
+
+        `selections` defaults to the recorded ledger; select passes the batch it is checking.
+        """
         text = self.evidence_text(reply)
+        selections = self.selections if selections is None else selections
         owners = {}
-        for (rid, cid), _ in self.selections.items():
+        for (rid, cid), _ in selections.items():
             row = self.candidates[cid]
             owners.setdefault(row.get('subkey') or row['key'][7:], []).append(rid)
         disabled = list(dict.fromkeys(re.findall(r"modify the value of disabled parameter '([A-Za-z0-9_]+)'", text)))
@@ -1315,7 +1431,7 @@ class StructuredSession:
         found = {}
         missing = set(re.findall(r'missing nested key ([A-Za-z0-9_]+)', text))
         repairs = []
-        for (rid, cid), item in self.selections.items():
+        for (rid, cid), item in selections.items():
             row, wanted = self.candidates[cid], str(item['value'])
             if row.get('subkey') not in missing or not re.fullmatch(r'[A-Za-z]+\d+', wanted):
                 continue
@@ -1368,6 +1484,167 @@ class StructuredSession:
                 found['rejected_note'] = ('Vivado rejected a field you did not select (its current value is invalid with your other choices). '
                                           'Select a valid value for it, using a returned candidate when listed or describing it by name, then apply again.')
         return found
+
+    # Task wording that asks for every bit of an arithmetic result, or for its low bits.
+    EXACT_RESULT = re.compile(r'\b(?:exact|full[ -]?precision|no (?:shift|rounding|truncation)|without (?:shift|rounding|truncation)|'
+                              r'lsb[ -]?aligned|low(?:er|est)? \d+ bits|least[ -]significant)\b', re.I)
+
+    @classmethod
+    def narrowed_outputs(cls, widths, task, ip=''):
+        """Output widths set below the IP's own full-precision width.
+
+        `widths` maps CONFIG.<x>_full_width and CONFIG.<x>_width to their live
+        values. Returns one finding per narrowed output; `blocking` is true
+        when the task asks for an exact or LSB-aligned result, which a
+        narrowed output cannot give.
+        """
+        found = []
+        for full_key in sorted(k for k in widths if k.lower().endswith('_full_width')):
+            width_key = full_key[:-len('_full_width')] + '_width'
+            try:
+                full, width = int(widths[full_key]), int(widths.get(width_key, ''))
+            except (TypeError, ValueError):
+                continue
+            if width >= full:
+                continue
+            port = full_key[7:-len('_full_width')].upper()
+            # Measured on DSP Macro 1.0 in Vivado 2026.2 (User_Defined, p_width 37 of 38):
+            # the output is the full result shifted right by one, i.e. the MSBs are kept.
+            dsp = 'dsp_macro' in ip.lower()
+            behaviour = ('DSP Macro keeps the most significant bits, so %s is the full result shifted right by %d'
+                         % (port, full - width)) if dsp else \
+                        ('check the product guide for which bits a narrowed %s keeps; many arithmetic IPs keep the MSBs' % port)
+            # Name the setting, not only the width: told "keep full precision (P 38 bits)",
+            # Gemma 4 set p_width 38 and left output_properties User_Defined (2026-11-29).
+            setting = ('CONFIG.output_properties Full_Precision, which makes %s %d bits' % (port, full)) if dsp else \
+                      ('full precision (%s %d bits)' % (port, full))
+            found.append(dict(
+                field=width_key, width=width, full_width=full, blocking=bool(cls.EXACT_RESULT.search(task or '')),
+                message='%s is %d bits but the full-precision result is %d bits: %s. If the task needs the exact or low %d bits, '
+                        'select %s, and have the RTL take %s[%d:0].'
+                        % (width_key, width, full, behaviour, width, setting, port, width - 1)))
+        return found
+
+    SLICE_WIDTH = re.compile(r'^\s*(\d+)[ -]?bits?\s*$', re.I)
+
+    @classmethod
+    def output_slices(cls, gaps, task):
+        """The coverage gaps that are only a slice of a full-precision output.
+
+        A gap qualifies when every missing value is a width ("37-bit", "37 bits")
+        and the requirement's selections hold the same output wider: a *_width
+        value above it, or output_properties Full_Precision when the task asks
+        for an exact / LSB-aligned result. Returns one dict per qualifying gap
+        (requirement_id, values, output); gaps with anything else missing are
+        left out, so the caller can tell whether all gaps are slices."""
+        found = []
+        for gap in gaps:
+            if not isinstance(gap, dict):
+                continue
+            missing = gap.get('missing_values') or []
+            widths = [cls.SLICE_WIDTH.match(str(v)) for v in missing]
+            if not missing or not all(widths):
+                continue
+            narrowest = min(int(m.group(1)) for m in widths)
+            wider = None
+            for enc in gap.get('selected_encodings') or []:
+                key, value = str(enc.get('key', '')), enc.get('value')
+                if key.lower().endswith('_width') and str(value).isdigit() and int(value) > narrowest:
+                    wider = '%s=%s' % (key, value)
+                elif str(value).lower() == 'full_precision' and cls.EXACT_RESULT.search(task or ''):
+                    wider = '%s=%s' % (key, value)
+            if wider:
+                found.append(dict(requirement_id=gap.get('requirement_id'), values=missing, output=wider))
+        return found
+
+    async def precision_findings(self):
+        """Read the cell's *_full_width / *_width pairs and return narrowed_outputs().
+
+        Uses the property list open_cell() cached, so an IP without a
+        full-width parameter costs no Vivado round trip.
+        """
+        keys = sorted(k for k in getattr(self, 'properties', None) or ()
+                      if re.fullmatch(r'CONFIG\.\w+_full_width', k, re.I))
+        if not keys:
+            return []
+        cell = '[get_bd_cells ' + atom(self.cell) + ']'
+        keys += [k[:-len('_full_width')] + '_width' for k in keys]
+        values = split_tcl(await self.native('[lmap __k ' + tlist(keys) + ' {get_property -quiet $__k ' + cell + '}]'))
+        return self.narrowed_outputs(dict(zip(keys, values)), getattr(self, 'task', ''),
+                                     getattr(self, 'vlnv', '') or getattr(self, 'ip_hint', ''))
+
+    @staticmethod
+    def enumerated_value(value):
+        """A selected scalar that can only name one of a parameter's values: not a number, Boolean or dictionary."""
+        if not isinstance(value, str) or not value.strip() or len(value) > 64 or re.search(r'[{}\[\]$"\\;]', value):
+            return False
+        from intent_contract import number
+        return value.strip().lower() not in ['true', 'false'] and number(value.strip()) is None
+
+    @staticmethod
+    def complete_choices(row):
+        """Whether select already holds a value to the candidate's own complete choice list."""
+        choices = row.get('choices') or []
+        return bool(choices and not row.get('choices_more') and not any(c.get('truncated') for c in choices)
+                    and not row.get('choices_scope', '').startswith('sibling_definition'))
+
+    async def check_legal_values(self, updated, config):
+        """Vivado's verdict on the selected values of dictionary fields, before apply spends an attempt.
+
+        A field of a dictionary-valued CONFIG publishes no legal values, so a guessed enum reached
+        apply unchecked (issue #548: LPDDR5X_SDRAM for DDRMC5_CONTROLLERTYPE, whose legal values
+        are LPDDR5_SDRAM and DDR5_SDRAM). lite::value_check writes the batch to a throwaway cell,
+        and each unverified field alone when the batch is refused, since Vivado's validator stops at
+        the first refused field. A selected enum Vivado refuses with its valid values is refused
+        here with that list, which validation_findings also records as the candidate's choices.
+        Numbers, Booleans and inconclusive trials are reported, never refused.
+        """
+        accepted = self.accepted_values
+        targets = [(rid, cid) for (rid, cid), item in updated.items()
+                   if self.candidates[cid].get('subkey') and isinstance(config.get(self.candidates[cid]['key']), dict)
+                   and item.get('mode') != 'assert' and self.candidates[cid].get('write_mode') != 'assert'
+                   and self.enumerated_value(item['value']) and not self.complete_choices(self.candidates[cid])
+                   and (cid, str(item['value'])) not in accepted]
+        if not targets:
+            return {}
+        nested = [key for key, value in config.items() if isinstance(value, dict)]
+        encoded = '[dict create ' + ' '.join(atom(k) + ' ' + (tdict(v) if isinstance(v, dict) else atom(v))
+                                             for k, v in config.items()) + ']'
+        alone = list(dict.fromkeys((self.candidates[cid]['key'], self.candidates[cid]['subkey']) for _, cid in targets))
+        try:
+            raw = split_tcl(await self.native('[lite::value_check ' + atom(self.cell) + ' ' + encoded + ' ' + tlist(nested) + ' '
+                                              + tlist([name for pair in alone for name in pair]) + ']'))
+        except Exception as exc:
+            return dict(legal_value_check=dict(status='unavailable', reason=str(exc).split('; evidence=')[0][:200]))
+        data = dict(zip(raw[1::2], raw[2::2])) if raw and raw[0] == 'VALUE_CHECK:OK' else {}
+        fields = [subkey for _, subkey in alone]
+        if data.get('status') == 'accepted':
+            accepted.update((cid, str(updated[(rid, cid)]['value'])) for rid, cid in targets)
+            return dict(legal_value_check=dict(status='accepted', fields=fields, scope='vivado_trial_write_on_throwaway_cell'))
+        if data.get('status') != 'refused':
+            return {}
+        findings = self.validation_findings(data.get('detail', ''), updated)
+        refused = []
+        for found in findings.get('rejected_fields', []):
+            legal = found.get('valid_values')
+            for (rid, cid), item in updated.items():
+                row = self.candidates[cid]
+                if (legal and (row.get('subkey') or row['key'][7:]) == found['field']
+                        and self.enumerated_value(item['value']) and str(item['value']) not in legal):
+                    refused.append(dict(requirement_id=rid, candidate_id=cid, key=row['key'],
+                                        **({'subkey': row['subkey']} if row.get('subkey') else {}),
+                                        value=item['value'], valid_values=legal))
+        if refused and data.get('context') == 'user':
+            raise ValueError('Vivado does not accept these selected values in this configuration; nothing was recorded or '
+                             'written. Select one of valid_values for each (they are now the candidate\'s choices). If the '
+                             'task names a variant that is not listed, select the listed value that implements it and say '
+                             'so with covers and grounding: ' + json.dumps(refused))
+        note = dict(status='refused', fields=fields, scope='vivado_trial_write_on_throwaway_cell', **findings,
+                    note='Vivado refused a trial write of this batch for the reasons listed; apply would fail the same way. '
+                         'Correct them with another select first.')
+        if refused:
+            note['unconfirmed_refusals'] = refused
+        return dict(legal_value_check=note)
 
     def repair_unique_native_enums(self, reply):
         """Adopt one uniquely matching legal enum returned by Vivado.
@@ -1475,11 +1752,11 @@ class StructuredSession:
                            source_vlnv=info['vlnv'], range_scope='sibling_definition_not_parent_live_range',
                            choices_scope='sibling_definition_not_current_legal_values')
                 try:
-                    inner = dict_tcl(default) if ' ' in default else {}
+                    inner = inner_fields(default) if ' ' in default else []
                 except Exception:
-                    inner = {}
+                    inner = []
                 if len(inner) > 1 and len(default) <= 240:
-                    row.update(shape='dictionary', type='dictionary', fields=list(inner))
+                    row.update(shape='dictionary', type='dictionary', fields=inner)
                 added.append(row)
         return added
 
@@ -1630,10 +1907,11 @@ class StructuredSession:
         self.apply_attempts = 0; self.vector_bases = {}; self.nested_rows = []; self.port_cache = {}
         self.api_parameters = None; self.metadata_fallback = None; self.waived = {}; self.exhausted = {}
         self.repeated_selects = 0; self.asked_queries = {}; self.repeated_queries = {}
+        self.narrow_blocked = set()
         self.unchanged_reviewed = False; self.derived_enables = []; self.api_help = {}
         self.gui_parameters = None; self.gui_dependencies = {}; self.contract_reviewed = False
         self.unretained_repairs = {}; self.candidate_validation = None
-        self.chosen_candidate_id = None
+        self.chosen_candidate_id = None; self.accepted_values = set()
         for name in ['vlnv', 'properties']:
             if hasattr(self, name):
                 delattr(self, name)
@@ -2396,7 +2674,9 @@ class StructuredSession:
         for cid,row in self.candidates.items():
             if row.get('requirement_id') not in [None,rid] or row.get('type','').lower() not in ['bool','boolean']:
                 continue
-            if not row.get('dependency_ports') or row.get('dependency_scope')!='direct_native_predecessor':
+            # A pin measured on the cell (live_port_presence) ties a control to its port as firmly
+            # as a native predecessor does.
+            if not row.get('dependency_ports') or row.get('dependency_scope') not in ('direct_native_predecessor','live_port_presence'):
                 continue
             name=row.get('subkey',row['key'][7:])
             feature=re.fullmatch(r'(?:USE|ENABLE|INCLUDE)_(.+)',name)
@@ -2766,6 +3046,56 @@ class StructuredSession:
             return dict(matches[0])
         return None
 
+    async def live_port_gates(self, words, reason):
+        """Port gating measured on the cell when Vivado cannot build the IP's customizer.
+
+        ``words`` are the port keywords of one requirement, ``reason`` the native
+        METADATA_UNAVAILABLE error.  Some IPs (dsp_macro, c_addsub on 2026.2) fail
+        dump_param_deps in batch mode, which left every describe with
+        ``port_dependencies: unavailable``.  Here the IP's published optional ports
+        (lite::published_ports) are matched to the words; for each one the cell lacks,
+        two-state settings whose name contains the port name are switched on in a
+        throwaway cell (lite::port_effect), and a setting counts only if it adds that
+        pin.  Returns a context shaped like port_dependencies.parse, with
+        ``dependency_scope='live_port_presence'``; on any failure, the original
+        unavailable context.
+        """
+        unavailable = dict(status='unavailable', reason=reason[:180], ports=[])
+        if not getattr(self, 'vlnv', None) or not getattr(self, 'cell', None):
+            return unavailable
+        try:
+            raw = split_tcl(await self.native('[lite::published_ports ' + atom(self.vlnv) + ' ' + tlist(words) + ' 4]'))
+            fields = dict(zip(raw[1::2], raw[2::2])) if raw and raw[0] == 'PORTS:OK' else None
+            if fields is None:
+                return unavailable
+            names = split_tcl(fields.get('ports', ''))
+            pins = set(split_tcl(await self.native('[get_property NAME [get_bd_pins -quiet -of_objects [get_bd_cells -quiet '
+                                                   + atom(self.cell) + ']]]')))
+            pool = [r for r in await self.api_rows() if not r.get('subkey') and self.boolean_row(r) is not None]
+        except Exception:
+            return unavailable
+        ports = []
+        for name in names:
+            record = dict(name=name, parameters=[], status='present' if name in pins else 'unresolved')
+            # Raw '_' parts, not identifier_terms: that drops two-letter words such as the
+            # 'ce' of has_ce, and port names are often that short.
+            picks = [] if name in pins else [
+                r for r in pool if name.lower() in r['key'][7:].lower().split('_')][:4]
+            if picks:
+                proposal = '[dict create ' + ' '.join(atom(p['key']) + ' ' + atom(self.boolean_row(p)) for p in picks) + ']'
+                try:
+                    raw = split_tcl(await self.native('[lite::port_effect ' + atom(self.vlnv) + ' ' + proposal + ']'))
+                    effects = dict_tcl(dict(zip(raw[1::2], raw[2::2])).get('effects', '')) if raw and raw[0] == 'PORT_EFFECT:OK' else {}
+                except Exception:
+                    effects = {}
+                record['parameters'] = [p['key'][7:] for p in picks if name in split_tcl(effects.get(p['key'], ''))]
+                if record['parameters']:
+                    record['status'] = 'direct'
+            ports.append(record)
+        return dict(status='available', matched=int(fields.get('matched', '0')), more=fields.get('more') == '1',
+                    ports=ports, scope='live_port_presence', dependency_scope='live_port_presence',
+                    native_unavailable=reason[:180])
+
     async def port_controls(self, query, rows):
         """Consult direct native gating and add at most four new writable controls."""
         from port_dependencies import keywords, parse, detail_fields
@@ -2781,7 +3111,11 @@ class StructuredSession:
                     '[lite::gates ' + atom(self.vlnv) + ' ' + tlist(words) + ' 4]'))
             except Exception as exc:
                 self.port_cache[cache_key] = dict(status='unavailable', reason=str(exc)[:180], ports=[])
+            if 'METADATA_UNAVAILABLE' in self.port_cache[cache_key].get('reason', ''):
+                self.port_cache[cache_key] = await self.live_port_gates(
+                    words, self.port_cache[cache_key]['reason'])
         context = copy.deepcopy(self.port_cache[cache_key])
+        scope = context.get('dependency_scope', 'direct_native_predecessor')
         if len(all_words) > 8:
             context['keywords_more'] = True
         result = [dict(row) for row in rows]
@@ -2803,7 +3137,7 @@ class StructuredSession:
                     result.append(row);known[identity] = row;added += 1
                 row = known[identity]
                 row['dependency_ports'] = sorted(set(row.get('dependency_ports', []) + [port['name']]))
-                row['dependency_scope'] = 'direct_native_predecessor'
+                row['dependency_scope'] = scope
                 controls[identity] = row
         flat = [r for r in controls.values() if not r.get('subkey')]
         for start in range(0, len(flat), 4):
@@ -2892,9 +3226,20 @@ class StructuredSession:
                     raise ValueError('Cannot mix a dictionary overwrite with selected fields')
                 patch = {}
                 for item in nested_items:
-                    field = self.candidates[item['candidate_id']]['subkey']
+                    candidate = self.candidates[item['candidate_id']]
+                    field = candidate['subkey']
                     if field in patch and patch[field] != item['value']:
-                        raise ValueError('Conflicting values for the same dictionary field')
+                        # One requirement per inner field (a slot's ENABLE, MODE, limits) is the
+                        # normal ledger shape: merge disjoint inner keys, refuse only a real clash.
+                        if candidate.get('shape') != 'dictionary':
+                            raise ValueError('Conflicting values for the same dictionary field')
+                        merged, extra = dict_tcl(patch[field]), dict_tcl(item['value'])
+                        clash = [k for k in extra if k in merged and str(merged[k]) != str(extra[k])]
+                        if clash:
+                            raise ValueError('Conflicting values for ' + field + ' field ' + clash[0])
+                        merged.update(extra)
+                        patch[field] = tcl_list_string([x for kv in merged.items() for x in kv])
+                        continue
                     patch[field] = item['value']
                 config[key] = patch
                 continue
@@ -3189,6 +3534,11 @@ class StructuredSession:
             if intent:
                 request = dict(request, **intent)
             live_part = await self.open_project_part() if self.begin_signature is None else None
+            requested_part = request.get('part')
+            if (live_part and isinstance(requested_part, str) and requested_part.strip()
+                    and requested_part.strip().lower() != live_part.lower()):
+                requested_part = requested_part.strip()
+                live_part = await self.migrate_open_design(requested_part, live_part, task, texts)
             if live_part:
                 request = dict(request, part=live_part)
             for field in ['ip', 'cell', 'part']:
@@ -3758,6 +4108,22 @@ class StructuredSession:
                         selection_repairs.append(dict(candidate_id=identity[1], repair='wrapped_scalar_covers'))
                 normalized_selections.append(item)
             selections = normalized_selections
+            # An apply already showed that narrowing these outputs breaks the task's exact
+            # result; selecting the width again would silently undo the full-precision fix
+            # (a re-selection replaces the requirement's whole mapping).
+            renarrow = [item for item in selections if isinstance(item, dict)
+                        and str(self.candidates.get(item.get('candidate_id'), {}).get('key', '')).lower()
+                        in self.narrow_blocked]
+            if renarrow:
+                selections = [item for item in selections if item not in renarrow]
+                fields = sorted({self.candidates[item['candidate_id']]['key'] for item in renarrow})
+                refusal = ('Not selected: %s would narrow the output again, and the last apply showed that a '
+                           'narrowed output cannot give this task\'s exact / LSB-aligned result. Keep full '
+                           'precision and apply; the task\'s narrower width is the low bits the RTL takes, '
+                           'which you state in the notes at finish.' % ', '.join(fields))
+                if not selections:
+                    raise ValueError(refusal + ' Next: apply')
+                selection_repairs.append(dict(repair='refused_renarrowing', fields=fields, note=refusal))
             updated = {key: dict(item) for key, item in self.selections.items()}
             if self.apply_attempts:
                 # Re-selection after a failed apply replaces that requirement's mapping.
@@ -4320,7 +4686,13 @@ class StructuredSession:
                 updated[(rid,cid)]=selected
                 selection_repairs.append(dict(candidate_id=cid,
                     repair='added_unique_explicit_setting',value=choice))
-            await self.merge_selections(updated)
+            # The repairs above can add a width the requirement text names back in;
+            # a blocked narrowed output stays out however it got here.
+            for key in [k for k in updated
+                        if str(self.candidates.get(k[1], {}).get('key', '')).lower() in self.narrow_blocked]:
+                updated.pop(key)
+                selection_repairs.append(dict(candidate_id=key[1], repair='refused_renarrowing'))
+            legal_values = await self.check_legal_values(updated, await self.merge_selections(updated))
             repeated = updated == self.selections
             self.repeated_selects = self.repeated_selects + 1 if repeated else 0
             if self.repeated_selects >= 3:
@@ -4373,6 +4745,7 @@ class StructuredSession:
                 extra.update(unchanged_selections=unchanged, unchanged_note='These selections equal the current value, so they change nothing. If the requirement asks to turn on or change something, check the listed alternatives returned for it; select them too if they match.')
             if selection_repairs:
                 extra.update(request_repaired=True, selection_repairs=selection_repairs)
+            extra.update(legal_values)
             return self.state(selected=[dict(requirement_id=rid, key=self.candidates[cid]['key'], **({'subkey':self.candidates[cid]['subkey']} if self.candidates[cid].get('subkey') else {}), value=item['value']) for (rid, cid), item in updated.items()],
                               original_task_review=self.task if not self.pending() else None, **extra)
         if op == 'apply':
@@ -4401,6 +4774,19 @@ class StructuredSession:
             if (self.open_pending() and not self.allow_partial_apply) or not (self.selections or self.native_assertions):
                 raise ValueError('Unresolved requirements; describe and select before apply')
             gaps = self.coverage_findings()
+            slices = self.output_slices(gaps, getattr(self, 'task', ''))
+            if gaps and not self.contract_reviewed and len(slices) == len(gaps):
+                # Every gap is a width narrower than an output already selected at full
+                # precision: no setting can hold it, and describe offers the narrowed
+                # setting the precision check refuses. Gemma 4 went back to
+                # User_Defined/37 from here (DSP Macro, 2026-11-29); Qwen3.8 applied again.
+                self.contract_reviewed = True
+                return self.state(apply_paused=True, coverage_gaps=gaps, output_slices=slices, next_op='apply',
+                                  note='Nothing was written. Each missing value is a width narrower than an output '
+                                       'you selected at full precision (output_slices): it is the part of that output '
+                                       'the downstream logic takes (its low bits for an exact or LSB-aligned result), '
+                                       'not a setting. Keep these selections and apply again; at finish, give each '
+                                       'value in "context" with that reason and which bits the logic takes.')
             if gaps and not self.contract_reviewed:
                 self.contract_reviewed = True
                 return self.state(apply_paused=True, coverage_gaps=gaps, next_op='describe',
@@ -4464,7 +4850,9 @@ class StructuredSession:
                     entry['grounding']=item['grounding']
                 ledger.append(tdict(entry)); ledger_keys.append(row['key'])
             for rid, assertion in self.native_assertions.items():
-                ledger.append(tdict(dict(id=rid + '.native_cell_name',
+                suffix = {'__PROJECT_PART__': '.native_project_part',
+                          '__BD_VALID__': '.native_bd_valid'}.get(assertion['key'], '.native_cell_name')
+                ledger.append(tdict(dict(id=rid + suffix,
                                          text=self.requirements[rid],
                                          key=assertion['key'],
                                          wanted=assertion['wanted'],
@@ -4556,6 +4944,25 @@ class StructuredSession:
                 result['auto_completed_selections'] = auto_completed
             if self.pending():
                 result['unapplied_requirements'] = self.pending()
+            if self.stage == 'configured':
+                narrowed = await self.precision_findings()
+                if narrowed:
+                    result['narrowed_outputs'] = narrowed
+                blocking = [n['field'] for n in narrowed if n['blocking']]
+                self.narrow_blocked |= {f.lower() for f in blocking}
+                if blocking:
+                    # The apply pinned the narrowed width; without a release the pinned ledger
+                    # refuses the very full-precision remap the instruction below asks for.
+                    await self.native('[lite::release_fields ' + atom(self.cell) + ' [list '
+                                      + ' '.join(atom(f) for f in blocking) + ']]')
+                if any(n['blocking'] for n in narrowed):
+                    # The write succeeded, so the agent must be stopped here: finish would
+                    # report a valid-looking configuration that computes the wrong bits.
+                    self.stage = 'ready'
+                    result.update(stage=self.stage, next_op='select',
+                                  instruction='The task asks for an exact / LSB-aligned result, which a narrowed output cannot give. '
+                                              'Select full precision for the output named in narrowed_outputs, apply again, and '
+                                              'tell the user which low bits the RTL must take.')
             if self.derived_enables:
                 result['derived_enables'] = self.derived_enables
             if dependency_repairs:
@@ -4605,18 +5012,30 @@ class StructuredSession:
                     stage='literal_review', unaccounted_literals=unaccounted,
                     next_op='select|finish',
                     instruction='These values from the original task do not appear in the saved configuration. For each one, either select and apply a setting that realizes it, or call finish with "context": {"<literal>": "<why it is not a setting>"}. One review round only.')
-            context = request.get('context') if self.literal_reviewed else {}
+            context = request.get('context')
             context = context if isinstance(context, dict) else {}
-            declared = {text: context[text].strip() for text in unaccounted
-                        if text in context and isinstance(context[text], str) and context[text].strip()}
+            reason = lambda text: context[text].strip() if isinstance(context.get(text), str) else ''
+            declared = ({text: reason(text) for text in unaccounted if reason(text)}
+                        if self.literal_reviewed else {})
             uncovered = [text for text in unaccounted if text not in declared]
             # Saving ends this cell, not the session: the next prompt begins the next cell in the
             # same Vivado. Vivado is stopped only when the user is done (vivado_stop).
             closed, preserved = False, True
             self.stage = 'finished'
-            gaps = self.coverage_findings()
+            # A value the text states but no setting holds (the "37-bit" slice of a 38-bit
+            # full-precision P) cannot be fixed by covers, which must quote the selected value.
+            # Like a literal-review literal, it is declared with a reason and reported as such.
+            gaps, declared_gaps = [], []
+            for gap in self.coverage_findings():
+                missing = gap.get('missing_values', []) if isinstance(gap, dict) else []
+                if missing and all(reason(v) for v in missing):
+                    declared_gaps.append(dict(requirement_id=gap['requirement_id'], text=gap.get('text', ''),
+                                              declared={v: reason(v) for v in missing}))
+                else:
+                    gaps.append(gap)
             literal_gaps = ['literal not realized: ' + text for text in uncovered]
-            gaps = list(gaps) + literal_gaps
+            narrowed = await self.precision_findings()
+            gaps = list(gaps) + literal_gaps + ['precision lost: ' + n['message'] for n in narrowed if n['blocking']]
             self.final_reply = dict(stage=self.stage, full=(closed or preserved) and reply.startswith('DONE:COVERAGE:FULL') and not self.pending() and not gaps and verified['available'] and all(f['passed'] for f in verified.get('fields', [])), native_receipt=reply[:1100], session_closed=closed,
                         session_preserved=preserved,
                         coverage_scope='pinned_selected_ledger_only', requires_original_task_check=True,
@@ -4636,10 +5055,16 @@ class StructuredSession:
                                                'otherwise report partial or negative.')
             if gaps:
                 self.final_reply['coverage_gaps'] = gaps
+            if declared_gaps:
+                self.final_reply['declared_coverage'] = declared_gaps
+            if narrowed:
+                self.final_reply['narrowed_outputs'] = narrowed
             if self.pending():
                 self.final_reply['unapplied_requirements'] = self.pending()
             if getattr(self, 'part_change', None):
                 self.final_reply['part_change'] = self.part_change
+            if getattr(self, 'part_migration', None):
+                self.final_reply['part_migration'] = self.part_migration
             if self.waived:
                 self.final_reply['waived_requirements'] = [dict(requirement_id=k, text=self.requirements[k], reason=v) for k, v in self.waived.items()]
             if self.derived_enables:

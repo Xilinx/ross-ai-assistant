@@ -54,14 +54,16 @@ Enable NoC write timeouts on the NMUs (a short timebase), then re-run the NoC
 scan and root-cause the resulting timeout error.
 ```
 
-The skill enables timeout detection via `sysdbg_noc_timeout` (e.g. `set` a short
-timebase index on the NMU sites). Once enabled, the outstanding write exceeds the
-timeout window and the NMU latches `REG_ISR.timeout_wr`. A second
-`sysdbg_noc analyze` then reports exactly one timeout finding.
+The skill enables timeout detection via `sysdbg_noc_timeout` (`set` the shortest
+listed timebase on the NMU sites) and checks that every write verified. It does
+not reset or reprogram the device, because that would clear the setting. Once
+enabled, the outstanding write exceeds the timeout window and the NMU latches
+`REG_ISR.timeout_wr`. A second `sysdbg_noc analyze` then reports exactly one
+timeout finding.
 
-> **Note — NPI register lock.** On some setups the NMU timeout control registers
-> are NPI-locked, so the first `sysdbg_noc_timeout set` writes do not verify
-> (the written value differs from the read-back). The workaround is to unlock each
-> NMU by writing the key `0xF9E8D7C6` to `<nmu_base> + 0xC` before re-issuing the
-> `set`. The `hw-noc-debug` skill applies this unlock when it detects unverified
-> timeout writes.
+> **Note: register lock.** The NMU timeout registers are locked after boot.
+> `sysdbg_noc_timeout` unlocks them, writes, and re-locks them itself
+> (current chipscope-mcp releases). With an older release the writes do not
+> verify (the read-back keeps the old value).
+> The skill then stops, reports the unverified writes, and asks you to update
+> chipscope-mcp.

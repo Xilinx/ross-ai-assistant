@@ -2652,6 +2652,32 @@ proc _relative_path {base target} {
 # Handles: multiple children per parent, multiple nesting levels, BDC variants
 # (CONFIG.LIST_SYNTH_BD may contain multiple comma-separated BD names)
 #══════════════════════════════════════════════════════════════════════════════
+proc _bd_file_container_refs {bd_name bd_names_list} {
+    # Fallback for the live query below: the BDC children a BD names in the
+    # ACTIVE_SYNTH_BD / LIST_SYNTH_BD values saved in its own .bd file. The live
+    # query returns nothing, or throws, when the session's BD state is stale
+    # (e.g. an export re-run in a reused Vivado session); the parent would then
+    # be sourced before its child and the rebuild fails with BD 41-2550.
+    set bd_file [get_files -quiet ${bd_name}.bd]
+    if {$bd_file eq "" || [catch {
+        set fh [open [lindex $bd_file 0] r]
+        set txt [read $fh]
+        close $fh
+    }]} {
+        return {}
+    }
+    set refs {}
+    foreach {- val} [regexp -all -inline {"(?:ACTIVE|LIST)_SYNTH_BD"\s*:\s*\{\s*"value"\s*:\s*"([^"]*)"} $txt] {
+        foreach entry [split [string map {"," " "} $val]] {
+            set child [file rootname [string trim $entry]]
+            if {$child ne "" && $child ne $bd_name && $child in $bd_names_list && $child ni $refs} {
+                lappend refs $child
+            }
+        }
+    }
+    return $refs
+}
+
 proc _build_bd_dependency_order {bd_names_list} {
     if {[llength $bd_names_list] <= 1} {
         return $bd_names_list
@@ -2703,6 +2729,15 @@ proc _build_bd_dependency_order {bd_names_list} {
             }
         } err]} {
             puts "  Warning: Could not analyze BDC dependencies for $bd_name: $err"
+        }
+    }
+
+    # Add children named in each BD's saved file that the live query missed
+    foreach bd_name $bd_names_list {
+        foreach child_name [_bd_file_container_refs $bd_name $bd_names_list] {
+            if {$child_name ni [dict get $children $bd_name]} {
+                dict lappend children $bd_name $child_name
+            }
         }
     }
 

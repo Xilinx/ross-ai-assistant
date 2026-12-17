@@ -49,8 +49,8 @@ If you plan to use ChipScope for Versal hardware debug, verify the binary is wor
 | Check | How to Verify |
 |-------|--------------|
 | Binary extracted | Check the file exists: `ls ~/chipscope-mcp/chipscope-mcp-onefile-lin64/chipscope-mcp` (Linux) or check your chosen install directory (Windows) |
-| Binary responds | Run: `./chipscope-mcp version` — should print the version number |
-| Preflight passes | Run: `./chipscope-mcp doctor --dry-run --dir /path/to/workspace` — exit code 0 means ready |
+| Binary responds | From the extracted folder, run `.\chipscope-mcp.exe version` (Windows PowerShell) or `./chipscope-mcp version` (Linux) — should print the version number |
+| Preflight passes | From the extracted folder, run `.\chipscope-mcp.exe doctor --dry-run --dir C:\path\to\workspace` (Windows PowerShell) or `./chipscope-mcp doctor --dry-run --dir /path/to/workspace` (Linux) — exit code 0 means ready |
 | Client configured | For VS Code/Cursor: check `.vscode/mcp.json` or `.cursor/mcp.json` contains a `chipscope` entry. For Claude Code: run `claude mcp list` and look for `chipscope` |
 
 ---
@@ -75,7 +75,8 @@ Your AI client needs a config file that tells it where to find the MCP server. C
     ```
 
     !!! tip
-        If you installed the **VSIX extension**, this config is created automatically — no manual setup needed.
+        If you installed the **VSIX extension**, the Vivado MCP entry is created automatically. Other MCP servers,
+        such as ChipScope, PDM, XSDB, or the Simulink Agentic Toolkit, still need their own entries.
 
 === "Cursor"
 

@@ -20,7 +20,7 @@ def main() -> int:
         print(json.dumps(asdict(info), indent=2, ensure_ascii=False))
     else:
         print(
-            f"Error: No Vitis component found at '{component_location}'",
+            f"Error: No Vitis HLS component found at '{component_location}'",
             file=sys.stderr,
         )
     return 0

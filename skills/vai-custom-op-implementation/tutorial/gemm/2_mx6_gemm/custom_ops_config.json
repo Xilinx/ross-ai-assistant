@@ -1,0 +1,7 @@
+{
+	"mydomain.gemm13": {
+		"inputs": 2,
+		"outputs": 1,
+		"custom_ops_patterns": {"post_frontend_mlir": ["custom_op_gemm13/gemm13_match.pdll"]}
+	}
+}

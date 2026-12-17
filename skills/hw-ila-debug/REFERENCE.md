@@ -493,7 +493,7 @@ rule here — treat it as an open question if it resurfaces, not as
 | `read_hw_ila_data <file>` | Load previously saved .ila file |
 | `list_hw_samples $probe` | List sample values for a probe |
 | `create_hw_probe -map {...} <name> $ila` | Create custom probe from physical bits |
-| `reset_hw_ila $ila` | Reset all CONTROL properties to defaults |
+| `reset_hw_ila $ila` | Reset the CONTROL properties and, by default, every probe's trigger and capture compare value (`-reset_compare_values false` keeps the compare values) |
 
 `$ila_data` is the object returned by the single `upload_hw_ila_data` after the capture. Do not upload again: a second upload can return an empty string, and `write_hw_ila_data` then writes `current_hw_ila_data`, which may be a different ILA or an older capture. An empty result means the capture failed. Add `-force` to overwrite an existing file.
 

@@ -1,27 +1,21 @@
 ---
-name: report
+name: vss-sim-report
 description: >
   Classifies and reports the VSS simulation outcome (PASS / FAIL / TIMEOUT /
   INCOMPLETE / ERROR / NO-GO) and lists reference files for inspection. Consumes WORK_DIR,
   COMPILED_OUT_DIRECTORY, and the XSim simulate console output.
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # VSS Simulation Report
 
 You **classify the simulation outcome and print the result summary**.
 
-**When this stage runs.** **Every time the flow ends**, whatever stopped it: the simulation
-finished; compile, elaborate or simulate failed (status FAIL; `Compare` is SKIPPED); or the flow
-stopped **before** STEP 6 — a failed input check or a DRC NO-GO (status **NO-GO**), or a failure in
-the import, script-generation, c_rts or environment stages (status **ERROR**). A stop before
-STEP 6 is also reported in chat per [../rules.md](../rules.md) (issue / reason / suggestions),
-and the report file records it too, so that a report left from an earlier run never stays as
-the latest result.
-
-If `COMPILED_OUT_DIRECTORY` was never captured, or does not exist, there is nowhere to write the
-file: report in chat only and say why.
+**When this stage runs.** At every flow end, including stops before STEP 6 (`SKILL.md` STEP 8),
+so a report left from an earlier run never stays as the latest result. A stop before STEP 6 is
+also reported in chat per [../rules.md](../rules.md). If `COMPILED_OUT_DIRECTORY` was never
+captured, or does not exist, there is nowhere to write the file: report in chat only and say why.
 
 ## Inputs
 
@@ -51,9 +45,8 @@ classify a run as PASS on exit codes alone.
   failing stage in `Detail`. If the simulation did not run (compile or elaborate
   failed), write `not run` for `Sim time`, `Wallclock` and `Throughput`, and omit
   the output and VCD entries from the reference files. Warnings are not failures:
-  report their count in `Detail` if it is large. For example, a questa run printed
-  about 17,000 `vsim-4025` warnings about the AIE model's SystemC ports and exports,
-  with no errors, and was a PASS.
+  report their count in `Detail` if it is large (for example questa's `vsim-4025`
+  warnings about the AIE model's SystemC ports).
 - **TIMEOUT**: the run stalled and the user stopped it. The last progress line in `simulate.log`
   is `Waiting for core(s) of graph <graph> to finish execution ...`, the log stopped growing, and
   `core(s) are done executing` is missing. Hang detection is disabled in this flow (the log

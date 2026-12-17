@@ -1,0 +1,13 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that turns a stock ONNX Mul into the `mydomain.mymul` custom op,
+// implemented by the tiling script and kernel of custom_mul.yaml.
+#include "shared/custom_ops.pdll"
+
+Pattern match_mul with benefit(0) {
+    let mul = op<onnx.Mul>(a: Value<aType: Type>, b: Value<bType: Type>) -> (outType: Type);
+    isTopLevel(mul);
+    // This creates the `mydomain.mymul` custom op, implemented by the op
+    // YAML given as the last argument.
+    replace mul with createPythonCustomOp(mul, (a, b), "mydomain.mymul", "custom_mul.yaml");
+}

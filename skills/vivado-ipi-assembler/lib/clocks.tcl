@@ -307,8 +307,11 @@ proc ipiasm::clock_fingerprint {out spec {vlnvs {}}} {
 }
 
 # The one driver of a clock or reset input, as an absolute path; errors when it has none or several.
+# A path that is itself a driver (a clock generator's output) is its own driver: Sonnet plans named
+# generator outputs as contract subjects and were refused with "has no driver" on correct wiring.
 proc ipiasm::_input_driver {path} {
     set pin [ipiasm::feasibility::endpoint $path]
+    if {[ipiasm::feasibility::is_driver $pin]} {return /[string trimleft $pin /]}
     set drivers {}
     foreach peer [find_bd_objs -relation connected_to -thru_hier $pin] {
         if {[ipiasm::feasibility::is_driver $peer]} {lappend drivers /[string trimleft $peer /]}
@@ -473,7 +476,27 @@ proc ipiasm::_clock_requirements_weakened {old new} {
             return "clock $id: tolerance_hz [dict get $check tolerance_hz] -> [dict get $other tolerance_hz]"
         }
     }
-    if {[dict get $old resets] ne [dict get $new resets]} {return "reset domains differ"}
+    # Reset sinks are measured from the live wiring, so a replay after more of the design is
+    # wired finds more of them: added sinks or domains strengthen the contract. Only a lost
+    # domain, a lost sink or a changed field weakens it (a Sonnet run cleared the registry by
+    # hand to get past an exact comparison here).
+    set later [dict create]
+    foreach reset [dict get $new resets] {dict set later [dict get $reset cell] $reset}
+    foreach reset [dict get $old resets] {
+        set cell [dict get $reset cell]
+        if {![dict exists $later $cell]} {return "reset domains differ: $cell dropped"}
+        set other [dict get $later $cell]
+        if {[lsort [dict keys $reset]] ne [lsort [dict keys $other]]} {return "reset domains differ: $cell fields"}
+        foreach field [dict keys $reset] {
+            if {$field eq "sinks"} {
+                foreach sink [dict get $reset sinks] {
+                    if {$sink ni [dict get $other sinks]} {return "reset domains differ: $cell lost sink {$sink}"}
+                }
+            } elseif {[dict get $reset $field] ne [dict get $other $field]} {
+                return "reset domains differ: $cell $field"
+            }
+        }
+    }
     if {[dict get $old context] ne [dict get $new context]} {return "design context differs"}
     return ""
 }
@@ -590,6 +613,17 @@ proc ipiasm::preflight_clock_plan {checks resets} {
             lappend defects "clock $id: driver reports ${actual}Hz, contract expects\
                 [dict get $check expected]Hz +/-${tolerance} (delta [expr {$actual - [dict get $check expected]}])"
         } else {
+            if {[dict exists $check reference] && [dict exists $check reference_hz] && [dict exists $check input]} {
+                set ref [ipiasm::_probe ipiasm::feasibility::endpoint [dict get $check reference]]
+                set ref_hz [ipiasm::_probe ipiasm::feasibility::freq_hz $ref]
+                if {$ref eq "" || $ref_hz eq ""} {incr pending; continue}
+                set input [ipiasm::_probe ipiasm::feasibility::endpoint [dict get $check input]]
+                set allowed [expr {$input eq $pin && $ref eq $pin ? $tolerance : 0}]
+                if {abs($ref_hz - [dict get $check reference_hz]) > $allowed} {
+                    lappend defects "clock $id: reference $ref reports ${ref_hz}Hz, contract expects [dict get $check reference_hz]Hz +/-$allowed"
+                    continue
+                }
+            }
             incr proven
         }
     }

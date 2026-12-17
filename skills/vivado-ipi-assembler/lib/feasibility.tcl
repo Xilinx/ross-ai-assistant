@@ -196,8 +196,11 @@ proc ::ipiasm::check_feasibility {checks phase sources expected_fingerprint} {
                         set tolerance [ipiasm::feasibility::uint [dict get $check tolerance_hz]]
                         if {$wanted == 0} {error "$id expected frequency must be positive"}
                         if {$tolerance >= $wanted} {error "$id tolerance permits zero frequency"}
+                        set driver [ipiasm::feasibility::endpoint [dict get $check driver]]
+                        set direct [expr {$driver eq [ipiasm::feasibility::endpoint [dict get $check input]]
+                            && $driver eq [ipiasm::feasibility::endpoint [dict get $check reference]]}]
                         foreach {sink source expected_hz allowed_delta} [list \
-                            [dict get $check input] [dict get $check reference] [dict get $check reference_hz] 0 \
+                            [dict get $check input] [dict get $check reference] [dict get $check reference_hz] [expr {$direct ? $tolerance : 0}] \
                             $subject [dict get $check driver] $wanted $tolerance] {
                             foreach path [list $sink $source] {
                                 set pin [ipiasm::feasibility::endpoint $path]
@@ -206,7 +209,7 @@ proc ::ipiasm::check_feasibility {checks phase sources expected_fingerprint} {
                             set sink_pin [ipiasm::feasibility::endpoint $sink]
                             set source_pin [ipiasm::feasibility::endpoint $source]
                             if {![ipiasm::feasibility::is_driver $source_pin]} {error "$id clock source is not an output"}
-                            if {$sink ne $source} {
+                            if {$sink_pin ne $source_pin} {
                                 ipiasm::feasibility::connected $sink $source
                             }
                             set expected_hz [ipiasm::feasibility::uint $expected_hz]

@@ -6,7 +6,7 @@ argument-hint: <matlab-file.m> [part=<fpga-part>] [clock=<ns>] [throughput=<targ
 metadata:
   stage: beta
   author: "Sai Akhil Ayyagari"
-  version: "1.0.0"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -50,7 +50,7 @@ After `./reference/setup.md` returns, the following env vars are guaranteed to b
 | `$OPENCV_LIB`    | `./reference/setup.md` Step 4| g++ `-L` flag for testbench compile       |
 | `$MATLAB_BIN`    | `./reference/setup.md` Step 5| Step 0 — running the user's `.m` files    |
 
-Downstream skills (`/hls-architect`, `/hls-optimize`, `/csim`, `/csynth`, `/cosim`) inherit
+Downstream skills (`/hls-architect`, `/hls-optimize`, `/hls-run-flow` for csim, csynth and cosim) inherit
 this environment — **never re-verify or re-source**.
 
 ### Capture pipeline parameters
@@ -262,10 +262,10 @@ fprintf('=== END RANGE INSTRUMENTATION ===\n');
 
 #### Type B — auto-generate instrumented sub-functions
 
-Use the two scripts shipped with this repo under `./hls-scripts/`:
+Use the two scripts shipped with this skill in its `hls-scripts/` folder. The path is relative to this skill's directory (where this SKILL.md is), not to the design directory you work in:
 
 ```bash
-SCRIPTS_DIR="./hls-scripts"
+SCRIPTS_DIR="<this skill's directory>/hls-scripts"   # e.g. .claude/skills/hls-matlab-to-cpp/hls-scripts
 ```
 
 Both `gen_all_instr.py` and `gen_matlab_instr.py` ship with the repo — no external download required.
@@ -353,7 +353,7 @@ add; recursion accumulates error across iterations. Only running it measures the
 
 ```bash
 # one file per design function; qF is a runtime argument, so one file serves the whole sweep
-python hls-scripts/gen_matlab_instr.py <src>.m <src>_q.m <prefix> --quantize
+python3 $SCRIPTS_DIR/gen_matlab_instr.py <src>.m <src>_q.m <prefix> --quantize
 ```
 
 This emits `<func>_q(..., qF)` with `x = q_(x, qF);` after every fractional assignment,

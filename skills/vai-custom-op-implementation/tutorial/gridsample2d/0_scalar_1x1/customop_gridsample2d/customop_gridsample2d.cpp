@@ -1,4 +1,5 @@
-// Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 /*
  *
  * Non-vectorized scalar 1x1 gridsample2d kernel (legacy math).

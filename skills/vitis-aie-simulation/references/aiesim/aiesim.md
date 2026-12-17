@@ -5,7 +5,7 @@ description: >
   watching for hangs. Consumes WORK_DIR and INPUT_DIR. Produces the sim console
   output and AIESimulator.log.
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
 ---
 
 # AIE Simulate Agent
@@ -32,16 +32,12 @@ the user.** It **must be set in the SAME shell process that runs aiesimulator**
 (env vars do not carry across separate command invocations).
 
 Use the syntax of the shell that actually executes the launch command (below): `export` in
-bash / sh / zsh (what automated/tool execution uses), `setenv` in tcsh / csh.
+bash / sh / zsh (what tool execution usually uses), `setenv` in tcsh / csh. The wrong one fails
+(`setenv: command not found`, exit 127, in bash/sh/zsh) and leaves the variable unset, so the
+trace is not enabled.
 
-> **Pitfall:** `setenv` is a tcsh builtin — it **silently fails in bash/sh**
-> (leaves the variable unset), so the trace is not enabled and no `aie_log/`
-> appears. When running the launch programmatically (bash), use `export`.
-> To verify, run `export ENABLE_AIE_DBG_TRACE=true; echo $ENABLE_AIE_DBG_TRACE` (should
-> print `true`) in the same command as aiesimulator.
-
-This is a default, not an option — no prompting. With it set, the run creates an
-**`aie_log/`** folder at the launch path (the directory aiesimulator is launched from).
+With it set, the run creates an **`aie_log/`** folder at the launch path (the directory
+aiesimulator is launched from).
 
 ### The default command
 
@@ -80,6 +76,9 @@ and semantics), **then ASK before adding it.** Do the lookup *before* proposing
 the switch — never propose a flag from memory and check the table afterward.
 
 - Never add one on your own initiative: propose the switch, say why, and wait for confirmation.
+- If the user cannot be asked, add nothing on your own: launch with the always-on defaults plus only the
+  switches the request names. Never add a switch just because it appears as an example in a table or
+  template.
 - Do not assume the run will hang and add `--hang-detect-time` (or any other diagnostic flag)
   up front — run the default command first, and propose diagnostic switches only after the
   results justify them. Add diagnostic switches **one at a time**, re-running between each.
@@ -101,6 +100,10 @@ combined." Then **ask them which one to use** before launching. If they pick `--
 `--online`. An `--online` run produces no VCD file and its run summary has no waveform entry; the
 report stage lists the online trace files instead.
 
+To also get a WDB, add `-wdb` (and `-text` for the event text file), for example
+`--online -text -wdb`, as separate arguments. Propose them only if the user asks for a trace, a
+waveform or a latency measurement, per the consult-then-ask rule.
+
 ### While it runs
 
 Print the full simulation output to the user as it runs.
@@ -119,9 +122,9 @@ result shows a code only when it is non-zero, and it is gone after the next comm
 
 > **Note — runtime and VCD size scale with design size.** A small graph finishes in
 > seconds, but a large design can take **hours**, and a VCD (when the user asked for `--dump-vcd`)
-> covers the whole run and can be very large (watch free space in `<launch-dir>`). A
+> covers the whole run, slows it down and can be very large (watch free space in `<launch-dir>`). A
 > long-running sim is not necessarily hung: confirm the stall markers below are in
-> `AIESimulator.log` first; a healthy big run keeps advancing sim time without them. Set
+> `AIESimulator.log` first. Set
 > expectations accordingly and do not kill a run just for being slow.
 
 > **Note — a run that cannot finish by itself.** The log shows `Set -1 iterations for the
@@ -136,16 +139,16 @@ result shows a code only when it is non-zero, and it is gone after the next comm
 > ends the run only after the full hang-detect window, which by default is long. The log
 > prints that window (`hang detection time of <N>ns`) only once the hang is detected. The
 > default launch prints no progress, so a quiet `AIESimulator.log` after `Waiting for core(s)…
-> to finish execution` is only a **possible** stall, not a confirmed hang: tell the user and
-> propose `--display-run-interval` (consult, then ask) to see whether simulation time
-> advances. Diagnose a hang only from the stall markers below; to get them sooner, propose a
-> re-run with a small `--hang-detect-time` (see below). A hang-detected run ends with the
+> to finish execution` is only a **possible** stall, not a confirmed hang: tell the user. Simulation time keeps
+> advancing in a stalled run until hang detection fires, so a time stamp does not show
+> progress. Diagnose a hang only from the stall markers below; to get them sooner, propose a
+> re-run with a small `--hang-detect-time` (for example `--hang-detect-time=100000`; see below). A hang-detected run ends with the
 > stall markers, a throughput table and exit code 0. In a terminal, one Ctrl+C stops a run
 > (exit code 143, no `Simulation Finished`); the output files written so far remain.
 
-> **Do not pipe the launch command through `tail`/`head`.** Those buffer and emit
-> nothing until the process exits, so you cannot see progress or detect a hang
-> live. aiesimulator already streams a live copy to **`AIESimulator.log`** (in
+> **Do not pipe the launch command through `tail`/`head`.** `tail` emits
+> nothing until the process exits, and `head` exits early and can stop the simulator, so you
+> cannot see progress or detect a hang live. aiesimulator already streams a live copy to **`AIESimulator.log`** (in
 > the launch directory) via `tee` — monitor that file for progress and for the
 > hang markers below, rather than relying on captured stdout.
 
@@ -184,9 +187,7 @@ more detail:
    - `--hang-detect-time=<ns>` — lower it to fail fast (see
      [aiesim-options.md](aiesim-options.md)).
    - `--simulation-cycle-timeout=<cycles>` — hard-stop after N cycles.
-2. **See where it stalls** (only if step 1 doesn't make it obvious):
-   `--display-run-interval=<ns>` to check whether sim time is still advancing.
-3. **Find the stuck core / deadlock** (only if still needed):
+2. **Find the stuck core / deadlock** (only if step 1 doesn't make it obvious):
    `--profile`, or `--dump-vcd=<name>` to inspect the stall in a waveform viewer.
 
 For example, a first bounded re-run is the default command plus `--hang-detect-time=10000`.

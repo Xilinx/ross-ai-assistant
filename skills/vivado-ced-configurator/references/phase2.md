@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Phase 2: settings inside the generated design
 
-Phase 2 runs the bundled IP-configuration engine (`engine/`) on cells that the example design created. Each assigned cell gets its own requirement ledger; IDs, candidates and replies follow that skill's `describe`/`select` contract. Read `engine/CONTRACT.md` for candidate fields such as `write_mode`, `enablement_controls`, vectors, nested dictionaries, `covers`, `unchanged_selections` and `value_mismatches`.
+Phase 2 runs the bundled IP-configuration engine (`engine/`) on cells that the example design created. Each assigned cell gets its own requirement ledger. Send only the ops and session steps in SKILL.md (steps 6-10); the IP configurator's documents in `engine/` describe a different op set and session rules and do not apply here. Candidate fields such as `write_mode`, `enablement_controls`, vectors, nested dictionaries, `covers`, `unchanged_selections` and `value_mismatches` come back in the server's replies, so read them there.
 
 ## What the server does
 

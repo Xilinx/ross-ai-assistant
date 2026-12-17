@@ -169,6 +169,38 @@ class PortWorkflowTests(unittest.IsolatedAsyncioTestCase):
         await self.s.request(dict(op='select', selections=[dict(requirement_id='r1', candidate_id=control['id'], value='true')]))
         self.assertFalse(self.s.pending())
 
+    async def test_customizer_failure_falls_back_to_measured_port_presence(self):
+        self.s.gating_receipt = 'GATES:UNAVAILABLE reason {METADATA_UNAVAILABLE:Cannot initialize customizer (may not support batch mode).}'
+        native = self.s.native;probes = []
+        async def fake(expression, prefix=''):
+            if expression.startswith('[lite::published_ports'):
+                return 'PORTS:OK matched 2 ports {CE CLK} more 0'
+            if expression.startswith('[get_property NAME [get_bd_pins'):
+                return 'A B CLK P'
+            if expression.startswith('[lite::port_effect'):
+                probes.append(expression)
+                return 'PORT_EFFECT:OK effects {CONFIG.has_ce CE CONFIG.has_cea1 {}}'
+            return await native(expression, prefix)
+        self.s.native = fake
+        async def rows():
+            return [dict(key='CONFIG.has_ce', type='bool', default='false'), dict(key='CONFIG.has_cea1', type='bool', default='false'),
+                    dict(key='CONFIG.a_width', type='long', default='18')]
+        self.s.api_rows = rows
+        self.s.properties.update(['CONFIG.has_ce', 'CONFIG.has_cea1'])
+        rows_out, context = await self.s.port_controls('clock enable CE port', [dict(key='CONFIG.A')])
+        self.assertEqual(context['status'], 'available')
+        self.assertEqual(context['scope'], 'live_port_presence')
+        self.assertIn('Cannot initialize customizer', context['native_unavailable'])
+        self.assertEqual(len(probes), 1)
+        self.assertNotIn('a_width', probes[0])
+        by_name = {p['name']: p for p in context['ports']}
+        self.assertEqual(by_name['CE']['parameters'], ['has_ce'])
+        self.assertEqual(by_name['CLK']['status'], 'present')
+        control = next(r for r in rows_out if r['key'] == 'CONFIG.has_ce')
+        self.assertEqual(control['dependency_ports'], ['CE'])
+        self.assertEqual(control['dependency_scope'], 'live_port_presence')
+        self.assertFalse(any(r['key'] == 'CONFIG.has_cea1' for r in rows_out))
+
     async def test_truncated_port_query_is_explicit(self):
         rows, context = await self.s.port_controls(' '.join('topic'+str(i) for i in range(20)), [dict(key='CONFIG.A')])
         summary = self.s.port_summary(context, [])

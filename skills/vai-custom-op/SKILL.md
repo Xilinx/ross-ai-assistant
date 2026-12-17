@@ -1,9 +1,11 @@
 ---
 name: vai-custom-op
 license: Apache-2.0 WITH LLVM-exception
-compatibility: Requires VitisAI 6.3+
+compatibility: Requires VitisAI 6.4+; requires skills vai-custom-op-planner, vai-custom-op-implementation,
+  vai-aie-kernel-development, vai-aie-compiler-optimizations, vai-perf-analysis
 metadata:
-  version: 6.3.0
+  author: VAIML team
+  version: "6.4.0"
   stage: beta
 description: Orchestrate multi-agent parallel development of multiple custom AIE operators
   for VAIML. Handles workspace partitioning, spawning worker agents, relaying insights
@@ -12,17 +14,21 @@ description: Orchestrate multi-agent parallel development of multiple custom AIE
   multi-agent custom op work, or when integrating multiple validated custom ops into
   a single model.
 ---
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
 
 # Custom Op Workflow Orchestrator
 
 ## Description
 
-Coordinates parallel development of multiple custom AIE operators by spawning
-worker agents, managing hermetic workspaces, and serializing the final
-integration into one model. Each worker uses the `vai-custom-op` skill for
-Phases 1-5; this orchestrator owns Phase 6 (stitching) and Phase 7
+Coordinates parallel development of multiple custom AIE operators by planning a decomposition that reduces data movement and promotes arithmetic intensity, spawning parallel worker agents for parallel implementation of custom ops, managing hermetic workspaces, and serializing the final integration into one model. Each worker uses the `vai-custom-op-implementation` skill for Phases 1-5; this orchestrator owns Phase 6 (stitching) and Phase 7
 (end-to-end verification).
+
+Existing custom ops written for an earlier Vitis AI release can also be updated
+to the current release: a worker does this with the `vai-custom-op-implementation`
+skill, which lists the authoring-interface changes between releases.
 
 ## Parse Arguments
 
@@ -46,6 +52,7 @@ Extract from `$ARGUMENTS`:
 | Role | Owns | Tools |
 |------|------|-------|
 | **Orchestrator** (you, the team lead) | Partition work, prepare hermetic workspaces, spawn workers, relay peer insights, gate integration, run Phases 6 and 7 serially. | `Task`/`Agent` tool to spawn workers; direct edits for integration. |
+| **Planner** | Operation decomposition. This agent looks at the problem at hand and finds the optimal way to implement custom ops. Optimal means high compute intensity and data locality. | `Agent` to spawn a planner agent
 | **Worker** (one per custom op) | Phases 1-5 inside its own hermetic workspace. Must prove BOTH successful compilation AND numeric accuracy before reporting back. | The `vai-custom-op-implementation` skill, scoped to a single `--nodes` set. |
 
 ## Workspace Layout
@@ -58,10 +65,11 @@ integration:
   <op_name_1>/          # worker 1 workspace (hermetic)
     <full_model>.onnx   # copy (or symlink) of the original model
     vitisai_config.json  # copy of the original config
-    ...                  # worker creates model_a.onnx, model_b.onnx,
+    ...                  # worker creates subgraph.onnx,
                          # custom_op_<name>/, reference_data/, etc.
   <op_name_2>/          # worker 2 workspace (hermetic)
     ...
+  PARTITION.md           # mandatory planner report (written before any worker)
   integration/           # reserved for orchestrator Phase 6-7
 ```
 
@@ -79,16 +87,13 @@ have been developed to help you in this task.
 
 
 1. **Partition the node list.** Perform model analysis using compilation logs
-   or `vai-perf-analysis` - if runtime data is present - to figure out the optimal
-   number of custom ops and which target nodes to include in one cluster.
-   Each cluster becomes one worker and a custom op.
+   and **mandatorily** invoke `vai-custom-op-planner`. Sometimes runtime data might
+   also be available and we can read it using `vai-perf-analysis` to help partitioning the graph.
+   Pass `--work-dir <parent_dir>` to the planner and do not continue to step 2 until `<parent_dir>/PARTITION.md` exists (re-invoke the planner if missing).
+   The planner's report is an intermediate result, not the final reply to the user. Always continue to step 2 unless explicitly instructed otherwise.
    1. **Sanity-check the high-level decomposition.** The orchestrator's
       job is to decide *how many* custom ops are worth building and
-      *which nodes* land in each cluster. Custom ops have hard buffer
-      limits (at most 2 inputs, 1 output -- see the `vai-custom-op-implementation` skill,
-      "Design Constraints"), but the worker can pack extras into IFM/WTS
-      via tiling and DMA, so a raw input/output count is **not** a strict
-      partitioning constraint. Use this step to catch decomposition-level
+      *which nodes* land in each cluster. Use this step to catch decomposition-level
       issues only:
       - The cluster is so large that it should clearly be **split into
         multiple custom ops** (e.g., distinct compute regions with little
@@ -97,19 +102,17 @@ have been developed to help you in this task.
       - The cluster is so trivial that it does **not warrant a custom op**
         at all (e.g., a single elementwise node already handled well by
         the default backend) and should be dropped.
-      - Topology issues that no amount of packing can fix: e.g., a node
-        in the middle of the cluster has an output consumed both inside
-        and outside the cluster in a way that would require duplicating
-        a large compute, or the cluster spans a control-flow boundary.
 
-      Per-op concerns -- exact IFM/WTS packing layout, multi-output
-      kernel concat + tiling split, attribute vs. `lp_params` choice --
+      Per-op concerns -- exact IFM/WTS packing layout, attribute vs.
+      `lp_params` choice --
       are deferred to the worker, which has full context on the kernel
       and tiling. Forward each surviving cluster to a worker as-is and
       let it negotiate the buffer constraints internally.
 2. **Prepare hermetic workspaces.** For each cluster, create
    `<parent_dir>/<op_name>/` and copy (or symlink) the original model and
-   `vitisai_config.json` into it.
+   `vitisai_config.json` into it. If the user provided input data (an
+   `inputs.npz` next to the model, or a path in the request), copy it into each
+   workspace.
 3. **Spawn workers in parallel.** Use the `Agent` tool to spawn one subagent
    per custom op **simultaneously** (all Agent calls in a single message).
    Each worker's prompt MUST instruct it to invoke the `/vai-custom-op-implementation` skill
@@ -133,12 +136,17 @@ have been developed to help you in this task.
    board-based measurement with /vai-perf-analysis when a board is
    reachable) is part of the skill's own contract and is mandatory.
    Apply techniques from BOTH /vai-aie-kernel-development AND
-   /vai-aie-compiler-oriented-optimizations. Do NOT attempt Phase 6 or 7;
+   /vai-aie-compiler-optimizations. Do NOT attempt Phase 6 or 7;
    those are owned by the orchestrator.
 
+   User input data: <path inside the workspace, or "none">.
+
+   Planner decisions (binding): <for each inter-phase tensor: name, L2 or L3, bytes per stamp>.
+   Keep every L2 tensor in L2 or promote to L1 if performance improves. Only demote L1->L2 or L2->L3 after a measured blocker (compile error, L1/L2 capacity, or a board run showing L3 is faster) and report it in plan_deviations.
+
    When done, report back with: status, op_name, working_dir, yaml_path,
-   compile_verdict, numeric_verdict, optimization_verdict, and any
-   peer_insights.
+   compile_verdict, numeric_verdict, optimization_verdict, plan_deviations,
+   and any peer_insights.
    ```
 
    **IMPORTANT:** Launch ALL workers in a single message with multiple
@@ -152,15 +160,12 @@ have been developed to help you in this task.
    **before** integrating its op:
    - Phase 3: `"Compilation successful"` AND non-empty
      `<model_stem>/cache/vaiml_par_0/0/backend/gen_tg_adf/`
-   - Phase 4b: `compare_npy.py` returns `SUCCESS`
+   - Phase 4c: `compare_npy.py` returns `SUCCESS`
    If either check fails, ask the worker to iterate, reassign the op, or drop
    it from the integration batch. **Never integrate an unverified custom op.**
-6. **Serialize Phases 6 and 7.** For each validated custom op in turn:
-   - Stitch it into the current integrated model (Phase 6b of `vai-custom-op-implementation` skill).
-   - Add its `custom_ops` entry to `integration/vitisai_config.json` (Phase 6c)
-     with `op_config` pointing at the worker's YAML (absolute path).
-   - Recompile to confirm the incremental integration still succeeds.
-   After all ops are integrated, run Phase 7 **once** on the final model.
+6. **Incrementally integrate the developed custom ops.** Custom ops are developed
+   individually. Integrate them one by one to the original model, and make sure
+   that the model after each integration still successfully compiles.
 
 ## Worker Contract
 
@@ -174,14 +179,14 @@ Each worker agent MUST:
   - `status`: `READY_FOR_INTEGRATION` or `FAILED`
   - `op_name` and `working_dir` (absolute path)
   - `yaml_path`: absolute path to `custom_op_<name>/<name>.yaml`
-    (needed by the orchestrator for Phase 6c)
+    (needed by the orchestrator for Phase 6b)
   - `compile_verdict`: success/failure plus `gen_tg_adf/` non-empty check
   - `numeric_verdict`: `compare_npy.py` max abs diff, mean abs diff, and
     SUCCESS/ERROR
   - `optimization_verdict`: which Phase 5 optimizations were applied,
     drawn from BOTH /vai-aie-kernel-development (vectorization at minimum,
     NOINLINE core pattern, loop splitting, etc.) AND
-    /vai-aie-compiler-oriented-optimizations (restrict pointers, DM bank
+    /vai-aie-compiler-optimizations (restrict pointers, DM bank
     annotations, loop pragmas / hints, software pipelining, vector
     alignment, etc.); the Phase-4 re-validation result after each;
     board-measurement results from /vai-perf-analysis (per-op time,
@@ -194,6 +199,8 @@ Each worker agent MUST:
 
 ## Blocking Requirements
 
+- **BLOCKING:** No worker may be spawned before the planner has written
+  `<parent_dir>/PARTITION.md`.
 - **BLOCKING:** A custom op must pass BOTH the compilation and the numeric
   accuracy checks before being integrated. No exceptions.
 - **BLOCKING:** Phase 6 (stitch + `vitisai_config.json` edits) and Phase 7
@@ -206,16 +213,12 @@ Each worker agent MUST:
 
 ## Integration Phase (Orchestrator Only)
 
-### Phase 6: Model Re-integration (Serial)
+### Phase 6: Integrate the custom ops into the model
 
-For each validated custom op, in order:
-
-1. **Stitch** the custom op into the current integrated model using
-   `onnx_stitch.py` from the `vai-custom-op-implementation` skill's scripts directory.
-2. **Update** `integration/vitisai_config.json` to add the `custom_ops` entry
-   with `op_config` pointing to the worker's YAML (absolute path).
-3. **Recompile** the integrated model to confirm the incremental integration
-   succeeds before adding the next custom op.
+For each validated custom op:
+   - Integrate its custom op into the full model (add its PDLL pattern, stitch it if it was necessary),
+   - Recompile the original full model to confirm the incremental integration still succeeds.
+After all ops are integrated, run Phase 7 **once** on the final model.
 
 ### Phase 7: End-to-End Verification (Once)
 
@@ -223,8 +226,9 @@ After all custom ops are integrated:
 
 1. Compile the final integrated model.
 2. Generate full-model CPU reference data.
-3. Run x86sim on the integrated model.
-4. Compare x86sim outputs against CPU reference.
+3. Run the integrated model on the board; use x86sim only if no board is
+   available (x86sim is slow on full models with many layers).
+4. Compare the outputs against CPU reference.
 
 This phase is **mandatory**. At minimum, the integrated model must compile
 successfully.
@@ -250,7 +254,7 @@ structure:
 - **Status**: READY_FOR_INTEGRATION | FAILED
 - **Compilation**: success/failure
 - **Numeric accuracy**: max abs diff, mean abs diff, SUCCESS/ERROR
-- **Tiling strategy**: <Tiling_4x4 / Tiling_1x1, tile size, distribution>
+- **Tiling strategy**: <overlay, tile size, distribution>
 - **Working directory**: <absolute path>
 - **Issues encountered**: <brief description of failures and how they were resolved>
 
@@ -261,6 +265,7 @@ structure:
 - **Integrated model**: <path to final model>
 - **Integration compilation**: success/failure
 - **End-to-end numeric accuracy**: max abs diff, mean abs diff (if run)
+- **Flags or configuration changed, if any**: <setting: before -> after, and why>, or none
 
 ## Performance
 - **Compilation time**: <per-op and total>

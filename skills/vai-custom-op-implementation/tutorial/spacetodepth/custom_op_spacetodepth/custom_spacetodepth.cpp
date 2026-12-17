@@ -1,4 +1,5 @@
-// Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 /**
  * SpaceToDepth Custom Op Kernel (4x4 distributed, HC/8W8 vectorized output)
  *

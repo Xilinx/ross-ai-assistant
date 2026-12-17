@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Extract performance data from a VAIML run directory using the AI Analyzer SDK.
 
 Requires the product virtual environment to be sourced before running.
 
-Usage:
-    python3 ai_extract.py <run_dir> [--compact] [--query PAT] [--top N] [--human] [-o FILE]
+Usable both as a CLI tool and as a library.
 
-Examples:
+CLI usage:
+    python3 ai_extract.py <run_dir> [--compact] [--query PAT] [--top N]
+                          [--boundness] [--human] [-o FILE]
+
+CLI examples:
     # Human-readable full summary
     python3 ai_extract.py /path/to/run --compact --human
 
@@ -16,6 +20,9 @@ Examples:
 
     # Custom ops only
     python3 ai_extract.py /path/to/run --query "mydomain" --human
+
+    # Compute-bound or I/O-bound per layer (needs a control-instrumentation run)
+    python3 ai_extract.py /path/to/run --boundness --human
 
     # Human to terminal + JSON to file
     python3 ai_extract.py /path/to/run --compact --human -o /tmp/perf.json
@@ -27,13 +34,6 @@ import os
 import random
 import sys
 import traceback
-
-# Remove the script's own directory from sys.path to prevent any local
-# modules from shadowing real packages (e.g. pandas needs 'bottleneck').
-_script_dir = os.path.dirname(os.path.abspath(__file__))
-if _script_dir in sys.path:
-    sys.path.remove(_script_dir)
-
 
 # ---------------------------------------------------------------------------
 # SDK extraction
@@ -56,8 +56,27 @@ SUMMARY_FIELDS = [
 ]
 
 
+def resolve_run_dir(run_dir):
+    """Point at the merged report when the caller passed the capture directory.
+
+    The enhanced-profiling tables are only populated for
+    `analyze_multiple_runs/merged_results`, which `vaiprofile
+    --generate-profile-report` produces. Asking for them anywhere else returns
+    empty frames rather than an error, which reads as "no stalls" instead of
+    "wrong directory".
+    """
+    merged = os.path.join(run_dir, "analyze_multiple_runs", "merged_results")
+    if os.path.isdir(merged):
+        return merged
+    return run_dir
+
+
 def extract_performance_data(run_dir):
-    """Extract all available performance data from run_dir using dlanalyzer SDK."""
+    """Extract all available performance data from run_dir using dlanalyzer SDK.
+
+    Raises ImportError if the dlanalyzer SDK is not available, i.e. if the
+    product virtual environment is not sourced.
+    """
     from dlanalyzer import sdk
 
     result = {
@@ -229,6 +248,202 @@ def compact_output(data):
             "cpu_entries": len(td) - len(npu),
         }
     return compact
+
+
+# Report files `vaiprofile --generate-profile-report` writes into merged_results/.
+CAUSE_CSV = "model_performance_cause.csv"
+GIST_CSV = "model_performance_gist.csv"
+
+# Report column -> output key; the keys match the MCP tool get_compute_io_bound.
+CAUSE_COLUMNS = {
+    "AIE Layer ID": "layer_id",
+    "Kernels": "kernel",
+    "Boundness": "boundness",
+    "IFM/WTS": "limiting_tensor",
+    "Cause": "cause",
+    "% of Core Stalls over Total NPU Cycles": "core_stall_pct",
+}
+GIST_COLUMNS = {
+    "Layer Cycles": "layer_cycles",
+    "Compute Cycles": "compute_cycles",
+    "Core Stalls": "core_stalls",
+    "Memory Stalls": "memory_stalls",
+    "IFM Strv": "ifm_starvation",
+    "WTS Strv": "wts_starvation",
+}
+
+
+def _make_report(run_dir):
+    """Turn a raw board run into the profiling artifacts. None on success, else why.
+
+    A board run only drops dtrace dumps. Two host-side commands decode them,
+    and both write relative to the current directory, so cwd is set to run_dir.
+    """
+    import glob
+    import subprocess
+
+    def sh(cmd):
+        """Run it; return None on success or the last line of output on failure."""
+        p = subprocess.run(
+            cmd, cwd=run_dir, capture_output=True, text=True, check=False
+        )
+        if p.returncode == 0:
+            return None
+        tail = (p.stderr or p.stdout or "").strip().splitlines()
+        return f"{cmd[0]}: {tail[-1] if tail else 'failed'}"
+
+    zips = sorted(glob.glob(os.path.join(run_dir, "vai_profile*.zip")))
+    if not zips:
+        # Only proceed when control instrumentation actually ran. Both commands
+        # below MOVE files around, so on a run without dtrace dumps they cannot
+        # help and would reorganize the directory for nothing.
+        if not glob.glob(os.path.join(run_dir, "dtrace_dump_*")):
+            return "no dtrace_dump_* in this run: it was not instrumented"
+        err = sh(["vaiprofile-collect-data", run_dir])
+        if err:
+            return err
+        zips = sorted(glob.glob(os.path.join(run_dir, "vai_profile*.zip")))
+    if not zips:
+        return "vaiprofile-collect-data produced no vai_profile*.zip"
+    return sh(["vaiprofile", "--generate-profile-report", run_dir] + zips)
+
+
+def _find_report(run_dir):
+    """Directory holding the merged boundness report under run_dir, or None.
+
+    Usually <run_dir>/analyze_multiple_runs/merged_results; some capture
+    pipelines nest it one level deeper, so search for it.
+    """
+    import glob
+
+    hits = glob.glob(
+        os.path.join(glob.escape(run_dir), "**", "merged_results", CAUSE_CSV),
+        recursive=True,
+    )
+    return os.path.dirname(min(hits, key=len)) if hits else None
+
+
+def _number(text):
+    """int or float of a report cell; None when blank or not a number."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return int(value) if value.is_integer() else value
+
+
+def _read_report_csv(path, columns):
+    """Rows of a model_performance_*.csv, keyed by output name.
+
+    The header spans three rows (group, stamp, column name); data rows start
+    with the integer layer ID. A gist's "Total NPU Cycles" row is returned
+    under the None key.
+    """
+    import csv
+
+    with open(path, newline="") as f:
+        rows = list(csv.reader(f))
+    if len(rows) < 3:
+        return [], None
+    names = [
+        (low or top).strip() for top, low in zip(rows[0] + [""] * len(rows[2]), rows[2])
+    ]
+    index = {}
+    for i, name in enumerate(names):
+        if name in columns and columns[name] not in index:
+            index[columns[name]] = i  # first stamp when a column repeats
+    layers, total = [], None
+    for row in rows[3:]:
+        if not row or not row[0].strip():
+            continue
+        if row[0].strip() == "Total NPU Cycles":
+            total = (
+                _number(row[index["layer_cycles"]]) if "layer_cycles" in index else None
+            )
+            continue
+        if _number(row[0]) is None:
+            continue
+        rec = {}
+        for key, i in index.items():
+            cell = row[i].strip() if i < len(row) else ""
+            num = _number(cell)
+            rec[key] = num if num is not None else (cell or None)
+        layers.append(rec)
+    return layers, total
+
+
+def _count(layers, key):
+    counts = {}
+    for x in layers:
+        if x.get(key):
+            counts[x[key]] = counts.get(x[key], 0) + 1
+    return counts
+
+
+def _read_boundness(report_dir):
+    """Per-layer verdict from the cause report, joined with the gist cycles."""
+    layers, _ = _read_report_csv(os.path.join(report_dir, CAUSE_CSV), CAUSE_COLUMNS)
+    gist_path = os.path.join(report_dir, GIST_CSV)
+    total = None
+    if os.path.isfile(gist_path):
+        gist, total = _read_report_csv(
+            gist_path, {"AIE Layer ID": "layer_id", **GIST_COLUMNS}
+        )
+        by_id = {g["layer_id"]: g for g in gist}
+        for x in layers:
+            x.update(
+                {
+                    k: v
+                    for k, v in by_id.get(x["layer_id"], {}).items()
+                    if k != "layer_id"
+                }
+            )
+        if total is None:
+            total = sum(x.get("layer_cycles") or 0 for x in layers) or None
+    for x in layers:
+        if total and isinstance(x.get("layer_cycles"), (int, float)):
+            x["cycles_pct"] = round(100.0 * x["layer_cycles"] / total, 4)
+    return {
+        "report": report_dir,
+        "total_count": len(layers),
+        "boundness_counts": _count(layers, "boundness"),
+        "cause_counts": _count(layers, "cause"),
+        "limiting_tensor_counts": _count(layers, "limiting_tensor"),
+        "total_cycles": total,
+        "layers": layers,
+    }
+
+
+def boundness_data(run_dir):
+    """Per layer: compute-bound or I/O-bound, and therefore kernel or tiling.
+
+    Reads the report `vaiprofile --generate-profile-report` writes, generating
+    it first from the run's dtrace dumps when it is missing. Needs one board
+    run compiled with ai_analyzer_enhanced_profiling and run with
+    "aie_tile": "compute_io_bound".
+    """
+    out = {"run_dir": run_dir, "layers": []}
+    try:
+        report = _find_report(run_dir)
+        why = None
+        if report is None:
+            why = _make_report(run_dir)
+            report = _find_report(run_dir)
+        if report is None:
+            out["error"] = (
+                f"No {CAUSE_CSV} under {run_dir}: {why or 'vaiprofile wrote no report'}. "
+                "The run needs to be compiled with "
+                '"ai_analyzer_enhanced_profiling": ["control_instrumentation"] and '
+                'run on the board with "aie_tile": "compute_io_bound".'
+            )
+            return out
+        out = {"run_dir": run_dir, **_read_boundness(report)}
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {e}"
+        return out
+    if not out["layers"]:
+        out["error"] = f"{os.path.join(report, CAUSE_CSV)} lists no layers"
+    return out
 
 
 def query_data(data, query_filter):
@@ -524,11 +739,83 @@ def format_human_top(top_result):
 
 
 # ---------------------------------------------------------------------------
+# Selection / rendering (shared by the CLI and library callers)
+# ---------------------------------------------------------------------------
+
+DEFAULT_CLOCK_MHZ = 1800
+
+
+def clock_mhz_from(data, default=DEFAULT_CLOCK_MHZ):
+    """Return the clock reported in *data*, or *default* if it reports none."""
+    for s in data.get("performance_summary", []):
+        if s.get("clock_freq_mhz"):
+            return s["clock_freq_mhz"]
+    return default
+
+
+def build_output(data, top=None, query=None, compact=False, clock_mhz=None):
+    """Apply the CLI's view selection to *data* and return the chosen view.
+
+    The precedence is the CLI's: --top, then --query, then --compact, else the
+    full extraction. Exposed so a library caller gets the same shaping without
+    going through argparse.
+    """
+    if clock_mhz is None:
+        clock_mhz = clock_mhz_from(data)
+    if top is not None:
+        return top_n_data(data, top, clock_mhz)
+    if query:
+        return query_data(data, query)
+    if compact:
+        return compact_output(data)
+    return data
+
+
+def render_human(output, top=None, query=None, clock_mhz=DEFAULT_CLOCK_MHZ):
+    """Render *output* (from `build_output`) as text, matching --human.
+
+    Pass the same *top* / *query* used to build it so the right formatter runs.
+    """
+    if top is not None:
+        return format_human_top(output)
+    if query:
+        return format_human_query(output, clock_mhz)
+    return format_human_report(output)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 
-def main():
+def format_human_boundness(r):
+    if r.get("error"):
+        return f"{r['error']}\n"
+    L = [f"Boundness  ({r['report']})", ""]
+    L.append(
+        f"  {'layer':>5}  {'kernel':<34} {'bound':<8} {'tensor':<6} "
+        f"{'cycles':>10} {'%cycles':>8}  cause"
+    )
+    for x in r["layers"]:
+        cycles = x.get("layer_cycles")
+        pct = x.get("cycles_pct")
+        L.append(
+            f"  {x['layer_id']:>5}  {str(x.get('kernel', ''))[:34]:<34} "
+            f"{str(x.get('boundness', '')):<8} {str(x.get('limiting_tensor', '')):<6} "
+            f"{cycles if cycles is not None else '':>10} "
+            f"{f'{pct:.1f}' if pct is not None else '':>8}  {x.get('cause', '')}"
+        )
+    L.append("")
+    counts = ", ".join(f"{k}: {v}" for k, v in r["boundness_counts"].items())
+    L.append(
+        f"  {r['total_count']} layers ({counts}), {r['total_cycles']} total NPU cycles"
+    )
+    L.append("  Compute -> optimize the kernel.   I/O -> optimize the tiling.")
+    return "\n".join(L)
+
+
+def build_parser():
+    """Return the CLI parser, so callers can extend or introspect it."""
     parser = argparse.ArgumentParser(
         description="Extract VAIML performance data using AI Analyzer SDK",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -537,6 +824,7 @@ def main():
   %(prog)s /path/to/run --top 20 --human           Top 20 slowest nodes
   %(prog)s /path/to/run --query "mydomain" --human  Custom ops only
   %(prog)s /path/to/run --query "Conv" --human      Convolution layers
+  %(prog)s /path/to/run --boundness --human         Compute-bound vs I/O-bound, per layer
   %(prog)s /path/to/run --compact --human -o p.json  Human + JSON""",
     )
     parser.add_argument("run_dir", help="Directory with profiling outputs")
@@ -566,59 +854,82 @@ def main():
         help="Show top N slowest individual NPU nodes (must be a positive integer)",
     )
     parser.add_argument(
+        "--boundness",
+        action="store_true",
+        help="Per layer: compute-bound or I/O-bound (needs a control-instrumentation run)",
+    )
+    parser.add_argument(
         "--human",
         action="store_true",
         help="Human-readable output to stdout (combine with -o for JSON too)",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    """CLI entry point. ``argv`` defaults to ``sys.argv[1:]``.
+
+    Returns a process exit code instead of raising, so it can be called
+    in-process (tests, wrappers) as well as from ``__main__``.
+    """
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.top is not None and args.top <= 0:
         parser.error(f"--top must be a positive integer, got {args.top}")
 
     if not os.path.isdir(args.run_dir):
         print(f"Error: {args.run_dir} is not a directory", file=sys.stderr)
-        sys.exit(1)
+        return 1
+
+    if args.boundness:
+        result = boundness_data(args.run_dir)
+        if args.human:
+            print(format_human_boundness(result))
+        if args.output or not args.human:
+            text = json.dumps(result, indent=2, default=str)
+            if args.output:
+                with open(args.output, "w") as f:
+                    f.write(text)
+            else:
+                print(text)
+        return 1 if result.get("error") else 0
+
+    resolved = resolve_run_dir(args.run_dir)
+    if resolved != args.run_dir:
+        print(
+            f"Note: using {resolved} (the merged report under the directory given)",
+            file=sys.stderr,
+        )
 
     try:
-        data = extract_performance_data(args.run_dir)
+        data = extract_performance_data(resolved)
     except ImportError as e:
         print(
             f"Error: dlanalyzer SDK not available ({e}). "
             "Enable the Ryzen AI virtual environment first.",
             file=sys.stderr,
         )
-        sys.exit(1)
+        return 1
     except Exception as e:
         print(f"Error extracting performance data: {e}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
-        sys.exit(1)
+        return 1
 
-    # Determine clock freq
-    clock_mhz = 1800
-    for s in data.get("performance_summary", []):
-        if s.get("clock_freq_mhz"):
-            clock_mhz = s["clock_freq_mhz"]
-            break
-
-    # Build output
-    if args.top is not None:
-        output = top_n_data(data, args.top, clock_mhz)
-    elif args.query:
-        output = query_data(data, args.query)
-    elif args.compact:
-        output = compact_output(data)
-    else:
-        output = data
+    clock_mhz = clock_mhz_from(data)
+    output = build_output(
+        data,
+        top=args.top,
+        query=args.query,
+        compact=args.compact,
+        clock_mhz=clock_mhz,
+    )
 
     output_json = json.dumps(output, indent=2, default=str)
 
     if args.human:
-        if args.top is not None:
-            print(format_human_top(output))
-        elif args.query:
-            print(format_human_query(output, clock_mhz))
-        else:
-            print(format_human_report(output))
+        print(render_human(output, top=args.top, query=args.query, clock_mhz=clock_mhz))
         if args.output:
             with open(args.output, "w") as f:
                 f.write(output_json)
@@ -630,6 +941,8 @@ def main():
     else:
         print(output_json)
 
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

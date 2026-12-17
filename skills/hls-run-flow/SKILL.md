@@ -7,7 +7,7 @@ argument-hint: < hls config path $CONFIG >
 metadata:
   stage: beta
   author: "Huina Li, Alex Li"
-  version: "1.0.1"
+  version: "1.0.3"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -31,8 +31,8 @@ This skill runs one of the four HLS flows based on the keyword provided by the u
 
 1. **Locate the HLS config file (`$CONFIG`):**
    - If the user provides a config path explicitly, use it.
-   - Otherwise, search the workspace for a `.cfg` file (e.g., `hls_config.cfg`) and use the first one found.
-   - `$CONFIG` should be a path relative to the workspace root.
+   - Otherwise, search the workspace for a `.cfg` file containing an `[hls]` section (e.g., `hls_config.cfg`). If more than one is found, list them and ask the user which one to use.
+   - `$CONFIG` and `$WORK_DIR` are paths relative to the workspace root; run the commands from the workspace root.
 
 2. **Resolve `$WORK_DIR`:**
    - If the user provides `$WORK_DIR` explicitly, use it directly.
@@ -51,8 +51,8 @@ This skill runs one of the four HLS flows based on the keyword provided by the u
   4. If `csim.argv` exists and its value is non-empty, write the same value to `cosim.argv` in `$CONFIG`, save the file, and continue.
   5. If both are missing or empty, continue. (some HLS versions do not require `cosim.argv` to be set, so we allow it to be empty).
 
-- Before running **impl**, verify that cosim has already been executed by checking whether the cosim output directory (`$WORK_DIR/hls/sim/`) exists. If it does not exist, stop and inform the user:
-  > "C/RTL Co-Simulation (cosim) must be completed before running Implementation. Please run cosim first."
+- Before running **impl**, verify that csynth has already been executed by checking whether the csynth output directory (`$WORK_DIR/hls/syn/`) exists. If it does not exist, stop and inform the user:
+  > "C Synthesis (csynth) must be completed before running Implementation. Please run csynth first."
 
 If the user's input does not match any of the four keywords above, ask the user to clarify which flow they want to run.
 
@@ -61,6 +61,33 @@ If the user's input does not match any of the four keywords above, ask the user 
 - Detect whether the skill is running inside the **Vitis Unified IDE** by checking if the `runHlsActiveComponentByType` function is available in the current environment.
 - **If inside Vitis Unified IDE** (function is available): prefer calling `runHlsActiveComponentByType` directly.
 - **If outside Vitis Unified IDE** (e.g., plain terminal): fall back to the corresponding `bash` command.
+
+**Running a bash command (log file and waiting):**
+
+csynth, cosim and impl can run for many minutes. Do not stream the tool output into the conversation, and do not block
+in one tool call for more than about 4 minutes: after 5 minutes idle the model's prompt cache expires and the next
+step re-sends the whole conversation at full price. Run each flow like this (`$FLOW` is csim, csynth, cosim or impl):
+
+```bash
+LOG=${WORK_DIR}_$FLOW.log
+( <flow command> ; echo "rc=$?" ) > $LOG 2>&1 &
+```
+
+Then wait in steps of at most 4 minutes (if your shell tool has a timeout, set it above 4 minutes), repeating until
+the `rc=` line appears:
+
+```bash
+timeout 240 sh -c "until grep -q '^rc=' $LOG; do sleep 10; done"; tail -1 $LOG
+```
+
+When it is done, read only what you need from the log instead of the whole file:
+
+```bash
+grep -E 'ERROR|CRITICAL WARNING|Test (Passed|Failed)|\b(PASS|FAIL)\b' $LOG | head -20; tail -1 $LOG
+```
+
+For numbers (II, latency, resources, timing), use the report skills (`hls-synth-report`, `hls-cosim-report`,
+`hls-impl-report`) rather than reading the log or the full `.rpt` files.
 
 ## How to run
 

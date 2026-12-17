@@ -6,7 +6,7 @@ description: >
   board: dd into the OSPI image on vek385 / vrk160, or wic cp into the rootfs .wic boot
   partition on vck190 / vek280. Consumes QEMU_PREBUILT, PACKAGE_DIR, PLATFORM, YOCTO_ENV.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # HW Emulation (baremetal flow) — Stage the boot image
@@ -15,7 +15,7 @@ Uses: `QEMU_PREBUILT`, `PACKAGE_DIR` (its `.pdi`), `PLATFORM` (for the board), a
 on the SD boards only. Run from `COMPILED_OUT_DIRECTORY`. There is no rootfs app, no runner and
 no login: the ELF is already inside the `.pdi`.
 
-## STEP A — Copy the QEMU prebuilt
+## Part 1 (SKILL.md STEP 2) — Copy the QEMU prebuilt
 
 **Tell the user first.** This stage replaces `<COMPILED_OUT_DIRECTORY>/base_camp_images/`. If it
 already exists, say so before running the command: "`base_camp_images/` already exists in
@@ -31,7 +31,7 @@ cp -prf <QEMU_PREBUILT>/. base_camp_images/.
 The prebuilt names most images twice: a **dated file** and an **undated soft link** to it. The
 copy keeps both (`cp -p` keeps the links).
 
-## STEP B — Put the boot PDI into the board boot image
+## Part 2 (SKILL.md STEP 3) — Put the boot PDI into the board boot image
 
 **Update the dated files, not the links**, so every link that points at them sees the new
 content. The `.pdi` in `PACKAGE_DIR` (any file name; exactly one) replaces the contents of the

@@ -298,12 +298,31 @@ def structured_definitions(definitions, specs=None):
             'session_id': {'type': 'string'}, 'close_vivado': {'type': 'boolean', 'default': True}}, ['session_id'])}
     # start/execute tolerate extra upstream fields (session_type, vivado_path, capture_log, verbosity,
     # ...) that a harness preparing or reading a shared session sends; the relay forces headless IPI
-    # and builds its own commands, so they change nothing, and the agent-facing schema stays small.
+    # and builds its own commands, and start_arguments pins vivado_path, so the agent-facing schema
+    # stays small.
     open_ended = {'vivado_start', 'vivado_execute'}
     return [types.Tool(name=name, description=description,
             inputSchema={'type': 'object', 'properties': properties, 'required': required,
                          'additionalProperties': name in open_ended})
             for name, (description, properties, required) in specs.items()]
+
+
+def start_arguments(arguments, profile='legacy', start_env=None, vivado_path=None):
+    """The vivado_start arguments sent upstream for the caller's `arguments`.
+
+    The structured profile forces a headless IPI session. start_env is merged into the session env.
+    vivado_path (the VIVADO_PATH the guard was started with) replaces any vivado_path the caller
+    sent: a model once named a 2026.1 install the task never mentioned, and the CIPS IP it saved
+    was locked when the 2026.2 grader reopened the project. Without a pinned path the caller's
+    choice stands. Returns a new dict; `arguments` is not changed."""
+    arguments = dict(arguments)
+    if profile == 'structured':
+        arguments.update(gui_mode=False, session_type='ipi')
+    if start_env:
+        arguments['env'] = {**(arguments.get('env') or {}), **start_env}
+    if vivado_path:
+        arguments['vivado_path'] = vivado_path
+    return arguments
 
 
 async def serve(upstream_binary, evidence, database_config=None, profile='legacy',
@@ -342,10 +361,9 @@ async def serve(upstream_binary, evidence, database_config=None, profile='legacy
                             and not isinstance(arguments.get('command'), dict)
                             and not str(arguments.get('command', '')).lstrip().startswith('{')):
                         return error_result('STRUCTURED_PROFILE_REQUIRES_JSON', guard.evidence)
-                    if profile == 'structured' and name == 'vivado_start':
-                        arguments = dict(arguments, gui_mode=False, session_type='ipi')
-                    if start_env and name == 'vivado_start':
-                        arguments = dict(arguments, env={**(arguments.get('env') or {}), **start_env})
+                    if name == 'vivado_start':
+                        arguments = start_arguments(arguments, profile, start_env,
+                                                    os.environ.get('VIVADO_PATH'))
                     if name == 'vivado_stop' and arguments.get('session_id') in guard.closed:
                         return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(
                             dict(status='success', session_id=arguments['session_id'], message='Vivado was already closed by finish')))])

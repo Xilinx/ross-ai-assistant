@@ -69,7 +69,8 @@ One line = one PLIO beat. Values on a line are separated by spaces. A complex sa
   x86sim prints `x86simulator: Detected deadlock … (exhausted data file)`, still exits 0 and writes a
   truncated output. Always compare lengths (`plio.py compare` does).
 - Paths in `input_plio::create(..., "data/<port>.txt")` are relative to the run directory. Outputs go to
-  `x86simulator_output/data/<port>.txt` and `aiesimulator_output/data/<port>.txt`.
+  `x86simulator_output/data/<port>.txt` and `aiesimulator_output/data/<port>.txt`. To use data kept elsewhere, run from a
+  directory that holds `data/`, or use the simulators' input and output directory options (`--help` lists them).
 
 Output file differences:
 
@@ -116,8 +117,11 @@ count, and the max absolute error.
 | Integer with a shift, golden rounds differently / unknown mode | ≤ 1 LSB | `--abs-tol 1` |
 | float, AIE | relative 1e-5 | `--rel-tol 1e-5 --abs-tol 1e-6` |
 | float mul on AIE-ML (bfloat16 emulation) | relative 1e-5 (observed about 1e-7) | `--rel-tol 1e-5 --abs-tol 1e-6` |
-| bfloat16 output, golden rounds with RNE and the kernel sets `conv_even` | print precision only | `--rel-tol 1e-8` |
-| bfloat16 with the rounding mode left at power-up (`floor`) | 1 bfloat16 ULP | `--rel-tol 0.008` |
+| bfloat16 output, golden rounds the result to bfloat16 with RNE | print precision only | `--rel-tol 1e-8` |
+| bfloat16 output, golden rounds differently / unknown | 1 bfloat16 ULP | `--rel-tol 0.008` |
+
+bfloat16 does not use the shift-round-saturate stage or the `set_rounding`/`set_saturation` modes: moving data between an
+accumulator and a vector register only up-shifts or down-shifts it (AM020).
 
 A tolerance never hides a contract error. If integers differ by more than 1 LSB, or by exactly a power
 of 2, it is a bug.

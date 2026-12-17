@@ -6,7 +6,7 @@ description: >
   -scripts_only. Consumes PRJ_NAME, VSS_IMPORT, TB_TOP, and TB_SOURCES.
   Produces SIM_SCRIPTS_DIR.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # VSS Simulation Scripts
@@ -48,35 +48,22 @@ again), and pass, **in this order**:
   ignores them for xsim).
 - `SIM_RUNTIME` — `all` or a time such as `10us`.
 - `TB_FILE...` — **all** testbench files: `TB_TOP` **plus every `TB_SOURCES`
-  dependent file** (the TB may depend on many). Pass them all — the script's file
-  list is variadic (`argv 7..end`), and Vivado's `update_compile_order` resolves
-  the compile order automatically, so order among the TB files doesn't matter.
+  dependent file**, in any order.
 
 Run it in Vivado batch mode **from `COMPILED_OUT_DIRECTORY`** (which contains the project):
 
 ```bash
 cd <COMPILED_OUT_DIRECTORY>
 vivado -mode batch -source <skill-dir>/scripts/sim_setup.tcl \
-       -tclargs vss_prj <TB_TOP_MODULE> <SIMULATOR> \
+       -tclargs <PRJ_NAME> <TB_TOP_MODULE> <SIMULATOR> \
                 <SIM_LIB_MAP_PATH> <SIM_GCC_INSTALL_PATH> <SIM_INSTALL_PATH> \
                 <SIM_RUNTIME> <TB_TOP> <TB_SOURCES...>
 ```
 
-The script sets Vivado's `<simulator>.simulate.runtime` property (for example
-`xsim.simulate.runtime` or `questa.simulate.runtime`) to `SIM_RUNTIME` before
-generating the scripts; without it Vivado stops the run at `1000ns` for every
-simulator, which silently cuts off any design that needs longer.
-
-The script opens the project, sets `bd.noc.empty_sim_for_dangling_nsu_nmu` and reads it
-back (it must read `1`; if not, the script stops with an error and generates **no**
-simulation scripts — report and stop), adds
-**all** the TB files to `sim_1`, resolves compile order, selects the
-`target_simulator` for `SIMULATOR` (applying the per-simulator switches — e.g.
-questa's `-noscelab`), and runs `launch_simulation -scripts_only` — for xsim with
-no extra paths, for the third-party simulators with the user-supplied
-`-lib_map_path` / `-gcc_install_path` / `-install_path`. This generates the
-compile / elaborate / simulate scripts under
-`<project>.sim/sim_1/behav/<SIMULATOR>/` without starting the simulator.
+The script sets `<simulator>.simulate.runtime` to `SIM_RUNTIME` and generates the
+compile / elaborate / simulate scripts under `<project>.sim/sim_1/behav/<SIMULATOR>/`
+without starting the simulator. If its `bd.noc.empty_sim_for_dangling_nsu_nmu`
+readback is not `1`, it stops with an error and generates no scripts — report and stop.
 
 Report the path to the generated simulation scripts and whether script
 generation completed successfully.
@@ -105,9 +92,6 @@ script generation:
   memory controller. A VSS whose only ports are AXI-stream PLIOs has no such path,
   so the warning is expected. If the design is meant to reach memory over the NoC,
   treat it as a real problem and check the VSS connectivity.
-
-Tell the user these two are expected. Report any **other** `CRITICAL WARNING` or
-`ERROR` in the log as a problem.
 
 ---
 

@@ -1,11 +1,11 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Generic-overlay (AieConfig) tiling for the SpaceToDepth op.
 
 4x4 distributed implementation, HC/8W8 vectorized output.
 
 Demonstrates the use of:
-* Automatic padding (auto_pad in the kernel YAML and `ifm.getPaddedShape()`),
 * Vectorized data layout in the kernel YAML: the output tensor is 4D, but we get
   it 5D with the vectorized dimension innermost,
 * Temporal iterations (`set_kernel_nb_calls()` and `setTemporalIterations()` on

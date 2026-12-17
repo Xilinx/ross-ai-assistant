@@ -4,18 +4,32 @@ SPDX-License-Identifier: MIT
 -->
 # v++ `--profile` options for PL
 
+Contents:
+
+- Build targets
+- Option summary
+- Config file format (`[profile]` section)
+- `profile.data` vs `profile.exec`
+- Syntax and examples
+- `--profile.data`
+- `--profile.exec`
+- `--profile.stall`
+- `--profile.trace_memory`
+- `--profile.aie` (discouraged)
+- `--profile.memory` (isolated tests only)
+- Deadlock-related options
+- Area and timing guidance
+
 ## Build targets
 
-**`sw_emu` (`-t sw_emu`) is no longer supported** — new designs **cannot** be built
-targeting software emulation. PL profile instrumentation guidance targets **`hw`**
-(or **`hw_emu`** where legacy emulation flows still apply).
+**`sw_emu` is not supported.** Target `hw` for production profiling; `hw_emu` only for an existing emulation flow.
 
-Authoritative product reference: AMD **UG1702** (*Vitis Accelerated Flow Reference*),
-section **--profile Options**, and **UG1700** (*Data Center Acceleration using Vitis*),
-*Enabling Profile and Debug when Linking*.
+Authoritative product reference: AMD **UG1702** (*Vitis Reference Guide*), section
+**--profile Options**, and **UG1700** (*Data Center Acceleration using Vitis*), *Enabling
+Profile and Debug when Linking*. Full guide links: `references/user_guides.md`.
 
-`v++` profile switches instrument the linked design with monitor IP that XRT later
-drives via `debug_ip_layout`. Runtime ini is documented in **`vitis-pl-profile`**.
+`v++` profile switches instrument the linked design with monitor IP that XRT later drives
+via `debug_ip_layout`.
 
 ## Option summary
 
@@ -23,13 +37,13 @@ drives via `debug_ip_layout`. Runtime ini is documented in **`vitis-pl-profile`*
 |--------|-------|----------------|---------|
 | `--profile.data` | **Link** | `AXI_MM_MONITOR`, `AXI_STREAM_MONITOR` on kernel ports; **data trace (`:all`) also includes execution trace (AM)** | Bytes / beats on memory and stream interfaces; CU exec when trace enabled |
 | `--profile.exec` | **Link** | `ACCEL_MONITOR` on CUs | CU execution time, occupancy, kernel overlap — use **only** when execution trace is needed **without** `--profile.data … :all` |
-| `--profile.stall` | **Compile + link** | Stall ports on AM | Pipe / dataflow / memory stall events in trace |
+| `--profile.stall` | **Compile + link** | Stall ports on AM | Pipe / dataflow / memory stall events in trace. Compile side: classic `-k` flow, or HLS `syn.rtl.kernel_profile=1` |
 | `--profile.trace_memory` | **Link** (`-t hw` only) | Trace buffer backing resource | **Platform-specific** memory name — link fails if not on platform; see § `--profile.trace_memory` |
 | `--profile.aie` | **Link** | Monitors on **AIE PLIO** connections in PL | **Discourage** — see § `--profile.aie`; prefer AIE profiling / event trace |
-| `--profile.memory` | **Link** | Counters on **DDR memory controller** | **Rare** — aggregate DDR traffic only; see § `--profile.memory` |
+| `--profile.memory` | **Link** | Counters on memory-subsystem ports (not on Versal base or HBM) | **Rare** — isolated tests only; see § `--profile.memory` |
 
-**Important:** Using `--profile` in `v++` requires corresponding runtime options in
-`xrt.ini` (`device_trace`, `device_counters`, etc.) — see **`vitis-pl-profile`**.
+**Important:** Using `--profile` in `v++` requires corresponding runtime options in `xrt.ini`
+(`device_trace`, `device_counters`, etc.) — see `references/parameter_outline.md`.
 
 ## Config file format (`[profile]` section)
 
@@ -44,60 +58,26 @@ Profile options may be specified on the **`v++` command line** or in a **config 
 
 Drop the **`profile.`** prefix; put the remainder under a **`[profile]`** section header.
 
-### Mapping table
-
-| Command line | `[profile]` entry |
-|--------------|-------------------|
-| `--profile.data all:all:all` | `data=all:all:all` |
-| `--profile.data my_kernel:my_cu:m_axi_gmem0:all` | `data=my_kernel:my_cu:m_axi_gmem0:all` |
-| `--profile.exec all:all` | `exec=all:all` |
-| `--profile.stall all:all` | `stall=all:all` |
-| `--profile.trace_memory DDR[0]` | `trace_memory=DDR[0]` |
-| `--profile.aie all` | `aie=all` |
-| `--profile.aie DataIn1` | `aie=DataIn1` |
-| `--profile.memory all` | `memory=all` |
-| `--profile.memory <sptag>` | `memory=<sptag>` |
-
-### Example link config
-
-```ini
-[profile]
-data=all:all:all
-stall=all:all
-trace_memory=DDR[0]
-```
-
-```bash
-v++ -l -t hw --platform <platform.xpfm> --config link.cfg -o design.xclbin *.xo
-```
-
-### Example kernel compile config (stall)
-
-```ini
-[profile]
-stall=all:all
-
-[hls]
-syn.rtl.kernel_profile=1
-```
+Example link and compile configs: SKILL.md Workflow §3 and `references/vpp_workflow.md`.
 
 Multiple `[profile]` keys can appear in one file; values merge per UG1702. Use the same
-`<option>=<value>` syntax whether the option applies at **compile** or **link** — the
-build phase is determined by which `v++ -c` / `v++ -l` invocation consumes the config.
+`<option>=<value>` syntax whether the option applies at **compile** or **link** — the build
+phase is determined by which `v++ -c` / `v++ -l` invocation consumes the config. `v++ -c --mode hls`
+rejects any `[profile]` key; use `[hls] syn.rtl.kernel_profile=1` for the HLS flow.
 
 ## `profile.data` vs `profile.exec`
 
-**Rule:** Adding **data trace** to PL kernels (`--profile.data … :all`, or omit
-`:counters`) **automatically includes execution trace**. The **`v++` command line does
-not need both `--profile.exec` and `--profile.data … :all`**.
+**Rule:** Adding **data trace** to PL kernels (`--profile.data … :all`, or omit `:counters`)
+**automatically includes execution trace**. The **`v++` command line does not need both
+`--profile.exec` and `--profile.data … :all`**.
 
 | User need | Recommend |
 |-----------|-----------|
 | Data trace + CU execution timeline | `--profile.data … :all` **only** — omit `--profile.exec` |
-| Data counters only (`:counters`) | `--profile.data … :counters`; add `--profile.exec` separately if AM counters are still required |
+| Data counters only (`:counters`) | `--profile.data … :counters` (includes AM counters on those CUs); add `--profile.exec` only for CUs with no profiled port |
 | **Execution trace only** (no data port monitors) | `--profile.exec … :all` **without** `--profile.data` trace |
 
-## Syntax
+## Syntax and examples
 
 ```
 --profile.data   <kernel>:<cu>:<interface>[:counters|all]
@@ -121,19 +101,19 @@ not need both `--profile.exec` and `--profile.data … :all`**.
 # All kernels, all CUs, all interfaces, trace + counters (includes execution trace)
 --profile.data all:all:all
 
-# Counters only (area-friendly)
+# Counters only (area-friendly; fallback when the link fails for lack of resources)
 --profile.data all:all:all:counters
 
 # Single kernel memory port (CU left at its default name my_vadd_1)
 --profile.data my_vadd:my_vadd_1:m_axi_gmem0:all
 
-# Stalls for one named CU only (UG1702 example; also needs --profile.stall at compile)
+# Stalls for one named CU only (UG1702 example; also needs the compile-side stall setting)
 --profile.stall k1:cu2
 
 # CU execution monitors only — no data trace
 --profile.exec all:all
 
-# Stall monitors (compile AND link)
+# Stall monitors on link (compile side: see --profile.stall)
 --profile.stall all:all
 ```
 
@@ -141,15 +121,10 @@ not need both `--profile.exec` and `--profile.data … :all`**.
 
 Enables **AIM** on memory interfaces and **ASM** on stream interfaces.
 
-When **` :all`** (trace) is selected, **execution trace is included automatically** —
-do not also add `--profile.exec` for the same scope.
-
-- Use **`all:all:all`** when the user asks about **data volume** or **pipelining**
-  timelines across the design.
-- Use **`:counters`** when the user only needs **`summary.csv`** totals and area is
-  constrained.
-- Use **`:all`** when **`device_trace`** timelines or fine-grained transfer patterns
-  are needed.
+- Use **`all:all:all`** (trace, the default) for **data volume** and **pipelining** questions.
+  Trace is what `device_trace` timelines need.
+- Use **`:counters`** only as the fallback when the link fails for lack of resources. It is
+  smaller and gives `summary.csv` totals without trace.
 
 ## `--profile.exec`
 
@@ -157,21 +132,18 @@ Enables **ACCEL_MONITOR (AM)** on compute units — kernel start/stop, execution
 occupancy. Essential for **pipelining** and **which CU is running** when **data trace
 is not** being added.
 
-**Use `--profile.exec` only when the user wants execution trace alone** — without
-`--profile.data … :all`. If data trace is already enabled on the kernels, **`profile.exec`
-is redundant**.
-
 Minimum port data collection is included even with `:counters`.
 
 ## `--profile.stall`
 
-Adds **stall monitoring** to the xclbin. **Must be specified during compilation and
-linking.**
+Adds **stall monitoring** to the xclbin. **Set it on both the compile side and the link.**
 
-### HLS / Vitis kernel compile
+### Compile side
 
-Per UG1702 *HW Link System Configuration*, stall profiling relates to
-`syn.rtl.kernel_profile=1` in the **HLS component config** (`hls_config.cfg`):
+- **Classic kernel flow** (`v++ -c -k`): `--profile.stall all:all` on the compile command.
+- **HLS component flow** (`v++ -c --mode hls`): `[hls] syn.rtl.kernel_profile=1` in
+  `hls_config.cfg`. This flow rejects `--profile.stall` and any `[profile]` key (UG1702
+  *HW Link System Configuration*).
 
 ```ini
 [hls]
@@ -188,12 +160,12 @@ When AM stall property is set (`m_properties & 0x4`), enable in `xrt.ini`:
 stall_trace=all
 ```
 
-(Requires `device_trace` not `off` — see **`vitis-pl-profile`**.)
+(Requires `device_trace` not `off` — see `references/parameter_outline.md`.) The AM stall
+bit is set only for `-t hw`; it is never set in `hw_emu`.
 
 ## `--profile.trace_memory`
 
-**Hardware target (`-t hw`) only.** Do not use for **`hw_emu`**. **`sw_emu`** is no
-longer supported — new designs cannot be built with `-t sw_emu`.
+**Hardware target (`-t hw`) only.** Do not use for `hw_emu`.
 
 Specifies the **platform-specific** memory resource for the **trace buffer** (pairs with
 `trace_buffer_size` in `xrt.ini`).
@@ -216,19 +188,21 @@ list or point them to those tools; **do not assume `DDR` or `DDR[0]` works**.
 --profile.trace_memory DDR[0]
 ```
 
-UG1702 also documents other forms when supported on the platform, such as
-`FIFO:<size>`, per-bank indices, and optional `:SLR` assignment — still subject to the
-same **name must exist on platform** rule.
+UG1702 also documents other forms when supported on the platform, such as `FIFO:<size>`,
+per-bank indices, and optional `:SLR` assignment — still subject to the same **name must
+exist on platform** rule.
 
 ### Other notes
 
-- **FIFO** — `FIFO:<size>` (size in KB; max ~128K per UG1702; 64K often recommended) —
-  on-chip trace buffer, not a platform DDR/HBM bank name.
+- **FIFO** — `FIFO:<size>` with size **1K, 2K, 4K, 8K, 16K, 32K, 64K or 128K** (UG1702: 64K is
+  the maximum recommended). It is an on-chip trace buffer, not a platform memory name. Other
+  sizes are rejected by `v++` (for example `FIFO:48K`).
 - **Multi-SLR** — per-SLR memory assignment can ease timing when the platform supports
   it; coordinate with `--connectivity.slr`.
-
-XRT warns when FIFO fills or trace buffer is too small (`tracedefs.h`); recommend
-larger `trace_memory` and/or runtime `trace_buffer_size` / `device_trace=coarse`.
+- **Trace loss:** FIFO offload: relink with a larger `FIFO:<size>` or a memory bank.
+  Memory-bank offload: increase runtime `trace_buffer_size` and enable `continuous_trace`.
+  Either: `device_trace=coarse` or turn off `stall_trace`. XRT warns when the FIFO fills or
+  the trace buffer is too small.
 
 ## `--profile.aie` (discouraged)
 
@@ -256,11 +230,13 @@ interface** connections. Reserve for **extremely niche** cases only — e.g. a l
 that cannot use AIE-side instrumentation and explicitly requires PLIO-side monitors.
 
 When the user asks about AIE bandwidth, stalls, or timelines, hand off to
-**`vitis-aie-profile`** and **`vitis-aie-profile`** instead of `--profile.aie`.
+**`vitis-aie-profile`** instead of `--profile.aie`.
 
 ## `--profile.memory` (isolated tests only)
 
-Adds profiling **counters on the DDR memory controller** (platform memory SP tags).
+Adds counters on the **memory-subsystem ports** of the memory banks that kernels use
+(`sdx_memory_subsystem`). Versal base platforms have none, and HBM is not supported: on those
+the option only warns.
 
 ```bash
 --profile.memory all
@@ -277,48 +253,34 @@ memory=DDR[0]
 
 Counters report **aggregate, coarse-grained** traffic on a DDR connection — **total**
 read/write volume — but **do not distinguish which kernel, AIE shim, or host agent**
- produced the transfers.
+produced the transfers.
 
 **Use only in isolated test cases** where the user **knows all sources** of memory
 traffic on that DDR (e.g. a single kernel and a single bank with no competing masters).
 Not suitable for typical multi-kernel / Versal AIE+PL designs where DDR is shared.
 
 For per-kernel or per-port byte counts, prefer **`--profile.data`** on kernel interfaces.
-For platform NOC-level views at runtime, see **`noc_profile`** in **`vitis-pl-profile`**
-when applicable.
+For NoC and DDRMC views on Versal, see UG1701 *Enabling NoC-DDRMC Profiling*.
 
-## Deadlock-related build options
+## Deadlock-related options
 
 | Mechanism | Build hook | Runtime hook | Notes |
 |-----------|------------|--------------|-------|
-| **Stall + exec trace** | `--profile.stall` + `--profile.data … :all` (includes exec) or `--profile.stall` + `--profile.exec` if exec-only | `device_trace`, `stall_trace` | Primary hardware hang diagnosis path |
-| **hw_emu deadlock detection** | `--advanced.param compiler.deadlockDetection=true` on **`v++ --compile`** (or `[advanced] param=…` in the compile cfg); UG1702 lists it for compile / Vitis HLS `config_export`, not link | Emulation stops with deadlock message | Boolean, default false (UG1702 *--advanced Options*) |
+| **Stall + trace** | `--profile.stall` (compile + link) + `--profile.data … :all` (includes exec); `--profile.exec` only for CUs with no stall or data monitor | `device_trace`, `stall_trace` | Primary hardware hang diagnosis path |
+| **hw_emu deadlock** | On by default (UG1702). To report the stuck port, rebuild: classic `v++ -c -t hw_emu -k` → `--advanced.param compiler.deadlockDetection=true`; HLS component flow → `syn.rtl.deadlock_diagnosis=1` | None: `stall_trace` and `pl_deadlock_detection` are hw only and do nothing in `hw_emu` | `compiler.deadlockDetection` is documented in UG1702; both options require a rebuild, then the simulation output prints `DEADLOCK DETECTED` naming the stuck stream/port |
 | **ACCEL_DEADLOCK_DETECTOR IP** | Platform / link overlay (when supported) | `pl_deadlock_detection=true` | Appears as `ACCEL_DEADLOCK_DETECTOR` in `debug_ip_layout`; verify after link |
 
 There is no single `v++` flag literally named `ACCEL_DEADLOCK_DETECTOR`. After link,
 **always verify** with `xclbinutil` whether ADD IP is present before recommending
 `pl_deadlock_detection`.
 
-## Question → minimal profile set
+Question → build: SKILL.md Workflow §3.
 
-| User question | Minimal build |
-|---------------|---------------|
-| Pipelining between PL kernels | `data` (`:all`) + `stall` (compile+link) + `trace_memory` (hw) — **omit `exec`** |
-| Data amounts correct? | `data=all:all:all:counters` (upgrade to `:all` if timing matters) |
-| Hang / which kernel? | `data` (`:all` or `:counters` + `exec` if counters-only) + `stall` (compile+link); hw_emu add `compiler.deadlockDetection=true` at compile |
-| Execution timeline only (no data ports) | `exec` (`:all`) — **without** `data` trace |
+## Area and timing guidance
 
-## Area / timing guidance
-
+- `:all` adds trace fabric, so it costs more area and link time than `:counters`.
 - Start with **narrow scope** (`kernel:cu:port`) on congested designs.
-- Prefer **`:counters`** first; add **`:all`** only when timelines are required.
+- Start with trace (`all:all:all`), per SKILL.md §3. If the link fails for lack of resources,
+  relink with `:counters` on the ports that matter least.
 - If link fails timing after full `all:all:all` profiling, try per-SLR `trace_memory`,
   `FIFO` trace memory, or counters-only on non-critical ports.
-
-## Product references
-
-- **UG1702** — *--profile Options* (compile-time monitor IP)
-- **UG1700** — *Enabling Profile and Debug when Linking*
-- **UG1701** — embedded link / trace flows where applicable
-
-Full guide links and question→guide mapping: **`references/user_guides.md`**.

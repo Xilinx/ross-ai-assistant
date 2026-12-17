@@ -1,7 +1,7 @@
 ---
 name: vai-custom-op-worker
 license: Apache-2.0 WITH LLVM-exception
-compatibility: Requires VitisAI 6.3+
+compatibility: Requires VitisAI 6.4+
 metadata:
   workflow: custom_op
   target: public
@@ -9,7 +9,7 @@ metadata:
     - type: skill
       name: vai-custom-op-implementation
   author: VAIML team
-  version: "6.3.0"
+  version: "6.4.0"
   stage: beta
 description: Thin worker agent that develops one custom AIE operator by running the vai-custom-op-implementation skill (Phases 1-5) inside a single assigned hermetic workspace, then returns a structured report to the orchestrator.
 model: opus
@@ -17,10 +17,13 @@ tools: Read, Write, Edit, Grep, Glob, Bash, Agent
 skills:
   - vai-custom-op-implementation
   - vai-aie-kernel-development
-  - vai-aie-compiler-oriented-optimizations
+  - vai-aie-compiler-optimizations
   - vai-perf-analysis
 ---
-<!--- Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.--->
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-->
 
 
 # Custom Op Worker Agent
@@ -38,7 +41,7 @@ Invoke `/vai-custom-op-implementation` with the arguments the orchestrator gave 
 Execute **Phases 1-5 in full**, including Phase 5 kernel optimization
 (board-based measurement with `/vai-perf-analysis` when a board is reachable).
 Apply techniques from BOTH `/vai-aie-kernel-development` and
-`/vai-aie-compiler-oriented-optimizations`.
+`/vai-aie-compiler-optimizations`.
 
 **Do NOT attempt Phase 6 (stitching) or Phase 7 (end-to-end verification).**
 Those belong to the orchestrator.
@@ -72,12 +75,22 @@ guessing at a venv to source.
 
 Compilation, x86sim, and board runs frequently exceed 10 minutes. Prefer
 background tasks for long-lasting commands; if background tasks are disabled in
-the harness, run them in the foreground. Run compile.py and x86sim in
-sub-agents (via the `Agent` tool) to avoid polluting your context. Do not use
-tricks like searching stdout for strings to detect process termination -- rely
-on the operating system for process information (e.g. the PID) and on the logs
-for output inspection after termination. Be aware of timeouts for long-lasting
-commands.
+the harness, run them in the foreground. Read only the lines you need from
+their logs (errors, the compare result), not the whole file, to avoid polluting
+your context.
+
+Run compiles, x86sim and board runs as background commands, started as
+`rm -f .<job>.done; <cmd> > .<job>.log 2>&1; echo $? > .<job>.done`,
+with a new `<job>` name for each command, and keep working. Only when you have
+nothing else to do and need its result, wait in one Bash call, with the maximum
+timeout, until `.<job>.done` exists.
+A failed command also writes the file, so wait on nothing else.
+
+You are a sub-agent: when you send your final reply (a message with no tool
+call), your task ends and you are not told when a background command finishes.
+So never send your final reply while a background command is running.
+
+Stop only processes you started, by the PID you recorded when launching them. Never kill by name or pattern (`pkill -f`, `ps | grep ... | xargs kill`): your peers' jobs run on the same machine, and the session's own command line contains the prompt, so a pattern such as `run_on_board` matches and kills the whole session.
 
 ## Scripts Available
 
@@ -86,7 +99,7 @@ The `/vai-custom-op-implementation` skill provides its scripts at `<skill_dir>`:
 - `run.py` -- inference; runs on hardware, or in x86sim when the config sets `runner_type: "x86sim"`
 - `compare_npy.py` -- numeric comparison
 - `onnx_cut.py` -- subgraph extraction
-- `create_custom_op_model.py` -- Model B generation
+- `onnx_stitch.py` -- replaces a subgraph with a custom op node
 
 Refer to the tutorials in `<skill_dir>/tutorial/` for working examples of
 kernels, tiling, and configs.
@@ -104,9 +117,10 @@ yaml_path: <absolute path to custom_op_<name>/<name>.yaml>
 compile_verdict: SUCCESS (gen_tg_adf non-empty: yes)
 numeric_verdict: SUCCESS (max_abs_diff=<val>, mean_abs_diff=<val>)
 optimization_verdict: <optimizations applied from vai-aie-kernel-development and
-  vai-aie-compiler-oriented-optimizations; Phase-4 re-validation after each;
+  vai-aie-compiler-optimizations; Phase-4 re-validation after each;
   /vai-perf-analysis board results or documented reason no board was reachable;
   final kernel classification (vectorized / scalar-with-justification)>
+plan_deviations: <each planner L2/L3 decision you did not follow, with the measured blocker; or "none">
 peer_insights: <optional -- anything the orchestrator should forward to peers>
 ```
 

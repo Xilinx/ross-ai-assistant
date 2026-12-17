@@ -30,7 +30,7 @@ the example:
 - **vai-custom-op-implementation** (in the worker) — Phases 1-5: cut the
   subgraph, generate CPU reference data, write kernel + tiling + YAML, compile,
   validate under x86sim.
-- **vai-aie-kernel-development** / **vai-aie-compiler-oriented-optimizations**
+- **vai-aie-kernel-development** / **vai-aie-compiler-optimizations**
   and **vai-perf-analysis** — drive the Phase 5 optimization loop.
 
 ## Prerequisites
@@ -49,7 +49,7 @@ The two files provided to you in [`input/`](input/):
 | File | Role |
 |------|------|
 | [`model.onnx`](input/model.onnx) | The input model: a nine-node graph with three inputs and one output. |
-| [`vitisai_config.json`](input/vitisai_config.json) | Compile config for `ve2`. Note it has **no `custom_ops` section**: the skill adds that. |
+| [`vitisai_config.json`](input/vitisai_config.json) | Compile config for `ve2`. Note it has **no `custom_ops_patterns` section**: the skill adds that. |
 
 The graph is a `Gemm` feeding a two-branch elementwise chain that is
 concatenated back together:
@@ -87,10 +87,11 @@ From the nine nodes the skill writes four artifacts that did not exist before:
 defining the L3/L2/L1 buffers and the DMA transfers between them),
 * `custom_op_myop/myop.yaml` (the op config tying the two
 together), and
-* `model_b.onnx` (with the nine nodes replaced by `mydomain.myop`).
+* `custom_op_myop/myop_match.pdll` (the PDLL pattern that replaces the nine
+nodes by `mydomain.myop`).
 
-It also adds a `custom_ops` entry pointing at the YAML — the only edit it makes
-to the compile config.
+It also adds a `custom_ops_patterns` entry pointing at the PDLL pattern — the
+only edit it makes to the compile config.
 
 **Validation gates.** The orchestrator will not integrate an op that has not
 cleared both:
@@ -98,7 +99,7 @@ cleared both:
 | Gate | Check |
 |---|---|
 | Compilation | Compilation succeeds |
-| Numeric | `compare_npy.py` returns `SUCCESS` against the Phase 1b CPU reference |
+| Numeric | `compare_npy.py` returns `SUCCESS` against the Phase 1c CPU reference |
 
 <!-- RUN_RESULTS: compile time, x86sim verdict, and board timings are filled in from your own run -->
 _Compilation statistics, the `compare_npy.py` verdict, and the per-op board

@@ -1,0 +1,19 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Runtime requirements for the vai-compiler-options-template helper scripts.
+#
+# NOT named requirements.txt on purpose: a downstream delivery pipeline filters
+# out files with that exact basename, so under the conventional name this list
+# would silently not be delivered with the skill.
+#
+# Deliberately minimal: this file ships with the skill, so it lists what is
+# needed to RUN the scripts, not what is needed to develop them.
+#
+# NOTE: compiling and profiling a model additionally requires the product
+# environment (the product's official Docker image or an equivalent product
+# install): `flexml` and `onnxruntime` with the product's execution provider
+# for compile_probe.py, and `dlanalyzer` with `pandas` for
+# ai_analyzer_timing.py. Those are not pip-installable here. Such an
+# environment normally already provides `onnx` too.
+
+onnx>=1.16         # model_ops.py: op-type census + shape inference

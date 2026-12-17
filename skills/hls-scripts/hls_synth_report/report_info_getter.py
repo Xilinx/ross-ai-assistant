@@ -60,12 +60,23 @@ def _filter_info_msg_in_log(log_path: str) -> str:
     return "\n".join(_filter_log_lines(content.split("\n")))
 
 
+def _keep_frontend_line(line: str) -> bool:
+    """Filter a front-end [HLS 207-*] line: keep errors and pragma warnings."""
+    if "ERROR:" in line or "CRITICAL WARNING:" in line:
+        return True
+    if "WARNING:" in line:
+        return "pragma" in line.lower()
+    return False
+
+
 def _filter_log_lines(lines: list[str]) -> list[str]:
     result: list[str] = []
     for line in lines:
+        if "[HLS 207-" in line:
+            if _keep_frontend_line(line):
+                result.append(line)
+            continue
         if "INFO:" not in line:
-            if "[HLS 207-" in line:
-                continue
             result.append(line)
             continue
         lower = line.lower()

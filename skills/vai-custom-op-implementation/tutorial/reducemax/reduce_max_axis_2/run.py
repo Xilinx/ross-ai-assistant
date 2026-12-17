@@ -1,24 +1,18 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import sys
 
 import numpy as np
 import onnxruntime as ort
 from ml_dtypes import bfloat16
-from onnxruntime_custom_ops import (
-    register_dynamic_custom_ops_to_onnxruntime,
-    vaiml_custom_op_schema,
-)
 
 
 def main() -> int:
-    register_dynamic_custom_ops_to_onnxruntime(
-        [
-            vaiml_custom_op_schema(
-                domain="mydomain", name="myreducemax", nb_inputs=1, nb_outputs=1
-            )
-        ]
-    )
+    # No custom-op schema registration is needed: ReduceMax_axis_2.onnx
+    # contains a stock ONNX ReduceMax, used both as the CPU reference and for
+    # the NPU. The compiler turns it into the `mydomain.myreducemax` custom op
+    # using the PDLL pattern in custom_reduce_max/custom_reducemax_match.pdll.
 
     # Axis 2 reduction: reduce the contiguous inner-most dimension.
     G = 31360
@@ -38,7 +32,7 @@ def main() -> int:
 
     print("Compiling custom ReduceMax (axis=2) for AIE")
     onnx_session = ort.InferenceSession(
-        "CustomReduceMax_axis_2.onnx",
+        "ReduceMax_axis_2.onnx",
         providers=["VitisAIExecutionProvider"],
         provider_options=[
             {

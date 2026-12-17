@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 Vitis Vision (xf_opencv) L1 baseline example for **Global Tone Mapping (GTM)** - converts High Dynamic Range images to Low Dynamic Range displays.
 
-- **Environment:** Claude Code + `claude-opus-4.8` model, Vitis HLS 2026.1 / Vivado 2026.1
+- **Environment:** Claude Code + `claude-opus-4.8` model, Vitis HLS 2026.2 / Vivado 2026.2
 
 > **Baseline design:** NPPC=1, no optimizations. This is the starting point for `/hls-optimize` skill.
 

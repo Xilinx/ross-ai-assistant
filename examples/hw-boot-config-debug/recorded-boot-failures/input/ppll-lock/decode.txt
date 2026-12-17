@@ -1,0 +1,6 @@
+$ pdi_dbg_util decode -c rom -a versal 0x107
+ROM First Error: 0x0107
+--------------------------------------------------
+Description: PMC PLL (PPLL) lock failed
+Resolution: System might not be operating with the REF_CLK.
+

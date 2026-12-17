@@ -1,10 +1,10 @@
 ---
 name: esw-jtag-boot
-description: Load and run an AMD Embedded Development Framework (EDF) boot image on a Versal, Versal Net (versal-net), Versal Gen 2 (versal-2ve-2vm), Zynq UltraScale+ MPSoC (zynqmp) or Zynq-7000 (zynq) board over JTAG through a local or remote hw_server, without writing flash. On AMD evaluation boards the JTAG connection is the USB cable to the board's JTAG/UART port. Use when the user asks to boot, run, test or load a build on a board over JTAG, load boot.bin or a boot PDI with XSDB, prepare a hardware boot command, or diagnose device programming failures. Use also when reviewing JTAG helper logs or deciding whether IMAGE_DOWNLOADED or IMAGES_LOADED proves that U-Boot or Linux booted. Also discovers companion Zynq/ZynqMP ELF files from a supplied boot.bin path. Reports the exact commands used. To write the image to flash use $esw-program-flash; for missing boot artifacts use $esw-yocto-build; for emulation use $esw-runqemu.
+description: Diagnose AMD EDF XSDB and JTAG boot logs or excerpts offline. Explain boot-mode errors and suggest next steps without accessing hardware. Interpret IMAGE_DOWNLOADED or IMAGES_LOADED when UART evidence is missing. Also load and run an AMD Embedded Development Framework (EDF) boot image on a Versal, Versal Net (versal-net), Versal Gen 2 (versal-2ve-2vm), Zynq UltraScale+ MPSoC (zynqmp) or Zynq-7000 (zynq) board over JTAG through a local or remote hw_server, without writing flash. Use when the user asks to boot, run, test or load a build on a board over JTAG, load boot.bin or a boot PDI with XSDB, prepare a hardware boot command, or diagnose device programming failures. Use also for offline requests to find or explain how to find companion Zynq/ZynqMP firmware ELFs and the optional DTB from a supplied boot.bin or deploy path. To write the image to flash use $esw-program-flash; for missing boot artifacts use $esw-yocto-build; for emulation use $esw-runqemu.
 license: MIT
 allowed-tools: Read, Bash, Write
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
   stage: beta
 ---
 
@@ -23,14 +23,12 @@ remote hw_server; it need not be connected to the agent host.
 Assume the user may not know these tools. Find the tools, server, board and files yourself,
 explain choices in plain words, and ask only for what cannot be determined.
 
-Where this fits: build the image (`$esw-yocto-build`), try it on the board over JTAG (this
-skill: fast, and the board's flash is left untouched), then write it to flash with
-`$esw-program-flash` when the user wants the board to boot on its own.
-
 For evidence-only requests, review the supplied logs without running the hardware steps
 below or connecting to the board. A download or execution-start marker supports only
 image loading and execution start. Claim a U-Boot prompt or Linux boot only when captured
 console output establishes that milestone; otherwise report it as unverified.
+
+For firmware-discovery-only requests, follow [firmware discovery](references/firmware-discovery.md) without connecting to hardware. If both the supplied path and its parent directory are absent, explain the checks and ask for the actual deploy path if inspection is needed.
 
 ## Instructions
 
@@ -41,10 +39,12 @@ console output establishes that milestone; otherwise report it as unverified.
      `$XILINX_VITIS/bin`, then in standard install locations such as
      `/tools/Xilinx/<version>/Vitis`. Ask only if none is found. Record its path and release.
    - **hw_server:** use the server the user names and normalize `host:port` to
-     `tcp:host:port`. If none is named, the board is on this machine: use `local`; XSDB
-     then starts a local hw_server itself when none is running.
+     `tcp:host:port`. Use `local` when the intended board is attached to the XSDB host; XSDB starts
+     a local hw_server if needed. If the board location is unknown, establish whether
+     it is local or identify the remote server before running the helper.
    - **Cable:** loading works only over JTAG through hw_server. On AMD evaluation boards this
-     is a normal USB cable from the PC to the board's JTAG/UART port; custom boards use a JTAG
+     is a normal USB cable from the PC to the board's USB JTAG connector (dedicated or shared
+     with UART); custom boards use a JTAG
      pod such as Platform Cable USB II or SmartLynq. If no cable or device is found, see
      [troubleshooting](references/troubleshooting.md).
 
@@ -81,9 +81,12 @@ console output establishes that milestone; otherwise report it as unverified.
    file checks belong to step 2. Helpers print the Tcl commands as they run them.
 
 5. **Report.** Lead with a plain result, for example "Your image was loaded on the VEK280
-   over JTAG; the board is now starting from it." Then tell the user how to see it boot: the
-   same USB cable usually provides the serial console as one of its new serial ports
-   (`/dev/ttyUSB*` on Linux, COM ports on Windows), at 115200 baud, showing U-Boot and then Linux. Always show the actual shell invocation in a
+   over JTAG; the board is now starting from it." Then tell the user how to see it boot: connect to
+   the board's UART console at 115200 baud
+   (`/dev/ttyUSB*` on Linux, COM ports on Windows) to watch for U-Boot and Linux. Boards
+   with a combined JTAG/UART port, such as VEK280 and ZCU104, share one USB cable.
+   Use a separate USB-UART cable on ZCU102 (J83 for UART, J2 for JTAG) and
+   ZC702 (J17 for UART). Always show the actual shell invocation in a
    copyable code block, with resolved XSDB, script and firmware paths, server and target
    filter or cable identity, correctly quoted, plus the `device program` or `dow`/`con` Tcl
    commands and the log path. Report `IMAGE_DOWNLOADED` or `IMAGES_LOADED` only when the

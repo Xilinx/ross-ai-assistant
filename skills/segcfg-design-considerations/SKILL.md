@@ -4,10 +4,14 @@ description: Understand Segmented Configuration design constraints for IO banks,
 license: MIT
 compatibility: Applies to AMD Versal and Versal Gen 2 Segmented Configuration designs in Vivado.
 metadata:
-   version: "1.0.0"
+   version: "1.0.2"
    stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 Explain Segmented Configuration design constraints and help the user evaluate their design against known restrictions.
 

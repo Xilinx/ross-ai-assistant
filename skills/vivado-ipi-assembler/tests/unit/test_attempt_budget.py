@@ -524,20 +524,69 @@ assert {$edges eq "{/master/M_AXI /interconnect/S00_AXI} {/interconnect/M00_AXI 
 assert {$writes == 1 && [count_for /cell] == 1}
 ''')
 
+    def test_connection_automation_records_cells_it_created(self):
+        self.run_tcl(r'''
+set cells {/master /cell}
+proc get_bd_cells {args} {
+    if {[lindex $args end] eq "-quiet"} {return $::cells}
+    return /[string trimleft [lindex $args end] /]
+}
+proc apply_bd_automation {args} {
+    switch [incr ::writes] {
+        1 {lappend ::cells /interconnect /rst_cell}
+        2 {lappend ::cells /other_cell}
+    }
+}
+set result [ipiasm::connect_automation cell/S_AXI fixture:axi {Master /master/M_AXI}]
+assert {$result eq "SUCCESS:automation fixture:axi on cell/S_AXI new_cells={/interconnect /rst_cell}"}
+set record [dict get [ipcfg::ledger_entry] auto_cells]
+assert {[dict get $record /interconnect] eq {rule fixture:axi pin cell/S_AXI}}
+assert {[dict get $record /rst_cell] eq {rule fixture:axi pin cell/S_AXI}}
+assert {[dict size $record] == 2}
+set result [ipiasm::connect_automation other/S_AXI fixture:axi {Master /master/M_AXI}]
+assert {$result eq "SUCCESS:automation fixture:axi on other/S_AXI new_cells={/other_cell}"}
+set record [dict get [ipcfg::ledger_entry] auto_cells]
+assert {[dict size $record] == 3}
+assert {[dict get $record /interconnect] eq {rule fixture:axi pin cell/S_AXI}}
+assert {[dict get $record /other_cell] eq {rule fixture:axi pin other/S_AXI}}
+assert {[file exists [file join $::root .ipcfg ledger.tcldict]]}
+''')
+
     def test_clock_reset_automation_forwards_configuration(self):
         self.run_tcl(r'''
 set connection {}
 proc get_bd_intf_pins {args} {return {}}
+rename get_property original_get_property
+proc get_property {key object} {
+    if {$object eq "cell/clk"} {return [dict get {TYPE clk DIR I} $key]}
+    if {$object eq "/source/clk"} {return [dict get {TYPE clk DIR O} $key]}
+    return [original_get_property $key $object]
+}
+proc get_bd_nets {args} {return {}}
+set cells {/cell}
+proc get_bd_cells {args} {
+    if {"-filter" in $args} {return [lsearch -all -inline $::cells /sync]}
+    if {[lindex $args end] eq "-quiet"} {return $::cells}
+    return /[string trimleft [lindex $args end] /]
+}
 proc apply_bd_automation {args} {
     assert {[lindex $args 1] eq "fixture:clkrst"}
-    assert {[lindex $args 3] eq "Clock /source/clk Reset /source/resetn"}
+    assert {[lindex $args 3] eq "Clk /source/clk"}
     set ::connection [list [lindex $args end] [lindex $args 3]]
+    if {$::make_reset} {lappend ::cells /sync}
     incr ::writes
 }
-set result [ipiasm::wire_clk_rst_auto cell/clk fixture:clkrst {Clock /source/clk Reset /source/resetn}]
+set make_reset 0
+set refused [ipiasm::wire_clk_rst_auto /source/clk fixture:clkrst]
+assert {[string match CLK_FAIL:* $refused] && $writes == 0}
+set result [ipiasm::wire_clk_rst_auto cell/clk fixture:clkrst {Clk /source/clk}]
 assert {[string match SUCCESS:automation* $result]}
-assert {$connection eq "cell/clk {Clock /source/clk Reset /source/resetn}"}
+assert {$connection eq "cell/clk {Clk /source/clk}"}
 assert {$writes == 1 && [count_for /cell] == 1}
+set make_reset 1
+proc ipiasm::_input_driver {pin} {assert {$pin eq "/sync/ext_reset_in"}; error "no driver"}
+set partial [ipiasm::wire_clk_rst_auto cell/clk fixture:clkrst {Clk /source/clk}]
+assert {[string match {CLK_FAIL:partial*/sync/ext_reset_in*ensure_reset_domain*} $partial]}
 ''')
 
     def test_autofix_recovers_transient_configuration_failure(self):
@@ -670,7 +719,19 @@ ipiasm::_gate_set inventory 1 fixture
 set mapping {}
 proc get_bd_cells {args} {return {}}
 proc get_bd_addr_spaces {args} {return [lindex $args end]}
-proc get_bd_addr_segs {args} {return [lindex $args end]}
+# A placed window is listed as a live mapping of the space once assign_bd_address ran.
+proc get_bd_addr_segs {args} {
+    if {"-excluded" in $args} {return {}}
+    if {"-of_objects" in $args} {
+        if {[lindex $args end] eq "master/Data/SEG_peripheral_Reg"} {return {}}
+        return [expr {$::mapping eq {} ? {} : "master/Data/SEG_peripheral_Reg"}]
+    }
+    return [lindex $args end]
+}
+proc get_property {args} {
+    set key [lindex $args end-1]
+    return [dict get {SLAVE_SEGMENT peripheral/Reg RANGE 65536} $key]
+}
 proc assign_bd_address {args} {
     assert {[lindex $args 0] eq "-target_address_space"}
     set ::mapping [list [lindex $args 1] [lindex $args 2] [lindex $args 4] [lindex $args 6]]
@@ -678,8 +739,60 @@ proc assign_bd_address {args} {
 }
 set result [ipiasm::place_named_windows {control master/Data peripheral/Reg 0xA0000000 64K}]
 assert {[string match *control@0xA0000000* $result]}
+assert {[ipcfg::result_status $result {NAMED_WINDOWS:}] eq "PASS"}
+set absent [ipiasm::place_named_windows {missing {} {} {} 64K}]
+assert {[ipcfg::result_status $absent {NAMED_WINDOWS:}] eq "FAIL"}
 assert {$mapping eq "master/Data peripheral/Reg 0xA0000000 0x10000"}
 assert {$writes == 1}
+''')
+
+    def test_window_left_excluded_by_vivado_is_included_after_assignment(self):
+        # Vivado 2026.2, measured: on a mapping an automatic assignment excluded,
+        # assign_bd_address sets the offset and returns success but the mapping stays
+        # excluded; include_bd_addr_seg <mapping> makes it live, and
+        # include_bd_addr_seg -target_address_space is an unknown option.
+        self.run_tcl(r'''
+ipiasm::_gate_set inventory 1 fixture
+set state excluded
+set assigned {}
+set include_calls {}
+proc get_bd_cells {args} {return {}}
+proc get_bd_addr_spaces {args} {return [lindex $args end]}
+proc get_bd_addr_segs {args} {
+    set mapped "master/Data/SEG_peripheral_Reg"
+    if {"-of_objects" in $args} {
+        if {[lindex $args end] eq $mapped} {return {}}
+        if {"-excluded" in $args} {return [expr {$::state eq "excluded" ? $mapped : {}}]}
+        return [expr {$::state eq "live" ? $mapped : {}}]
+    }
+    return [lindex $args end]
+}
+proc get_property {args} {
+    set key [lindex $args end-1]
+    return [dict get {SLAVE_SEGMENT peripheral/Reg RANGE 65536} $key]
+}
+proc assign_bd_address {args} { lappend ::assigned $args }
+proc include_bd_addr_seg {args} {
+    lappend ::include_calls $args
+    if {"-target_address_space" in $args} {
+        error "ERROR: \[Common 17-170\] Unknown option '-target_address_space'"
+    }
+    if {$::fixture_include_works} { set ::state live }
+}
+set fixture_include_works 1
+set result [ipiasm::add_addr_seg master/Data peripheral/Reg control 0xA0000000 0x10000]
+assert {[string match "SUCCESS:seg control @ 0xA0000000*" $result]}
+assert {$state eq "live"}
+assert {$include_calls eq "master/Data/SEG_peripheral_Reg"}
+# Assigned once before the include and once after it, both at the requested window.
+assert {[llength $assigned] == 2}
+foreach call $assigned { assert {[lrange $call 3 end] eq "-offset 0xA0000000 -range 0x10000"} }
+
+# A mapping the include cannot make live is reported, not called placed.
+set state excluded
+set fixture_include_works 0
+set result [ipiasm::add_addr_seg master/Data peripheral/Reg control 0xA0000000 0x10000]
+assert {[string match "ADDR_FAIL:*has no live mapping in master/Data at 0xA0000000*stayed excluded after include_bd_addr_seg*" $result]}
 ''')
 
     def test_configuration_rejection_then_verified_recovery(self):

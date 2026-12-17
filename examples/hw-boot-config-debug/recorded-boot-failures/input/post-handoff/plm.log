@@ -1,0 +1,36 @@
+[0.015]****************************************
+[0.041]Xilinx Versal Platform Loader and Manager 
+[0.067]Release 2026.1   Jun 10 2026  -  10:21:13
+[0.094]Platform Version: v2.0 PMC: v2.0, PS: v2.0
+[0.123]BOOTMODE: 0x0, MULTIBOOT: 0x0
+[0.148]****************************************
+[0.472]Non Secure Boot
+[3.581]PLM Initialization Time 
+[3.609]***********Boot PDI Load: Started***********
+[3.641]Loading PDI from SBI
+[3.663]Monolithic/Master Device
+[3.948]0.304 ms: PDI initialization time
+[3.977]+++Loading Image#: 0x1, Name: lpd, Id: 0x04210002
+[4.004]---Loading Partition#: 0x1, Id: 0xC
+[39.112] 35.073 ms for Partition#: 0x1, Size: 2960 Bytes
+[43.719]---Loading Partition#: 0x2, Id: 0xB
+[47.986] 0.252 ms for Partition#: 0x2, Size: 48 Bytes
+[52.307]---Loading Partition#: 0x3, Id: 0xB
+[62.018] 5.693 ms for Partition#: 0x3, Size: 60592 Bytes
+[64.405]---Loading Partition#: 0x4, Id: 0xB
+[68.161] 0.142 ms for Partition#: 0x4, Size: 5968 Bytes
+[72.744]+++Loading Image#: 0x2, Name: pl_cfi, Id: 0x18700000
+[75.501]---Loading Partition#: 0x5, Id: 0x3
+[1288.276] 1208.758 ms for Partition#: 0x5, Size: 1291424 Bytes
+[1291.165]---Loading Partition#: 0x6, Id: 0x5
+[1641.402] 350.204 ms for Partition#: 0x6, Size: 383664 Bytes
+[1644.588]+++Loading Image#: 0x3, Name: fpd, Id: 0x0420C003
+[1647.335]---Loading Partition#: 0x7, Id: 0x8
+[1651.890] 1.425 ms for Partition#: 0x7, Size: 1008 Bytes
+[1656.124]+++Loading Image#: 0x4, Name: apu_subsystem, Id: 0x1C000000
+[1658.983]---Loading Partition#: 0x8, Id: 0x0
+[1695.320] 33.207 ms for Partition#: 0x8, Size: 59344 Bytes
+[1699.876]---Loading Partition#: 0x9, Id: 0x0
+[1781.044] 78.041 ms for Partition#: 0x9, Size: 1029584 Bytes
+[1784.611]***********Boot PDI Load: Done***********
+[1787.402]Total PLM Boot Time 

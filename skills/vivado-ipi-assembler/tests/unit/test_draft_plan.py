@@ -39,6 +39,9 @@ class DraftPlanTests(unittest.TestCase):
         self.assertIn(("board", "ipcfg::preset_drift"), ops)
         self.assertIn(("cells", "ipiasm::gate_inventory"), ops)
         self.assertIn(("address", "ipiasm::auto_address"), ops)
+        # The PS reaches the NoC, so its coherent ports are proven all-or-none once wired.
+        self.assertIn(("connect", "ipiasm::check_ps_noc_masters"), ops)
+        self.assertNotIn(("qos", "ipiasm::check_ps_noc_masters"), ops)
         self.assertIn(("validate", "ipiasm::validate_bundle"), ops)
         creates = [op for stage in template["stages"] for op in stage["operations"]
                    if op.get("proc") == "ipiasm::create_cell"]
@@ -49,9 +52,24 @@ class DraftPlanTests(unittest.TestCase):
         # Every call fits its helper's signature, so the bound draft compiles to Tcl.
         plan = binder.bind(self.spec, self.intent, self.snapshot, copy.deepcopy(template))
         self.assertIn("ipiasm::create_cell", compiler.compile_plan(plan))
+        # check_overmap fails without a limit: the draft states one or leaves the count to the author.
+        overmap = [op for stage in template["stages"] for op in stage["operations"]
+                   if op.get("proc") == "ipiasm::check_overmap"]
+        self.assertTrue(all(op["args"] and isinstance(op["args"][0], int) for op in overmap), overmap)
+        self.assertTrue(overmap or any("check_overmap <limit>" in item for item in todo), todo)
+        # The bundle runs the same check, so it carries the limit the draft decided, as its
+        # fifth argument; when the count is the author's, the to-do names that argument too.
+        bundle = [op for stage in template["stages"] for op in stage["operations"]
+                  if op.get("proc") == "ipiasm::validate_bundle"]
+        for op in overmap:
+            self.assertEqual([b["args"][4:5] for b in bundle], [[op["args"][0]]], bundle)
+        if not overmap:
+            self.assertTrue(all(len(b["args"]) == 4 for b in bundle), bundle)
+            self.assertTrue(any("fifth argument of ipiasm::validate_bundle" in item for item in todo), todo)
         # What is left needs a decision, and the TODO list says so.
         self.assertTrue(any("apply_automation" in item for item in todo))
         self.assertTrue(any("check_required_reachability" in item for item in todo))
+        self.assertTrue(any("ps_cci" in item and "wire every one" in item for item in todo))
         gaps = draft_plan.compiler_gaps(self.spec, self.intent, self.snapshot, template)
         compile_gaps = [gap for gap in gaps if not gap.startswith("final_gate: ")]
         self.assertTrue(compile_gaps and all("reachability" in gap.lower() for gap in compile_gaps), gaps)
@@ -68,14 +86,18 @@ class DraftPlanTests(unittest.TestCase):
     def test_command_line_writes_template_and_todo_and_prints_one_status_line(self):
         with tempfile.TemporaryDirectory() as root:
             out = Path(root, "assembly_plan.template.json")
+            # The draft records the spec baseline beside the spec, so the spec is copied out of the fixtures.
+            spec = Path(root, "design_spec.json")
+            spec.write_text((FIXTURE / "design_spec.json").read_text())
             result = subprocess.run([sys.executable, str(SKILL / "scripts" / "draft_plan.py"),
-                                     "--spec", str(FIXTURE / "design_spec.json"),
+                                     "--spec", str(spec),
                                      "--intent", str(FIXTURE / "binding_intent.json"),
                                      "--snapshot", str(FIXTURE / "binding_snapshot.json"), "--out", str(out)],
                                     capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(result.stdout.strip().splitlines()[-1].startswith("DRAFT_PLAN:OK ops="))
             self.assertTrue(Path(root, "assembly_plan.template.todo.md").is_file())
+            self.assertTrue(Path(root, "spec_baseline.json").is_file())
             self.assertEqual(json.loads(out.read_text())["schema_version"], 1)
             self.assertLess(len(result.stdout), 4000, "the status output stays short")
 

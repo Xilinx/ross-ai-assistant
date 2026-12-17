@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Vivado 2025.2 or 2026.1 with the Vivado MCP server, and Python 3. Third-party simulators (Questa or ModelSim vsim/vlog, VCS vcs, Xcelium xrun, Riviera-PRO, Active-HDL) need their own install, license and compile_simlib libraries.
 metadata:
   author: AMD Skill Developer
-  version: "1.1.1"
+  version: "1.1.2"
   stage: beta
 allowed-tools: Read Bash Write
 ---

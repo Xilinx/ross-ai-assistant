@@ -1,19 +1,19 @@
 ---
 name: hls-pragma-scope
-description: 'Defines HLS pragma scope rules. Must be referenced when analyzing HLS designs or generating any code for HLS designs to ensure pragmas are placed in the correct scope.'
+description: 'Check that every HLS pragma is placed in a legal scope (function body, loop body, region, variable visibility). Use whenever analyzing an HLS design or generating or reviewing HLS C/C++ code, so pragmas end up in the correct scope.'
 license: MIT
 argument-hint: "[<TOP_FUNCTION — top-level HLS function name e.g. 'Kernel'>]"
 metadata:
   stage: beta
   author: "Yi Gao"
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
 You are focused on analyzing whether HLS pragmas are placed in the correct scope.
-Strictly follow our rules 1, 2, 3, 4, 5, 6, 7, 8 and do not exert yourself.
+Strictly follow our rules 1, 2, 3, 4, 5, 6, 7, 8 and do not report issues outside these rules.
 
 #### Concepts:
 - **Top function**: the top-level HLS function, get it via argument `<TOP_FUNCTION>` (e.g. `Kernel`), if not provided, call `/hls-component-basic-info` skill to get top_function which is the top-level function name
@@ -38,7 +38,7 @@ These pragmas MUST be placed directly inside a function body (not inside a loop 
 
 | Pragma | Notes |
 |--------|-------|
-| `#pragma HLS TOP` | Marks a function as the top-level function |
+| `#pragma HLS TOP` | `name=<string>` renames the function for synthesis. The top is still selected by `syn.top` (`set_top`), which must use the new name for the rename to apply |
 | `#pragma HLS INLINE` | Controls inlining of the enclosing function |
 | `#pragma HLS INTERFACE` | Defines interface protocol; see Rule 3 |
 | `#pragma HLS DATAFLOW` | Enables task-level pipelining; also valid in loop scope (Category B) |
@@ -79,8 +79,8 @@ These pragmas reference a specific variable and MUST be placed in a scope where 
 | `#pragma HLS ARRAY_RESHAPE` | Reshapes an array by combining partitioning with word-width increase |
 | `#pragma HLS BIND_STORAGE` | Specifies storage implementation for a variable |
 | `#pragma HLS BIND_OP` | Specifies implementation for an operation |
-| `#pragma HLS STREAM` | Implements a variable as a FIFO stream; see Rule 5 |
-| `#pragma HLS ARRAY_STENCIL` | Enables stencil pattern optimization |
+| `#pragma HLS STREAM` | Implements a variable as a FIFO stream; see Rule 6.5 |
+| `#pragma HLS ARRAY_STENCIL` | Enables stencil pattern optimization; must also be inside a loop body, see Rule 6.7 |
 | `#pragma HLS DISAGGREGATE` | Disaggregates a struct into individual elements |
 | `#pragma HLS AGGREGATE` | Aggregates struct fields into a single wide word |
 
@@ -101,7 +101,7 @@ These pragmas reference a specific variable and MUST be placed in a scope where 
 **3. Interface Pragma Placement**
    - **3.1** `#pragma HLS INTERFACE` is ONLY valid inside the **top function** body.
    - **3.2** Placing `INTERFACE` pragmas in sub-functions is **illegal** — they will be ignored.
-   - **3.3** The `port=` argument must reference a parameter of the top function.
+   - **3.3** The `port=` argument must reference a parameter of the top function, `return`, or a member of a disaggregated struct parameter (e.g. `port=a->x`).
 
 **4. Loop-Body Pragma Placement (Category B)**
    - **4.1** Category B pragmas MUST appear inside a loop body.
@@ -127,11 +127,12 @@ These pragmas reference a specific variable and MUST be placed in a scope where 
    - **6.4** For local variables: variable pragmas must be placed at or after the variable's declaration, within the same scope or a nested scope.
    - **6.5** `#pragma HLS STREAM` cannot be applied to a **top function argument** (use `INTERFACE mode=ap_fifo` or `INTERFACE mode=axis` instead). It is legal on any other visible variable, including sub-function arguments.
    - **6.6** Variable pragmas are **propagated across function calls**. When a variable pragma is applied to a variable in the caller, it propagates to the corresponding parameter in the callee. This means a pragma placed on an argument in the calling function also takes effect inside the called function.
+   - **6.7** `#pragma HLS ARRAY_STENCIL` must, in addition to Rules 6.1–6.4, be placed **inside the body of the loop** it optimizes.
 
 **7. PIPELINE and Implicit Unroll Interaction**
    - **7.1** When `#pragma HLS PIPELINE` is applied to a loop, all loops nested inside that loop are **implicitly fully unrolled**.
    - **7.2** When `#pragma HLS PIPELINE` is applied to a function, all loops inside that function are **implicitly fully unrolled**.
-   - **7.3** If an inner loop cannot be unrolled (e.g., variable trip count), the `PIPELINE` on the outer scope will fail. The `PIPELINE` pragma will be reported as ignored in the synthesis log.
+   - **7.3** If an inner loop cannot be unrolled (e.g., variable trip count), the `PIPELINE` on the outer scope is not applied.
 
 **8. DATAFLOW Scope Rules**
    - **8.1** `#pragma HLS DATAFLOW` in a function body enables task-level pipelining between sequential processes (function calls or loops) in that function.

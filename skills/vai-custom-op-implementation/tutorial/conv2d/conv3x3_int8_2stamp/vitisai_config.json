@@ -13,14 +13,13 @@
         "overlay": "rai_2x4x4.json",
         "tp_size": 2,
         "experiment_features": [
-          "KeepOrphanNodes"
+          "KeepOrphanNodes",
+          "RequireFullNPUOffload"
         ],
-        "aiecompiler_args": "--compile-for-x86sim=true --x86sim-as-shared-library=true",
+        "aiecompiler_args": "--compile-for-x86sim=true --x86sim-as-shared-library=true --custom-op-debug-info=true",
         "runner_type": "x86sim",
-        "custom_ops": {
-          "mydomain.myconv": {
-            "op_config": "custom_op_myconv/myconv.yaml"
-          }
+        "custom_ops_patterns": {
+          "post_frontend_mlir": ["custom_op_myconv/myconv_match.pdll"]
         }
       }
     }

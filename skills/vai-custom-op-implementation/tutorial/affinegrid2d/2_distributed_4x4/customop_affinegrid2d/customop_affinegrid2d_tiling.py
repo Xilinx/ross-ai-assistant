@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Generic-overlay (AieConfig) tiling for the 4x4-distributed AffineGrid2D op.
 

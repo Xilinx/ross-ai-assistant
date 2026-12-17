@@ -2,10 +2,11 @@
 name: hls-cosim-report
 description: 'Get Vitis HLS cosimulation report information for a given HLS component.'
 license: MIT
+compatibility: "Requires Vitis 2026.1+ and Python 3.9+ (if the default python3 is older, the helper script uses the Python bundled with Vitis)."
 metadata:
   stage: beta
   author: "Alex Li"
-  version: "1.0.0"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -18,9 +19,9 @@ Collect **Vitis HLS cosimulation** artifacts from an HLS component directory and
 
 ## When to use
 
-After cosimulation has completed, use this skill to inspect performance/resource estimates, dataflow process and channel infos for a component.
+After cosimulation has completed, use this skill to inspect cosim performance (II and latency per module and loop, total execution time of the top function) and the dataflow process and channel data for a component.
 
-**Prerequisite:** the component must contain `hls/.autopilot/db/process_info.csv`.
+**Prerequisite:** the component's work directory (`work_dir` in `vitis-comp.json`) must contain `hls/.autopilot/db/process_info.csv`.
 
 ## Inputs
 
@@ -39,8 +40,6 @@ After cosimulation has completed, use this skill to inspect performance/resource
     - `dataflowProcessAndChannelContent`
 
 ## How to invoke
-
-Two equivalent methods — same JSON shape.
 
 ### 1. Inside the Vitis Unified IDE (preferred)
 

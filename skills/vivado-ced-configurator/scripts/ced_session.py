@@ -35,6 +35,26 @@ from structured_config import (StructuredSession, atom, dict_tcl, run_root, spli
 
 LIMITS = dict(begin=3, choose=3, set_options=8, proposals=3)
 APPROVAL = re.compile(r'\b(without asking|ask(ing)? me|approv\w*|confirm\w*|permission)\b', re.I)
+# A software or system outcome (SKILL.md step 4): no CED option or IP parameter sets it.
+SYSTEM_OUTCOME = re.compile(r'\b(?:boots?|booting|runs?\s+(?:petalinux|linux)|meets?\s+timing'
+                            r'|(?:processed|executed|accelerated|computed)\s+(?:on|by|in|with)'
+                            r'|(?:hls|vitis|opencl|software)\s+kernels?)\b', re.I)
+# What to do next per unresolved category; finish puts one line built from these in report.next_step.
+NEXT_STEPS = {
+    'base_unsupported_on_target': "the design that covers it builds only on other boards, so with the user's approval use one "
+                                  'of those boards, or a supported base on this target as a partial result',
+    'supported_design_not_chosen': 'a design that builds on this target covers it, so choose it (with the user\'s approval '
+                                   'if the request named another design)',
+    'design_not_installed': 'the design that covers it is not loadable in this Vivado, so install its device support and begin again',
+    'target_not_installed': 'no installed board or part matches the target, so begin again with an installed one',
+    'not_mapped': 'map it to an option of the chosen design, defer it to Phase 2, or hand it to the next skill',
+    'option_vetoed_by_design': "the design's own logic rejects the requested option value, so choose a value it allows or another design",
+    'phase2_incomplete': 'complete its Phase 2 assignment and selection, or set it with vivado-ip-configurator',
+    'no_ced_provides_this': 'no example design provides it, so build it as a custom block design with vivado-spec-generator, '
+                            'then vivado-ipi-assembler',
+    'not_a_ced_setting': 'a software or system outcome, not a design setting, so handle it in the software flow (for example Vitis)',
+    'store_not_searched': 'the store was never searched for this target, so begin again',
+}
 CELL_ROWS = 40
 
 
@@ -245,7 +265,7 @@ class CEDSession:
         self.unbuildable = entry
         return dict(ced=entry['name'], phase1_options={}, phase2_status='not_needed', full=False)
 
-    def report(self, full=False):
+    def report(self, full=False, coverage=()):
         """The values a final answer reports, so they never need to be inferred."""
         named = self.entry or self.unbuildable
         options = {}
@@ -255,6 +275,13 @@ class CEDSession:
                       phase2_status=self.phase2['status'], full=full)
         if self.port:
             report['port'] = self.port
+        groups = {}
+        for row in coverage:
+            if row.get('category'):
+                groups.setdefault(row['category'], []).append(row['id'])
+        if groups:
+            report['next_step'] = '; '.join(', '.join(ids) + ': ' + NEXT_STEPS[category]
+                                            for category, ids in groups.items()) + '.'
         return report
 
     # ----- shared helpers -------------------------------------------------
@@ -711,6 +738,10 @@ class CEDSession:
                 card['example_boards'] = split_tcl(support.get('boards', ''))[:4]
                 if self.part_only(entry):
                     card['reason'] = 'Part-based variant: it takes a part, not the board ' + self.target['name']
+                else:
+                    # Same explanation the refusal gives, so an unsupported board card is not a bare false (#2168).
+                    listed = ('its example boards are ' + ', '.join(card['example_boards'])) if card['example_boards'] else 'no example board is listed'
+                    card['reason'] = 'Does not support ' + self.target['name'] + '; ' + listed + '.'
         return card
 
     async def op_choose_ced(self, request):
@@ -750,7 +781,8 @@ class CEDSession:
                 why += (' Its board twin is ' + twin['display'] + ', which does build on ' + self.target['name'] + ': '
                         '{"op":"choose_ced","name":"' + twin['display'] + '"}.')
             elif self.part_only(entry):
-                why += ' Its board twin usually carries the same display name without "(Part based)".'
+                why += (' No buildable board twin exists on ' + self.target['name'] + '. If the request names an exact part, '
+                        'finish, stop Vivado, start a new session in this directory, and begin with that part.')
             if port_refused:
                 self.port = dict(refused=port_refused)
             return self.state(refused=entry['display'], report=self.unbuilt_report(entry), example_boards=split_tcl(support.get('boards', ''))[:6],
@@ -769,9 +801,13 @@ class CEDSession:
                                      'finish and report that the requested design does not support this target.')
         if self.mirror.source != 'bundled_offline' and entry['vlnv'] not in self.preloaded:
             # Vivado loads complete folders only; a repo path must contain design folders.
+            # Templates it instantiates were registered from metadata only when the
+            # mirror loaded, so they are loaded again with it.
             folder = await self.run(self.mirror.add_design, entry['root'])
             repo = self.root / 'ced-picks' / entry['name']
-            await self.run(lambda: shutil.copytree(folder, repo / folder.name, dirs_exist_ok=True))
+            copies = [(folder, repo / folder.name)] + [(self.mirror.path / rel, repo / Path(rel).relative_to('ced'))
+                                                       for rel in self.mirror.templates(entry['root'])]
+            await self.run(lambda: [shutil.copytree(source, target, dirs_exist_ok=True) for source, target in copies])
             await self.native('[cedcfg::load_repo ' + atom(repo) + ']')
         support = dict_tcl(split_tcl(await self.native('[cedcfg::support ' + tlist([entry['vlnv']]) + ']'))[0])
         self.entry = entry
@@ -1954,8 +1990,86 @@ class CEDSession:
                     row['status'] = 'unresolved'
             else:
                 row['status'] = 'unresolved'
+            if row['status'] == 'unresolved':
+                row['category'], row['reason'] = self.unresolved_reason(rid)
             rows.append(row)
         return rows
+
+    def covering_design(self, text):
+        """The store design whose name, keywords or options best cover a requirement.
+
+        Only the display name, name, keywords and options count: descriptions and
+        readmes share words such as "video" or "input" with designs that do not
+        provide the feature. Designs the session already showed come first, so a
+        tie names the one the user saw.
+        """
+        if self.index is None:
+            return None
+        stem = lambda words: {w[:-1] if w.endswith('s') and len(w) > 3 else w for w in words}
+        target = [self.requested_target] + ([self.target.get(k, '') for k in ('name', 'board', 'display')] if self.target else [])
+        words = stem(tokens(text)) - stem(tokens(' '.join(target))) - self.GENERIC
+        if not words:
+            return None
+        need, best, seen = min(2, len(words)), (0, None), set()
+        for entry in ([self.unbuildable] if self.unbuildable else []) + list(self.candidates.values()) + self.index.entries:
+            if entry['vlnv'] in seen:
+                continue
+            seen.add(entry['vlnv'])
+            fields = self.index.fields(entry)
+            score = len(words & stem(tokens(' '.join(fields[k] for k in ('display', 'name', 'keywords', 'options')))))
+            if score >= need and score > best[0]:
+                best = (score, entry)
+        return best[1]
+
+    def unresolved_reason(self, rid):
+        """(category, reason) for a requirement finish reports unresolved.
+
+        Each requirement is classified on its own, so a feature no design has is
+        never reported under the category of the base that could not be built.
+        """
+        text = self.requirements[rid]
+        vetoed = [(name, self.design_vetoes[(r, name)], self.veto_requests.get((r, name)))
+                  for r, name in self.design_vetoes if r == rid]
+        if vetoed:
+            return 'option_vetoed_by_design', '; '.join(
+                'The design rejected ' + name + '=' + str(wanted) + ' and kept ' + str(forced) for name, forced, wanted in vetoed) + '.'
+        if rid in self.deferred:
+            cells = self.selected_cells(rid)
+            if self.phase1 is None:
+                why = 'Deferred to Phase 2, but the design was never instantiated.'
+            elif rid not in self.assignments:
+                why = 'Deferred to Phase 2, but never assigned to a generated cell.'
+            elif len(cells) < len(self.assignments[rid]['ids']):
+                why = 'Assigned to ' + ', '.join(self.assignments[rid]['cells']) + ', but no parameter was selected on every cell.'
+            else:
+                why = 'Phase 2 ended with status ' + self.phase2['status'] + ' before the selection was applied.'
+            return 'phase2_incomplete', why
+        if SYSTEM_OUTCOME.search(text):
+            return 'not_a_ced_setting', ('A software or system outcome, not a CED option or IP setting: no example design '
+                                         'sets it, and it is delivered by the software flow on the built platform.')
+        if self.entry:
+            return 'not_mapped', (self.entry['display'] + ' was chosen, but this requirement was never mapped to one of its '
+                                  'options, deferred to Phase 2 or waived.')
+        if self.index is None:
+            return 'store_not_searched', 'The example-design store was never searched, so no design was checked for this.'
+        entry = self.covering_design(text)
+        if entry is None:
+            return 'no_ced_provides_this', 'No example design in the store names or offers this feature.'
+        if self.target is None:
+            return 'target_not_installed', (entry['display'] + ' covers this, but no installed board or part matches ' +
+                                            self.requested_target + ', so nothing could be built.')
+        support = self.support.get(entry['vlnv'], {})
+        target = self.target.get('board') or self.target['name']
+        if support.get('present') != '1':
+            return 'design_not_installed', (entry['display'] + ' covers this, but it is not loadable in this Vivado: '
+                                            'its supported parts are not installed.')
+        if support.get('supported') == '0':
+            why = entry['display'] + ' covers this, but '
+            why += ('it is the part-based variant and takes a part, not the board ' + target + '.') if self.part_only(entry) \
+                else ('it does not support ' + target + '.')
+            boards = split_tcl(support.get('boards', ''))[:4]
+            return 'base_unsupported_on_target', why + (' It builds on ' + ', '.join(boards) + '.' if boards else '')
+        return 'supported_design_not_chosen', entry['display'] + ' builds on ' + target + ' and covers this, but it was not chosen.'
 
     def refuse_premature_finish(self):
         """Say no once to a finish that would throw away an approval already given.
@@ -1982,6 +2096,19 @@ class CEDSession:
                          'session_id and proposal_id ' + self.proposal['id'] + ' first, then finish. Repeat finish only if '
                          'you really mean to decline.')
 
+    async def discard_empty_project(self):
+        """Remove the project of a session that built no design.
+
+        begin creates proj/ before a design is chosen. Left on disk, it makes the
+        next begin in the same directory fail with "Project already exists", so a
+        Part-based design could not be begun again with its exact part (#2148).
+        cedcfg::discard_project keeps a project that holds a block design.
+        """
+        try:
+            await self.native('[cedcfg::discard_project]')
+        except ValueError as exc:
+            self.record(dict(op='discard_project', error=str(exc)[:300]))
+
     async def finish(self, reason=None):
         saved = 'SAVE:UNAVAILABLE'
         if self.stage == 'awaiting_approval':
@@ -1994,6 +2121,8 @@ class CEDSession:
                 saved = await self.native('[cedcfg::save]')
             except Exception as exc:
                 saved = str(exc)[:300]
+            if self.phase1 is None:
+                await self.discard_empty_project()
         closed = await self.close()
         coverage = self.coverage()
         # A port that did not reach the user's board leaves only the reference build:
@@ -2010,7 +2139,7 @@ class CEDSession:
                                 phase1=self.phase1, phase2={k: v for k, v in self.phase2.items() if k != 'readback'},
                                 requirements=coverage, project=str(self.root / 'proj') if self.phase1 and not port_failed else None,
                                 **({'reference_project': str(self.root / 'port-ref')} if self.port_plan else {}),
-                                report=self.report(full),
+                                report=self.report(full, coverage),
                                 **({'reason': reason} if reason else {}),
                                 **({'added_task_requirements': self.added_requirements} if self.added_requirements else {}))
         self.stage = self.final_reply['stage']

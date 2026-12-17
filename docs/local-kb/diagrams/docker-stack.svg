@@ -36,7 +36,7 @@
   <!-- llama.cpp -->
   <rect x="140" y="348" width="400" height="62" rx="8" fill="#efe9fb" stroke="#4b2e83" stroke-width="1.5"/>
   <text x="340" y="375" text-anchor="middle" font-size="15" font-weight="700" fill="#2e1a5c">llama.cpp Embedding Service</text>
-  <text x="340" y="399" text-anchor="middle" font-size="12" fill="#5b4a85">EmbeddingGemma-300M or Qwen3-Embedding-0.6B · /v1/embeddings</text>
+  <text x="340" y="399" text-anchor="middle" font-size="12" fill="#5b4a85">Embedding model · /v1/embeddings</text>
 
   <!-- First-start note -->
   <rect x="60" y="440" width="560" height="64" rx="8" fill="#eaf2fb" stroke="#1a4480" stroke-width="1.5" stroke-dasharray="5,3"/>

@@ -5,8 +5,13 @@ SPDX-License-Identifier: MIT
 
 # Board Catalog (built-in fixed hardware platforms)
 
-> **Compiled from 2026.1 and 2026.2 Vitis installs** (2026.2 for the `vek385_revb`, `vmk365` and `vpk360` rows), verified against the shipped
-> board XSAs at `$XILINX_VITIS/data/embeddedsw/lib/fixed_hwplatforms/<board>.xsa`.
+**Contents**
+
+- [Quick reference](#quick-reference)
+- [Per-board processors](#per-board-processors)
+
+> **Shipped board shortcuts** (the `vek385_revb`, `vmk365` and `vpk360` rows are 2026.2 only; 2026.1 ships `vek385`):
+> the `.xsa` files at `$XILINX_VITIS/data/embeddedsw/lib/fixed_hwplatforms/<board>.xsa`.
 > Ground truth for the shipped board shortcuts, produced by
 > `client.get_processor_os_list(xsa=<fixed_hwplatforms>/<board>.xsa)`.
 > **Regenerate per Vitis release.** For a **custom `.xsa`** (not a board
@@ -17,8 +22,7 @@ SPDX-License-Identifier: MIT
 > in your install's `fixed_hwplatforms/` will **not resolve** (e.g. `scu200` (MicroBlaze-V)
 > needs **2026.1+**; `vek280`/`vek385` need **2025.2+**; `vek385_revb`, `vmk365`, `vpk360` need **2026.2+**,
 > and 2026.2 ships `vek385_revb` in place of `vek385`). `2024.2` marks the skill's supported
-> baseline (board present at or before 2024.2). Verified: `scu200.xsa` is absent in
-> 2024.1/2024.2/2025.1/2025.2 and present from 2026.1.
+> baseline (board present at or before 2024.2); `scu200.xsa` ships from 2026.1.
 
 ## Quick reference
 
@@ -37,6 +41,9 @@ SPDX-License-Identifier: MIT
 | zcu102 | 2024.2 | zynqmp | freertos, linux, standalone | `psu_cortexa53_0` | `psu_cortexa53` |
 | zcu106 | 2024.2 | zynqmp | freertos, linux, standalone | `psu_cortexa53_0` | `psu_cortexa53` |
 | zed | 2024.2 | zynq | freertos, linux, standalone | `ps7_cortexa9_0` | `ps7_cortexa9` |
+
+Bootgen `-arch` for a boot image: `versal` for the `versal` rows, `versal_2ve_2vm` for the `versal (gen2)` rows
+(see [`bootgen.md`](../boot-image/bootgen.md#bootgen-cli-per-arch)).
 
 ## Per-board processors
 

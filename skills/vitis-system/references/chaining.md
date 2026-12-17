@@ -6,15 +6,16 @@ SPDX-License-Identifier: MIT
 # Inputs & outputs (artifact contract)
 
 What this skill consumes and produces. It does not orchestrate or name other skills — it
-operates on artifacts on disk (or, within an in-console session, on components by name). The
+operates on artifacts on disk (or, within one workspace, on components by name). The
 calling agent decides what to run before or after, from these inputs/outputs.
 
 ## This skill's steps
 
 | Step | Consumes | Produces |
 |------|----------|----------|
-| Integration (link) | built AIE component(s) + HLS kernel(s)/`.xo` + an extensible platform (`.xpfm`) | a fixed **`.xsa`** (or **`.vma`** / **`.vss`**) + kernel **`.xo`** |
-| System (package) | the linked containers / `.xo` + an extensible platform; for a fixed `.xsa` linked from an AIE design, also the AIE archive (`libadf.a`) — see [`system/packaging.md`](system/packaging.md) | a deployable image — **SD image / `BOOT.BIN` / `.xclbin`** (`hw`), or an emulation package (`launch_hw_emu.sh` + emu `.xclbin`) (`hw_emu`) |
+| Integration (link) | built AIE component(s) + HLS kernel(s) (the kernel `.xo`, built by the HLS component, is a link input) + an extensible platform (`.xpfm`) | a fixed **`.xsa`** (or **`.vma`**) |
+| Integration, VSS flow | building a VSS (`build_output_type='VSS'`): built AIE component(s) (+ optional HLS kernel(s)), no platform; using a VSS: a **`.vss`** (`user_vss_path`) + HLS kernel `.xo` + an extensible platform (`.xpfm`) — see [`integration/connectivity-cfg.md`](integration/connectivity-cfg.md#consume-a-vss) | building: a **`.vss`**; using: a fixed **`.xsa`** |
+| System (package) | the linked containers / `.xo` + an extensible platform; for a fixed `.xsa` linked from an AIE design, also the AIE archive (`libadf.a`) or the `.vss` — see [`system/packaging.md`](system/packaging.md) | a deployable image — **`BOOT.BIN` / `.xclbin`** (`hw`; an SD image is PetaLinux-only), or an emulation package (`launch_hw_emu.sh` + emu `.xclbin`) (`hw_emu`) |
 
 ## Create is separate from build
 
@@ -40,11 +41,5 @@ platform. See [`system/packaging.md`](system/packaging.md).
 ## On-disk handoff
 
 End each step by emitting its concrete **artifact path** (verified), and begin by consuming a
-path (or, within an in-console hop, a component **by name** — prefer re-fetching by name so it
-survives a console restart). The on-disk artifact is the hand-off, not a live REPL object.
-
-## In-console builds vs `timeoutSeconds`
-
-Builds run in the live IDE session. `hw_emu` builds run in-console; a full **`hw`**
-implementation build may run longer than the `timeoutSeconds` you pass, so it runs headless
-(`vitis -s`) outside the console.
+path (or, within one workspace, a component **by name** — prefer re-fetching by name, since each
+`vitis -s` run is a fresh process). The on-disk artifact is the hand-off, not a live Python object.

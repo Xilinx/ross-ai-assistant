@@ -1,0 +1,2786 @@
+<!DOCTYPE html>
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+<!--
+  pdm-what-if-analysis dashboard template.
+
+  Produce the deliverable with scripts/render_dashboard.py, which replaces the single
+  sentinel below with the contents of power_data.json. Change nothing else.
+
+  The sentinel must appear exactly once - do not repeat it in comments.
+
+  Everything is inline on purpose: fetch() is blocked on file://, and a CDN reference
+  renders blank panels in an offline room without raising.
+
+  This file contains NO device, block, family or part name. Panels, colours and labels
+  are built from the data's own names, so one template serves every device. A validator
+  greps this file for device tokens and fails the run if any appear.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Power what-if</title>
+<style>
+  :root{
+    --bg:#151719; --panel:#1e2124; --panel2:#22262a; --line:#2e3338;
+    --tx:#d7dce1; --dim:#8b949e;
+    --ok:#3fb950; --bad:#f85149; --warn:#d29922; --acc:#4ec9b0; --acc2:#569cd6;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);
+       font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+  header{padding:18px 22px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+  h1{font-size:1.15rem;margin:0 0 2px;font-weight:600}
+  h3{font-size:.8rem;margin:14px 0 6px;color:var(--dim);font-weight:600}
+  h2{font-size:.82rem;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);
+     margin:0 0 12px;font-weight:600;display:flex;justify-content:space-between;
+     align-items:center;gap:10px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+         padding:18px;margin-bottom:16px}
+  #wrap{padding:18px 22px;max-width:1500px;display:grid;
+        grid-template-columns:minmax(320px,380px) minmax(0,1fr);gap:18px;align-items:start}
+  /* Grid items default to min-width:auto, so one wide table or long line would widen the
+     whole page. Let each column shrink, wrap long text, and scroll a wide table inside its
+     own panel instead of sliding the page sideways. */
+  #wrap > *{min-width:0}
+  .panel{overflow-x:auto}
+  li,p,.note,.warnbox,td{overflow-wrap:anywhere}
+  @media(max-width:1000px){#wrap{grid-template-columns:1fr}}
+  /* A rail taller than the viewport pins its own lower half out of reach. Clamp it
+     and let it scroll itself; stickiness survives overflow on the element. */
+  #rail{position:sticky;top:18px;max-height:calc(100vh - 36px);overflow:auto}
+  @media(max-width:1000px){#rail{position:static;max-height:none;overflow:visible}}
+
+  .big{font-size:3.2rem;font-weight:650;color:var(--acc);line-height:1;
+       font-variant-numeric:tabular-nums}
+  .big u{font-size:1.1rem;color:var(--dim);font-weight:500;margin-left:5px;
+         text-decoration:none}
+  .sub{color:var(--dim);font-size:.86rem}
+  .kvs{display:flex;gap:24px;flex-wrap:wrap;font-variant-numeric:tabular-nums;margin-top:14px}
+  .kvs div{font-size:.78rem;color:var(--dim)}
+  .kvs b{display:block;font-size:1.05rem;color:var(--tx);font-weight:600;margin-top:2px}
+  .badge{display:inline-block;padding:3px 11px;border-radius:99px;font-size:.76rem;
+         font-weight:600;letter-spacing:.03em}
+  .b-ok{background:rgba(63,185,80,.15);color:var(--ok);border:1px solid rgba(63,185,80,.4)}
+  .b-bad{background:rgba(248,81,73,.15);color:var(--bad);border:1px solid rgba(248,81,73,.4)}
+  .b-warn{background:rgba(210,153,34,.15);color:var(--warn);border:1px solid rgba(210,153,34,.4)}
+  .b-info{background:rgba(86,156,214,.15);color:var(--acc2);border:1px solid rgba(86,156,214,.4)}
+  .up{color:var(--bad)} .down{color:var(--ok)}
+
+  table{width:100%;border-collapse:collapse;font-size:.87rem}
+  th{text-align:left;color:var(--dim);font-weight:600;font-size:.76rem;
+     text-transform:uppercase;letter-spacing:.05em;padding:6px 8px;
+     border-bottom:1px solid var(--line)}
+  th.num,td.num{text-align:right;font-variant-numeric:tabular-nums}
+  td{padding:6px 8px;border-bottom:1px solid rgba(46,51,56,.55)}
+  .bar{height:15px;border-radius:3px;min-width:2px}
+  .sw{width:9px;height:9px;border-radius:2px;display:inline-block;flex:0 0 auto}
+
+  input[type=range]{width:100%;accent-color:var(--acc)}
+  .ctl{padding:10px 0;border-bottom:1px solid rgba(46,51,56,.55)}
+  .ctl:last-child{border-bottom:0}
+  .ctl .lab{display:block;font-size:.9rem;font-weight:600;color:var(--tx);margin-bottom:3px}
+  .ctl .vals{display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+             font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ctl .val{color:var(--acc);font-weight:600}
+  .ctl .rng{color:var(--dim);font-size:.76rem;margin-top:3px}
+  /* Equal-width cells in a grid, so a set of options wraps into aligned rows; the script sets
+     the column count from the number of options. The cells draw their own dividers, so an
+     unfilled cell in the last row blends into the box. */
+  .seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));
+       background:var(--panel2);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .seg button{background:var(--panel2);color:var(--dim);border:0;box-shadow:0 0 0 1px var(--line);
+              padding:6px 12px;font:inherit;cursor:pointer;text-align:center}
+  .seg button.on{background:var(--acc);color:#08201b;font-weight:650}
+  .btn{background:var(--acc);color:#08201b;border:0;border-radius:6px;padding:8px 16px;
+       font:inherit;font-weight:650;cursor:pointer;width:100%}
+  .btn:active{transform:translateY(1px)}
+  .note{color:var(--dim);font-size:.79rem;margin-top:10px;font-style:italic}
+  .gap{color:var(--dim)}
+  code{background:#101315;padding:1px 5px;border-radius:3px;font-size:.83em}
+  .warnbox{background:rgba(210,153,34,.08);border:1px solid rgba(210,153,34,.35);
+           border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:.82rem}
+  .warnbox b{color:var(--warn)}
+  details summary{cursor:pointer;color:var(--dim);font-size:.82rem}
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">Power what-if</h1>
+  <div class="sub" id="hdr"></div>
+</header>
+
+<div id="wrap">
+
+  <div id="rail">
+    <div class="panel">
+      <h2>Controls</h2>
+      <button id="reset" class="btn">Reset to imported baseline</button>
+      <div class="note" id="explain"></div>
+    </div>
+    <div id="panels"></div>
+  </div>
+
+  <div>
+    <div class="panel" id="verdictPanel" style="display:none"></div>
+
+    <div class="panel">
+      <h2>Live total <span id="kind" class="badge b-info"></span></h2>
+      <div class="big"><span id="total"></span><u id="totalUnit"></u></div>
+      <div class="sub" id="delta"></div>
+      <div class="kvs">
+        <div>Static<b id="stat"></b></div>
+        <div>Dynamic<b id="dyn"></b></div>
+        <div><span id="baseLabel">Imported baseline</span><b id="base"></b></div>
+        <div id="scopeWrap">Total covers<b id="scope"></b></div>
+      </div>
+      <div class="note" id="baseNote"></div>
+    </div>
+
+    <div class="panel" id="importPanel">
+      <h2 id="assumedHead">What the import assumed</h2>
+      <div id="importWarnings"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Where the power goes <span class="sub" id="bkNote"></span></h2>
+      <table id="bk"><thead><tr><th>Block</th><th class="num">Watts</th>
+        <th class="num">% dyn</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="panel" id="skuPanel" style="display:none">
+      <h2>Device</h2>
+      <table id="sku"><thead><tr><th>Device</th><th>Value</th>
+        <th>Source</th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="panel" id="reqPanel" style="display:none">
+      <h2>Requirements this model was built to meet</h2>
+      <table id="req"><thead><tr><th>Id</th><th>Requirement</th><th>Source</th>
+        <th>Block</th><th>Value</th><th>Status</th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="panel" id="railPanel" style="display:none">
+      <h2>Power rails <span class="sub" id="railNote"></span></h2>
+      <div id="rails"></div>
+    </div>
+
+    <div class="panel" id="gapsPanel">
+      <h2>Not represented</h2>
+      <table id="gaps"><thead><tr><th>What</th><th>Why</th>
+        <th class="num">W at baseline</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</div>
+
+<script id="d" type="application/json">{
+ "schema_version": 1,
+ "variant": "estimate",
+ "generated": "2026-11-13T15:00:42+04:00",
+ "tool": {
+  "name": "PDM",
+  "engine_version": "2026.1",
+  "server_version": "2026.11.1",
+  "built_for": "PDM 2026.1, PDM 2026.2",
+  "requested_engine_version": null,
+  "version_match": true
+ },
+ "source": {
+  "kind": "part_selection",
+  "path": "input/PRODUCT-BRIEF.md",
+  "part_requested": "XC2VE3558-SFVA1440-2MP-E-S",
+  "origin": "part"
+ },
+ "cost_model": {
+  "seconds_per_point": 0.389,
+  "points_per_call": 771,
+  "execution_limit_s": 600.0,
+  "grid_points": 12,
+  "measured_pass_seconds": 5.0
+ },
+ "scenarios": [],
+ "advisor": [],
+ "gaps": [
+  {
+   "what": "AI Engine array (aie_ml2) - powered but not configured",
+   "reason": "Brief \u00a72/\u00a79: no AIE workload in this version. Only device static (0.262 W in the static total) is counted; dynamic is 0 W. Adding the inference network needs an AIE compiler .xpe or aie_config records and will raise the total.",
+   "watts_at_baseline": 0.262
+  },
+  {
+   "what": "PL PCIe5 hard block (pl_pcie5) - not configured",
+   "reason": "PCIe is through MMI per brief \u00a74; the separate PL PCIe5 block draws no dynamic power. Include it only if a PL-side PCIe link is added.",
+   "watts_at_baseline": 0.0
+  },
+  {
+   "what": "MRMAC (mrmac) - not configured",
+   "reason": "Not used; 10GbE goes through MMI. Would need an MRMAC IP instance.",
+   "watts_at_baseline": 0.0
+  },
+  {
+   "what": "PL GTYP transceivers beyond MMI - not configured",
+   "reason": "Only the two engine-owned MMI lanes (mmi_gtyp1/2) are in the model. Add GTYP IP if PL serial links exist.",
+   "watts_at_baseline": null
+  },
+  {
+   "what": "URAM (uram) - not configured; BRAM only engine-owned 9 x RAMB36 for MIPI",
+   "reason": "Brief \u00a77 gives no BRAM/URAM counts for the user design. Any block RAM in the pre-processing datapath is missing and will raise the total.",
+   "watts_at_baseline": 0.025
+  },
+  {
+   "what": "ISP tiles 1 and 2 (engine isp_tile2/3_config) and tile 0 core 1 - disabled",
+   "reason": "Brief uses one camera on tile 0. Additional cameras would add roughly 0.13 W per active core at this setting.",
+   "watts_at_baseline": 0.0
+  },
+  {
+   "what": "MMI PCIe1 controller - not used",
+   "reason": "gt1 peripheral \"PCIe0 x2, 10GbE x1\" leaves PCIe1 off, per brief \u00a74.",
+   "watts_at_baseline": 0.0
+  },
+  {
+   "what": "Other PS MIO peripherals (QSPI/OSPI/eMMC/SD/UFS/USB0-1 MIO/GEM/CAN-FD/TTC/I2C) - not configured",
+   "reason": "Not named in the brief. Boot ROM access is modelled as the one SPI interface (\u00a73). Peripheral activity rates are engine-computed and read-only.",
+   "watts_at_baseline": null
+  },
+  {
+   "what": "Clock managers (MMCM/DPLL/X5PLL) for PL - none",
+   "reason": "Brief \u00a77 says the design has no such block. The 8 X5PLLs in the model are engine-owned by the DDR controllers.",
+   "watts_at_baseline": null
+  },
+  {
+   "what": "Board and memory-device power",
+   "reason": "Total is die (on-chip) power. LPDDR5 devices, the x86 host, regulators and off-chip termination power are not included (off-chip VCCO is reported separately in power.pwr).",
+   "watts_at_baseline": null
+  }
+ ],
+ "assumptions": [
+  {
+   "tag": "default",
+   "text": "PL toggle rate 12.5 % (engine default) on logic, LUTRAM, DSP58 and the GPIO, per brief \u00a77 \"default toggle rates\".",
+   "effect": "Logic 6.25-50 %: 19.39-22.80 W (+0.97 W per 12.5 % step). DSP 6.25-50 %: 19.81-20.33 W."
+  },
+  {
+   "tag": "default",
+   "text": "GPIO: LVCMOS 1.8 V drive 4 mA (engine default), 0 pF output load, output-enable rate engine default (reads 0.0, prices as 1.0).",
+   "effect": "Output-enable 0-1: 0.012 W span."
+  },
+  {
+   "tag": "default",
+   "text": "I3C, SPI and UART placed on PMC MIO bank 500 (brief says PS MIO, bank not stated).",
+   "effect": "About 0.04 W VCCO 1.8 V; other banks would be similar."
+  },
+  {
+   "tag": "derived",
+   "text": "LPDDR5 requires dram_type Component_x16 in this engine (the only type offering LPDDR5).",
+   "effect": "None - forced by the engine."
+  },
+  {
+   "tag": "default",
+   "text": "DDR data pattern Typical, access pattern Sequential, no inline crypto (engine defaults).",
+   "effect": "Data pattern Low..Hammer: 19.87-19.95 W."
+  },
+  {
+   "tag": "derived",
+   "text": "DDR NoC endpoints = ISP, PL, VCU, MMI (capture, pre-processing, codec, overlay per \u00a75); engine splits each controller's 6000/4000 MB/s evenly over the four paths (1500/1000 MB/s each). AIE excluded.",
+   "effect": "Not swept; NoC 1.18 W dynamic total."
+  },
+  {
+   "tag": "derived",
+   "text": "ISP tile 0 = IP tile0, modelled by the engine as isp_tile1_config Core 0; \"memory output\" = LIMO; 1920x1080 (2.1 MP) quantised up to 4 MP, the smallest step.",
+   "effect": "Errs high by < 0.01 W (4 to 8 MP spans 0.028 W)."
+  },
+  {
+   "tag": "default",
+   "text": "MIPI D-PHY receiver: engine-created 1 clock + 4 data lanes at 1500 Mb/s plus 3292 LUT / 4784 FF / 9 BRAM36 of MIPI soft logic at 200 MHz.",
+   "effect": "About 0.06 W combined; a lower lane rate for 1080p60 would read slightly lower."
+  },
+  {
+   "tag": "derived",
+   "text": "Codec \"4K\" = 3840x2160 (UHD); HEVC, 60 fps, 1 stream (engine defaults, not stated in the brief). The decoder's power is reported inside the Encoder row.",
+   "effect": "Frame rate 15/30/60: 19.42/19.57/19.88 W."
+  },
+  {
+   "tag": "derived",
+   "text": "FPD interconnect = 50 % x 1875 = 937.5 MHz; APU load \"Mid - 50%\", a78_clock_gate 0 (measured: 1 gates the cluster off); ASU clock_gate 0; RPU active_blocks 1 = one core per cluster.",
+   "effect": "Gating one APU cluster would save 0.46 W; brief forbids it."
+  },
+  {
+   "tag": "default",
+   "text": "PL clocks: source Internal, engine-default fanout and enable rates (fanout/site 6.5, slice enable 0.5).",
+   "effect": "Clocking 1.74 W dynamic includes DDR/MIPI clock trees."
+  },
+  {
+   "tag": "default",
+   "text": "MMI: DP controller Normal, USB Host (engine defaults); GPU slices not power-gated.",
+   "effect": "MMI 1.44 W dynamic."
+  },
+  {
+   "tag": "default",
+   "text": "VCCINT Mid 0.8 V and PS LPD/FPD 0.8 V (engine defaults); rail consolidation \"SoC Mode\" (engine default).",
+   "effect": "Not swept; VCCINT is fixed on this part in this release."
+  },
+  {
+   "tag": "user",
+   "text": "Process Typical (brief \u00a78). Typical is not worst case.",
+   "effect": "Maximum at 45 C: 21.159 W (+1.279 W). Maximum at 100 C: 31.524 W, over the 30 W budget."
+  }
+ ],
+ "device": {
+  "part": "XC2VE3558-SFVA1440-2MP-E-S",
+  "family": "Versal AI Edge Series Gen 2",
+  "architecture": "Versal",
+  "speed_grade": "-2MP",
+  "temp_grade": "E",
+  "capability_signature": "bram/bram_config+clock/clock_config+clock/clock_mgr_config+dsp/dsp_config+gtyp/gtyp_config+io/io_config+isp/isp_tile1_config+isp/isp_tile2_config+isp/isp_tile3_config+logic/logic_config+mmi/display_controller_config+mmi/gpu_config+mmi/gt_quad1_config+mmi/gt_quad2_config+noc_ddrmc5/ddrmc_config+noc_ddrmc5/frequency+noc_ddrmc5/noc_config+power_management/clock_domain_power+power_management/potential_savings+ps/asu+ps/fpd_a78_config+ps/fpd_interconnect+ps/lpd_bank502_config+ps/lpd_interconnect+ps/lpd_r52_config+ps/pmc_bank500_config+ps/pmc_bank501_config+ps/pmc_bank503_config+ps/pmc_config+vcu/vcu_config",
+  "power_read_path": "scalar",
+  "total_scope": "die",
+  "split_available": true,
+  "tj_min_c": 0.0,
+  "tj_max_c": 100.0,
+  "sku_lock": {
+   "base_device": {
+    "value": "XC2VE3558",
+    "source": "user"
+   },
+   "package": {
+    "value": "SFVA1440",
+    "source": "user"
+   },
+   "speed_grade": {
+    "value": "-2MP",
+    "source": "user"
+   },
+   "temp_grade": {
+    "value": "E",
+    "source": "user"
+   }
+  }
+ },
+ "baseline": {
+  "total_w": 19.88,
+  "static_w": 1.568,
+  "dynamic_w": 18.312,
+  "tj_c": 45.0,
+  "process": "Typical",
+  "drift_tolerance_w": 0.005,
+  "fingerprint": {
+   "blocks_w": {
+    "LPD (PS)": 1.408,
+    "FPD (PS)": 3.573,
+    "NoC": 1.177,
+    "Clocking": 1.742,
+    "Logic": 1.261,
+    "BRAM": 0.025,
+    "DSP": 0.219,
+    "Interface": 3.785,
+    "Hard MC": 1.759,
+    "GTYP": 1.142,
+    "VCU": 0.649,
+    "ISP": 0.133,
+    "MMI": 1.438
+   },
+   "record_counts": {
+    "ps/pmc_config": 1,
+    "ps/lpd_r52_config": 5,
+    "ps/lpd_interconnect": 1,
+    "ps/asu": 1,
+    "ps/fpd_a78_config": 4,
+    "ps/fpd_interconnect": 1,
+    "ps/pmc_bank500_config": 15,
+    "ps/pmc_bank501_config": 17,
+    "ps/lpd_bank502_config": 12,
+    "ps/pmc_bank503_config": 1,
+    "noc_ddrmc5/frequency": 1,
+    "noc_ddrmc5/ddrmc_config": 4,
+    "noc_ddrmc5/noc_config": 16,
+    "clock/clock_config": 20,
+    "clock/clock_mgr_config": 8,
+    "logic/logic_config": 4,
+    "bram/bram_config": 1,
+    "dsp/dsp_config": 1,
+    "io/io_config": 47,
+    "gtyp/gtyp_config": 2,
+    "vcu/vcu_config": 2,
+    "isp/isp_tile1_config": 2,
+    "isp/isp_tile2_config": 2,
+    "isp/isp_tile3_config": 2,
+    "mmi/gpu_config": 2,
+    "mmi/gt_quad1_config": 3,
+    "mmi/gt_quad2_config": 3,
+    "mmi/display_controller_config": 1,
+    "power_management/clock_domain_power": 20,
+    "power_management/potential_savings": 20
+   }
+  }
+ },
+ "breakdown": [
+  {
+   "block": "Interface",
+   "watts": 3.785,
+   "pct_dynamic": 20.7
+  },
+  {
+   "block": "FPD (PS)",
+   "watts": 3.573,
+   "pct_dynamic": 19.5
+  },
+  {
+   "block": "Hard MC",
+   "watts": 1.759,
+   "pct_dynamic": 9.6
+  },
+  {
+   "block": "Clocking",
+   "watts": 1.742,
+   "pct_dynamic": 9.5
+  },
+  {
+   "block": "Static (leakage, all blocks)",
+   "watts": 1.568,
+   "pct_dynamic": null
+  },
+  {
+   "block": "MMI",
+   "watts": 1.438,
+   "pct_dynamic": 7.9
+  },
+  {
+   "block": "LPD (PS)",
+   "watts": 1.408,
+   "pct_dynamic": 7.7
+  },
+  {
+   "block": "Logic",
+   "watts": 1.261,
+   "pct_dynamic": 6.9
+  },
+  {
+   "block": "NoC",
+   "watts": 1.177,
+   "pct_dynamic": 6.4
+  },
+  {
+   "block": "GTYP",
+   "watts": 1.142,
+   "pct_dynamic": 6.2
+  },
+  {
+   "block": "VCU",
+   "watts": 0.649,
+   "pct_dynamic": 3.5
+  },
+  {
+   "block": "DSP",
+   "watts": 0.219,
+   "pct_dynamic": 1.2
+  },
+  {
+   "block": "ISP",
+   "watts": 0.133,
+   "pct_dynamic": 0.7
+  },
+  {
+   "block": "BRAM",
+   "watts": 0.025,
+   "pct_dynamic": 0.1
+  }
+ ],
+ "controls": [
+  {
+   "id": "thermal.tj",
+   "label": "Junction temperature",
+   "block": "Environment",
+   "kind": "slider",
+   "field_type": "float",
+   "unit": "\u00b0C",
+   "range_source": "bounds",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 7.347,
+   "stops": [
+    {
+     "x": 0,
+     "label": "0 \u00b0C",
+     "total_w": 18.83,
+     "static_w": 0.518,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 25,
+     "label": "25 \u00b0C",
+     "total_w": 19.211,
+     "static_w": 0.899,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 45,
+     "label": "45 \u00b0C",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 65,
+     "label": "65 \u00b0C",
+     "total_w": 21.13,
+     "static_w": 2.817,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 85,
+     "label": "85 \u00b0C",
+     "total_w": 23.395,
+     "static_w": 5.083,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 100,
+     "label": "100 \u00b0C",
+     "total_w": 26.177,
+     "static_w": 7.865,
+     "dynamic_w": 18.312
+    }
+   ],
+   "provenance": "user",
+   "provenance_note": "Brief \u00a78: 45 \u00b0C (Force Tj). Device range 0\u2013100 \u00b0C (E grade)."
+  },
+  {
+   "id": "process.corner",
+   "label": "Process corner",
+   "block": "Environment",
+   "kind": "segmented",
+   "field_type": "string",
+   "unit": null,
+   "range_source": "valid_values",
+   "baseline_index": 0,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 1.279,
+   "stops": [
+    {
+     "x": "Typical",
+     "label": "Typical",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": "Maximum",
+     "label": "Maximum",
+     "total_w": 21.159,
+     "static_w": 2.847,
+     "dynamic_w": 18.312
+    }
+   ],
+   "provenance": "user",
+   "provenance_note": "Brief \u00a78: Typical. Maximum is the worst-case corner."
+  },
+  {
+   "id": "logic.toggle_rate",
+   "label": "PL logic + LUTRAM toggle rate",
+   "block": "Logic",
+   "kind": "slider",
+   "field_type": "float",
+   "unit": null,
+   "range_source": "valid_values",
+   "baseline_index": 1,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 3.41,
+   "stops": [
+    {
+     "x": 0.0625,
+     "label": "0.0625",
+     "total_w": 19.392,
+     "static_w": 1.568,
+     "dynamic_w": 17.824
+    },
+    {
+     "x": 0.125,
+     "label": "0.125",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 0.25,
+     "label": "0.25",
+     "total_w": 20.854,
+     "static_w": 1.568,
+     "dynamic_w": 19.286
+    },
+    {
+     "x": 0.375,
+     "label": "0.375",
+     "total_w": 21.828,
+     "static_w": 1.568,
+     "dynamic_w": 20.26
+    },
+    {
+     "x": 0.5,
+     "label": "0.5",
+     "total_w": 22.802,
+     "static_w": 1.568,
+     "dynamic_w": 21.234
+    }
+   ],
+   "provenance": "default",
+   "provenance_note": "Brief \u00a77 says \"use default toggle rates\": engine default 12.5 % on all three user logic records."
+  },
+  {
+   "id": "dsp.toggle_rate",
+   "label": "DSP58 toggle rate",
+   "block": "DSP",
+   "kind": "slider",
+   "field_type": "float",
+   "unit": null,
+   "range_source": "valid_values",
+   "baseline_index": 1,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.522,
+   "stops": [
+    {
+     "x": 0.0625,
+     "label": "0.0625",
+     "total_w": 19.805,
+     "static_w": 1.568,
+     "dynamic_w": 18.237
+    },
+    {
+     "x": 0.125,
+     "label": "0.125",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 0.25,
+     "label": "0.25",
+     "total_w": 20.029,
+     "static_w": 1.568,
+     "dynamic_w": 18.461
+    },
+    {
+     "x": 0.5,
+     "label": "0.5",
+     "total_w": 20.327,
+     "static_w": 1.568,
+     "dynamic_w": 18.759
+    }
+   ],
+   "provenance": "default",
+   "provenance_note": "Engine default 12.5 % (brief \u00a77: default toggle rates)."
+  },
+  {
+   "id": "io.gpio_output_enable_rate",
+   "label": "GPIO (HDIO) output-enable rate",
+   "block": "Interface",
+   "kind": "slider",
+   "field_type": "float",
+   "unit": null,
+   "range_source": "valid_values",
+   "baseline_index": 3,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.012,
+   "stops": [
+    {
+     "x": 0.0,
+     "label": "0.0",
+     "total_w": 19.868,
+     "static_w": 1.568,
+     "dynamic_w": 18.3
+    },
+    {
+     "x": 0.25,
+     "label": "0.25",
+     "total_w": 19.871,
+     "static_w": 1.568,
+     "dynamic_w": 18.303
+    },
+    {
+     "x": 0.5,
+     "label": "0.5",
+     "total_w": 19.874,
+     "static_w": 1.568,
+     "dynamic_w": 18.306
+    },
+    {
+     "x": 1.0,
+     "label": "1.0",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    }
+   ],
+   "provenance": "default",
+   "provenance_note": "Not stated. Engine default reads 0.0 but prices identically to 1.0 until written; baseline shown at 1.0."
+  },
+  {
+   "id": "ddr.data_pattern",
+   "label": "LPDDR5 data pattern (all 4 controllers)",
+   "block": "Hard MC",
+   "kind": "segmented",
+   "field_type": "string",
+   "unit": null,
+   "range_source": "valid_values",
+   "baseline_index": 1,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.083,
+   "stops": [
+    {
+     "x": "Low",
+     "label": "Low",
+     "total_w": 19.869,
+     "static_w": 1.568,
+     "dynamic_w": 18.301
+    },
+    {
+     "x": "Typical",
+     "label": "Typical",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": "Random",
+     "label": "Random",
+     "total_w": 19.905,
+     "static_w": 1.568,
+     "dynamic_w": 18.337
+    },
+    {
+     "x": "Hammer Pattern",
+     "label": "Hammer Pattern",
+     "total_w": 19.952,
+     "static_w": 1.568,
+     "dynamic_w": 18.384
+    }
+   ],
+   "provenance": "default",
+   "provenance_note": "Not stated; engine default \"Typical\"."
+  },
+  {
+   "id": "vcu.frame_rate",
+   "label": "Codec frame rate (encode + decode)",
+   "block": "VCU",
+   "kind": "segmented",
+   "field_type": "string",
+   "unit": "fps",
+   "range_source": "valid_values",
+   "baseline_index": 2,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.461,
+   "stops": [
+    {
+     "x": "15",
+     "label": "15",
+     "total_w": 19.419,
+     "static_w": 1.568,
+     "dynamic_w": 17.851
+    },
+    {
+     "x": "30",
+     "label": "30",
+     "total_w": 19.572,
+     "static_w": 1.568,
+     "dynamic_w": 18.004
+    },
+    {
+     "x": "60",
+     "label": "60",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    }
+   ],
+   "provenance": "default",
+   "provenance_note": "Frame rate for the 4K codec not stated; engine default 60 fps."
+  },
+  {
+   "id": "isp.resolution",
+   "label": "ISP tile 0 resolution step",
+   "block": "ISP",
+   "kind": "segmented",
+   "field_type": "int",
+   "unit": "MP",
+   "range_source": "valid_values",
+   "baseline_index": 0,
+   "clean": true,
+   "drift_w": 0.0,
+   "span_w": 0.028,
+   "stops": [
+    {
+     "x": 4,
+     "label": "4",
+     "total_w": 19.88,
+     "static_w": 1.568,
+     "dynamic_w": 18.312
+    },
+    {
+     "x": 5,
+     "label": "5",
+     "total_w": 19.886,
+     "static_w": 1.568,
+     "dynamic_w": 18.318
+    },
+    {
+     "x": 8,
+     "label": "8",
+     "total_w": 19.908,
+     "static_w": 1.568,
+     "dynamic_w": 18.34
+    }
+   ],
+   "provenance": "derived",
+   "provenance_note": "1920\u00d71080 (2.1 MP) quantised up to the smallest engine step, 4 MP; errs high."
+  }
+ ],
+ "combination": {
+  "threshold_w": 0.1,
+  "spot_checks": [
+   {
+    "pair": "thermal.tj x process.corner",
+    "measured_w": 31.524,
+    "additive_w": 27.456,
+    "interaction_w": 4.068
+   },
+   {
+    "pair": "thermal.tj x logic.toggle_rate",
+    "measured_w": 29.099,
+    "additive_w": 29.099,
+    "interaction_w": 0.0
+   },
+   {
+    "pair": "process.corner x logic.toggle_rate",
+    "measured_w": 24.081,
+    "additive_w": 24.081,
+    "interaction_w": 0.0
+   },
+   {
+    "pair": "thermal.tj x vcu.frame_rate",
+    "measured_w": 25.716,
+    "additive_w": 25.716,
+    "interaction_w": -0.0
+   },
+   {
+    "pair": "logic.toggle_rate x dsp.toggle_rate",
+    "measured_w": 23.249,
+    "additive_w": 23.249,
+    "interaction_w": -0.0
+   }
+  ],
+  "clusters": [
+   {
+    "id": "env_tj_process",
+    "axes": [
+     "process.corner",
+     "thermal.tj"
+    ],
+    "grid": {
+     "0-0": {
+      "total_w": 18.83,
+      "static_w": 0.518,
+      "dynamic_w": 18.312
+     },
+     "0-1": {
+      "total_w": 19.211,
+      "static_w": 0.899,
+      "dynamic_w": 18.312
+     },
+     "0-2": {
+      "total_w": 19.88,
+      "static_w": 1.568,
+      "dynamic_w": 18.312
+     },
+     "0-3": {
+      "total_w": 21.13,
+      "static_w": 2.817,
+      "dynamic_w": 18.312
+     },
+     "0-4": {
+      "total_w": 23.395,
+      "static_w": 5.083,
+      "dynamic_w": 18.312
+     },
+     "0-5": {
+      "total_w": 26.177,
+      "static_w": 7.865,
+      "dynamic_w": 18.312
+     },
+     "1-0": {
+      "total_w": 19.267,
+      "static_w": 0.955,
+      "dynamic_w": 18.312
+     },
+     "1-1": {
+      "total_w": 19.985,
+      "static_w": 1.673,
+      "dynamic_w": 18.312
+     },
+     "1-2": {
+      "total_w": 21.159,
+      "static_w": 2.847,
+      "dynamic_w": 18.312
+     },
+     "1-3": {
+      "total_w": 23.277,
+      "static_w": 4.965,
+      "dynamic_w": 18.312
+     },
+     "1-4": {
+      "total_w": 27.017,
+      "static_w": 8.705,
+      "dynamic_w": 18.312
+     },
+     "1-5": {
+      "total_w": 31.524,
+      "static_w": 13.212,
+      "dynamic_w": 18.312
+     }
+    }
+   },
+   {
+    "id": "single_logic_toggle_rate",
+    "axes": [
+     "logic.toggle_rate"
+    ]
+   },
+   {
+    "id": "single_dsp_toggle_rate",
+    "axes": [
+     "dsp.toggle_rate"
+    ]
+   },
+   {
+    "id": "single_io_gpio_output_enable_rate",
+    "axes": [
+     "io.gpio_output_enable_rate"
+    ]
+   },
+   {
+    "id": "single_ddr_data_pattern",
+    "axes": [
+     "ddr.data_pattern"
+    ]
+   },
+   {
+    "id": "single_vcu_frame_rate",
+    "axes": [
+     "vcu.frame_rate"
+    ]
+   },
+   {
+    "id": "single_isp_resolution",
+    "axes": [
+     "isp.resolution"
+    ]
+   }
+  ]
+ },
+ "audit": [
+  {
+   "id": "R1",
+   "rid": "R1",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "XC2VE3558-SFVA1440-2MP-E-S"
+   }
+  },
+  {
+   "id": "R2",
+   "rid": "R2",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "Force Tj, 45.0 \u00b0C"
+   }
+  },
+  {
+   "id": "R3",
+   "rid": "R3",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "Typical"
+   }
+  },
+  {
+   "id": "R4",
+   "rid": "R4",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "budget 30 W; total 19.880 W"
+   }
+  },
+  {
+   "id": "R5",
+   "rid": "R5",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'FPMC_IRO_CLK': {'freq': '400', 'load': '50.00 %'}}"
+   }
+  },
+  {
+   "id": "R6",
+   "rid": "R6",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'Cluster 0': ('1', 875.0, 0.5), 'Cluster 1': ('1', 875.0, 0.5), 'Cluster 2': ('1', 875.0, 0.5), 'Cluster 3': ('1', 875.0, 0.5), 'Cluster 4': ('1', 875.0, 0.5)}"
+   }
+  },
+  {
+   "id": "R7",
+   "rid": "R7",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'Interconnect': {'clock_freq': 875.0, 'load': 0.5, 'vcc_lpd_power': 0.629}}"
+   }
+  },
+  {
+   "id": "R8",
+   "rid": "R8",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'Cluster 0': ('1', 1875.0, 'Mid - 50%', '0'), 'Cluster 1': ('1', 1875.0, 'Mid - 50%', '0'), 'Cluster 2': ('1', 1875.0, 'Mid - 50%', '0'), 'Cluster 3': ('1', 1875.0, 'Mid - 50%', '0')}"
+   }
+  },
+  {
+   "id": "R9",
+   "rid": "R9",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'Interconnect': {'clock_freq': 937.5, 'load': 0.5, 'vcc_fpd_power': 1.698}}"
+   }
+  },
+  {
+   "id": "R10",
+   "rid": "R10",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'ASU': {'clock_freq': 500.0, 'clock_gate': '0', 'load': 0.5, 'vcc_lpd_power': 0.286}}"
+   }
+  },
+  {
+   "id": "R11",
+   "rid": "R11",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'UART': '1', 'SPI': '1', 'I3C': '1'}"
+   }
+  },
+  {
+   "id": "R12",
+   "rid": "R12",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'ddrmc_0': ('LPDDR5', 8533, 1, 32, 'Disabled'), 'ddrmc_1': ('LPDDR5', 8533, 1, 32, 'Disabled'), 'ddrmc_2': ('LPDDR5', 8533, 1, 32, 'Disabled'), 'ddrmc_3': ('LPDDR5', 8533, 1, 32, 'Disabled')}"
+   }
+  },
+  {
+   "id": "R13",
+   "rid": "R13",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'ddrmc_0': (6000, 4000), 'ddrmc_1': (6000, 4000), 'ddrmc_2': (6000, 4000), 'ddrmc_3': (6000, 4000)}"
+   }
+  },
+  {
+   "id": "R14",
+   "rid": "R14",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'Frequency (MHz)': {'value': 1000.0}}"
+   }
+  },
+  {
+   "id": "R15",
+   "rid": "R15",
+   "status": "REVIEW",
+   "claim": "modelled with quantisation: 1920x1080 entered as the 4 MP step (smallest offered); +0.006 W per step up",
+   "value": {
+    "kind": "text",
+    "text": "{'core_type': 'LIMO', 'num_of_sensors': 1, 'resolution': 4, 'frame_rate': 60} MIPI RX True"
+   }
+  },
+  {
+   "id": "R16",
+   "rid": "R16",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'Encoder': ('Encoder Enabled', '950', '3840x2160', '12 bpc', '4:4:4'), 'Decoder': ('Decoder Enabled', '1050', '3840x2160', '12 bpc', '4:4:4')}"
+   }
+  },
+  {
+   "id": "R17",
+   "rid": "R17",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'peripheral': 'PCIe0 x2, 10GbE x1', 'pcie0_speed': 'GEN 5 (32 GT/s)', 'pcie1_speed': ''}"
+   }
+  },
+  {
+   "id": "R18",
+   "rid": "R18",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'peripheral': 'USB, DP x2', 'dp_controller_config': 'Normal', 'usb_config': 'USB Host'}"
+   }
+  },
+  {
+   "id": "R19",
+   "rid": "R19",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'slice0': {'clock_freq': 525.0, 'power_gate_switch': False, 'load': 0.5}, 'slice1': {'clock_freq': 525.0, 'power_gate_switch': False, 'load': 0.5}}"
+   }
+  },
+  {
+   "id": "R20",
+   "rid": "R20",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'clk_100': 100.0, 'clk_400': 400.0}"
+   }
+  },
+  {
+   "id": "R21",
+   "rid": "R21",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "35000 LUT/60000 FF @ 100.000 MHz (clk_100)"
+   }
+  },
+  {
+   "id": "R22",
+   "rid": "R22",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "50000 LUT/100000 FF @ 400.000 MHz (clk_400)"
+   }
+  },
+  {
+   "id": "R23",
+   "rid": "R23",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "9000 LUTRAM @ 400.000 MHz (clk_400)"
+   }
+  },
+  {
+   "id": "R24",
+   "rid": "R24",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "100 DSP58 @ 400.000 MHz (clk_400)"
+   }
+  },
+  {
+   "id": "R25",
+   "rid": "R25",
+   "status": "REVIEW",
+   "claim": "modelled; output-enable rate left at engine default (reads 0.0, prices as 1.0 until written)",
+   "value": {
+    "kind": "text",
+    "text": "HD LVCMOS 1.8V 4mA 32 bidir @ 100.000 MHz (clk_100)"
+   }
+  },
+  {
+   "id": "R26",
+   "rid": "R26",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "toggle 0.125/0.125/0.125, DSP 0.125, GPIO 0.125"
+   }
+  },
+  {
+   "id": "R27",
+   "rid": "R27",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "AIE dynamic 0.0 W, AIE static 0.262 W, aie_config records 0"
+   }
+  },
+  {
+   "id": "R28",
+   "rid": "R28",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'mipi_isp_logic': (3292, 4784, '200.000 MHz (mipi_isp_clk)')}"
+   }
+  },
+  {
+   "id": "R29",
+   "rid": "R29",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "16 NoC paths, e.g. ('ddrmc_0_1/PL', {'data_path': 'PL_TO_DDR5', 'read_bandwidth': 1500, 'write_bandwidth': 1000, 'read_transaction_size': 64, 'write_transaction_size': 64, 'switches': 7, 'vcc_soc_power': 0.038, 'user_comments': ''})"
+   }
+  },
+  {
+   "id": "R30",
+   "rid": "R30",
+   "status": "OK",
+   "claim": "requirement modelled and read back",
+   "value": {
+    "kind": "text",
+    "text": "{'mmi_gtyp1': (2, 32.0), 'mmi_gtyp2': (1, 10.0)}"
+   }
+  },
+  {
+   "id": "REPLAY",
+   "status": "OK",
+   "claim": "power_model.py rebuilt the estimate in a fresh engine session",
+   "value": {
+    "kind": "pair",
+    "a_label": "estimate",
+    "a_w": 19.88,
+    "b_label": "replay",
+    "b_w": 19.88
+   }
+  },
+  {
+   "id": "CLOCKS",
+   "status": "OK",
+   "claim": "every utilisation record carries a clock reference",
+   "value": {
+    "kind": "list",
+    "items": [
+     "logic/logic_config:mipi_isp_logic -> 200.000 MHz (mipi_isp_clk)",
+     "logic/logic_config:pl_ctrl_100 -> 100.000 MHz (clk_100)",
+     "logic/logic_config:pl_datapath_400 -> 400.000 MHz (clk_400)",
+     "logic/logic_config:pl_lutram_400 -> 400.000 MHz (clk_400)",
+     "dsp/dsp_config:pl_dsp58_400 -> 400.000 MHz (clk_400)",
+     "bram/bram_config:mipi_isp_bram -> 200.000 MHz (mipi_isp_clk)"
+    ]
+   }
+  },
+  {
+   "id": "io.gpio_output_enable_rate",
+   "status": "REVIEW",
+   "claim": "sweep restore by writing 0.0 back left -0.012 W; record recreated from its recorded step, baseline 19.880 W returned exactly",
+   "value": {
+    "kind": "pair",
+    "a_label": "after write-back",
+    "a_w": 19.868,
+    "b_label": "after recreate",
+    "b_w": 19.88
+   }
+  },
+  {
+   "id": "thermal.tj",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 7.347,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "process.corner",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 1.279,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "logic.toggle_rate",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 3.41,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "dsp.toggle_rate",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.522,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "ddr.data_pattern",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.083,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "vcu.frame_rate",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.461,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  },
+  {
+   "id": "isp.resolution",
+   "status": "OK",
+   "claim": "sweep restored baseline",
+   "value": {
+    "kind": "pair",
+    "a_label": "span",
+    "a_w": 0.028,
+    "b_label": "drift",
+    "b_w": 0.0
+   }
+  }
+ ],
+ "model_inputs": {
+  "static_only": false,
+  "utilisation": [
+   {
+    "resource": "logic/logic_config",
+    "record": "mipi_isp_logic",
+    "clock_ref": "200.000 MHz (mipi_isp_clk)"
+   },
+   {
+    "resource": "logic/logic_config",
+    "record": "pl_ctrl_100",
+    "clock_ref": "100.000 MHz (clk_100)"
+   },
+   {
+    "resource": "logic/logic_config",
+    "record": "pl_datapath_400",
+    "clock_ref": "400.000 MHz (clk_400)"
+   },
+   {
+    "resource": "logic/logic_config",
+    "record": "pl_lutram_400",
+    "clock_ref": "400.000 MHz (clk_400)"
+   },
+   {
+    "resource": "dsp/dsp_config",
+    "record": "pl_dsp58_400",
+    "clock_ref": "400.000 MHz (clk_400)"
+   },
+   {
+    "resource": "bram/bram_config",
+    "record": "mipi_isp_bram",
+    "clock_ref": "200.000 MHz (mipi_isp_clk)"
+   }
+  ]
+ },
+ "requirements": [
+  {
+   "rid": "R1",
+   "claim": "Target device XC2VE3558-SFVA1440-2MP-E-S",
+   "source": "product brief \u00a78",
+   "source_type": "user",
+   "target_block": "Environment",
+   "expected_value": "XC2VE3558-SFVA1440-2MP-E-S",
+   "status": "modelled"
+  },
+  {
+   "rid": "R2",
+   "claim": "Junction temperature 45 \u00b0C",
+   "source": "product brief \u00a78",
+   "source_type": "user",
+   "target_block": "Environment",
+   "expected_value": "Force Tj, 45 \u00b0C",
+   "status": "modelled"
+  },
+  {
+   "rid": "R3",
+   "claim": "Process corner Typical",
+   "source": "product brief \u00a78",
+   "source_type": "user",
+   "target_block": "Environment",
+   "expected_value": "Typical",
+   "status": "modelled"
+  },
+  {
+   "rid": "R4",
+   "claim": "Power budget 30 W",
+   "source": "product brief \u00a78",
+   "source_type": "user",
+   "target_block": "Environment",
+   "expected_value": "30 W (verdict only, not a model input)",
+   "status": "modelled"
+  },
+  {
+   "rid": "R5",
+   "claim": "PMC always on, 50 % load",
+   "source": "product brief \u00a76",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "pmc_config load 50.00 % (IRO 400 MHz fixed)",
+   "status": "modelled"
+  },
+  {
+   "rid": "R6",
+   "claim": "RPU: 1 core in each of 5 clusters, 875 MHz, 50 % load",
+   "source": "product brief \u00a76",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "lpd_r52_config Cluster 0-4: active_blocks 1, 875 MHz, load 0.5",
+   "status": "modelled"
+  },
+  {
+   "rid": "R7",
+   "claim": "LPD interconnect 875 MHz, 50 % load",
+   "source": "product brief \u00a76",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "lpd_interconnect 875 MHz, load 0.5",
+   "status": "modelled"
+  },
+  {
+   "rid": "R8",
+   "claim": "APU: 1 core in each of 4 clusters, 1875 MHz, 50 % load, never clock-gated",
+   "source": "product brief \u00a76",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "fpd_a78_config Cluster 0-3: active_blocks 1, 1875 MHz, Mid - 50%, clock gate 0",
+   "status": "modelled"
+  },
+  {
+   "rid": "R9",
+   "claim": "FPD interconnect at 50 % of 1875 MHz, 50 % load",
+   "source": "product brief \u00a76",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "fpd_interconnect 937.5 MHz, load 0.5",
+   "status": "modelled"
+  },
+  {
+   "rid": "R10",
+   "claim": "ASU at 500 MHz, 50 % load",
+   "source": "product brief \u00a76",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "asu 500 MHz, load 0.5, clock gate 0",
+   "status": "modelled"
+  },
+  {
+   "rid": "R11",
+   "claim": "One I3C, one SPI, one UART from PS MIO",
+   "source": "product brief \u00a73",
+   "source_type": "user",
+   "target_block": "ps",
+   "expected_value": "pmc_bank500_config I3C/SPI/UART used = 1 (bank 500 chosen as default)",
+   "status": "modelled"
+  },
+  {
+   "rid": "R12",
+   "claim": "Four LPDDR5 controllers, 8533 Mb/s, 1 ch x32, ECC off",
+   "source": "product brief \u00a75",
+   "source_type": "user",
+   "target_block": "noc_ddrmc5",
+   "expected_value": "4 x DDRMC5E: LPDDR5 Component_x16, 8533, 1 ch, 32-bit, ECC Disabled",
+   "status": "modelled"
+  },
+  {
+   "rid": "R13",
+   "claim": "Per-controller traffic 6000 MB/s read / 4000 MB/s write",
+   "source": "product brief \u00a75",
+   "source_type": "user",
+   "target_block": "noc_ddrmc5",
+   "expected_value": "read 6000 / write 4000 per controller",
+   "status": "modelled"
+  },
+  {
+   "rid": "R14",
+   "claim": "NoC at 1000 MHz",
+   "source": "product brief \u00a75",
+   "source_type": "user",
+   "target_block": "noc_ddrmc5",
+   "expected_value": "NoC frequency 1000 MHz",
+   "status": "modelled"
+  },
+  {
+   "rid": "R15",
+   "claim": "ISP tile 0, memory output, 1 camera 1920x1080 @ 60 fps over MIPI",
+   "source": "product brief \u00a71",
+   "source_type": "user",
+   "target_block": "isp",
+   "expected_value": "ISP tile0 core0 LIMO, 1 sensor, 4 MP step, 60 fps, MIPI RX on (engine isp_tile1_config)",
+   "status": "modelled"
+  },
+  {
+   "rid": "R16",
+   "claim": "Codec encode + decode at 4K, 12 bpc, 4:4:4; encoder 950 MHz, decoder 1050 MHz",
+   "source": "product brief \u00a73",
+   "source_type": "user",
+   "target_block": "vcu",
+   "expected_value": "Encoder/Decoder enabled, 3840x2160, 12 bpc, 4:4:4, 950 / 1050 MHz",
+   "status": "modelled"
+  },
+  {
+   "rid": "R17",
+   "claim": "MMI: PCIe Gen5 x2 endpoint sharing quad with 10GbE",
+   "source": "product brief \u00a74",
+   "source_type": "user",
+   "target_block": "mmi",
+   "expected_value": "gt1 peripheral \"PCIe0 x2, 10GbE x1\", PCIe0 GEN 5",
+   "status": "modelled"
+  },
+  {
+   "rid": "R18",
+   "claim": "MMI: USB and DisplayPort x2",
+   "source": "product brief \u00a74",
+   "source_type": "user",
+   "target_block": "mmi",
+   "expected_value": "gt2 peripheral \"USB, DP x2\"",
+   "status": "modelled"
+  },
+  {
+   "rid": "R19",
+   "claim": "MMI GPU slices at 525 MHz, 50 % load",
+   "source": "product brief \u00a74",
+   "source_type": "user",
+   "target_block": "mmi",
+   "expected_value": "gpu slice0/1 525 MHz, load 0.5, not power-gated",
+   "status": "modelled"
+  },
+  {
+   "rid": "R20",
+   "claim": "Two PL clocks, 100 MHz and 400 MHz, internally generated, no MMCM/XPLL/DPLL",
+   "source": "product brief \u00a77",
+   "source_type": "user",
+   "target_block": "clock",
+   "expected_value": "clk_100 / clk_400, source Internal",
+   "status": "modelled"
+  },
+  {
+   "rid": "R21",
+   "claim": "PL logic: 35k LUT + 60k FF at 100 MHz",
+   "source": "product brief \u00a77",
+   "source_type": "user",
+   "target_block": "logic",
+   "expected_value": "pl_ctrl_100: 35000 LUT, 60000 FF @ clk_100",
+   "status": "modelled"
+  },
+  {
+   "rid": "R22",
+   "claim": "PL logic: 50k LUT + 100k FF at 400 MHz",
+   "source": "product brief \u00a77",
+   "source_type": "user",
+   "target_block": "logic",
+   "expected_value": "pl_datapath_400: 50000 LUT, 100000 FF @ clk_400",
+   "status": "modelled"
+  },
+  {
+   "rid": "R23",
+   "claim": "9000 LUTs as LUTRAM at 400 MHz",
+   "source": "product brief \u00a77",
+   "source_type": "user",
+   "target_block": "logic",
+   "expected_value": "pl_lutram_400: 9000 luts_as_dram @ clk_400",
+   "status": "modelled"
+  },
+  {
+   "rid": "R24",
+   "claim": "100 DSP58 at 400 MHz",
+   "source": "product brief \u00a77",
+   "source_type": "user",
+   "target_block": "dsp",
+   "expected_value": "pl_dsp58_400: 100 slices @ clk_400",
+   "status": "modelled"
+  },
+  {
+   "rid": "R25",
+   "claim": "32-bit GPIO, HDIO, bidirectional, LVCMOS 1.8 V, 100 MHz",
+   "source": "product brief \u00a73",
+   "source_type": "user",
+   "target_block": "io",
+   "expected_value": "pl_gpio_irq: HD, LVCMOS 1.8V 4mA, 32 bidir @ clk_100",
+   "status": "modelled"
+  },
+  {
+   "rid": "R26",
+   "claim": "Default toggle rates for PL",
+   "source": "product brief \u00a77",
+   "source_type": "default",
+   "target_block": "logic",
+   "expected_value": "toggle_rate 0.125 on logic, LUTRAM, DSP, GPIO",
+   "status": "modelled"
+  },
+  {
+   "rid": "R27",
+   "claim": "AI Engine present, no workload: static only",
+   "source": "product brief \u00a72, \u00a79",
+   "source_type": "user",
+   "target_block": "aie_ml2",
+   "expected_value": "no AIE configuration; 0 W dynamic, static counted by device",
+   "status": "modelled"
+  },
+  {
+   "rid": "R28",
+   "claim": "Engine-added: MIPI/ISP soft logic (3292 LUT, 4784 FF, 168 LUTRAM) + 9 BRAM36 at 200 MHz, MIPI D-PHY IO",
+   "source": "engine (ISP create)",
+   "source_type": "pdm_api",
+   "target_block": "logic",
+   "expected_value": "mipi_isp_logic, mipi_isp_bram, mipi_isp1_io_* (engine-owned)",
+   "status": "modelled"
+  },
+  {
+   "rid": "R29",
+   "claim": "Engine-added: 4 x LPDDR5 PHY I/O, 8 X5PLLs, NoC paths split evenly across ISP/PL/VCU/MMI",
+   "source": "engine (DDRMC5E create)",
+   "source_type": "pdm_api",
+   "target_block": "noc_ddrmc5",
+   "expected_value": "16 NoC paths at 1500/1000 MB/s; ddrmc_* io and clock records",
+   "status": "modelled"
+  },
+  {
+   "rid": "R30",
+   "claim": "Engine-added: GTYP lanes for PCIe Gen5 x2 and 10GbE",
+   "source": "engine (MMI create)",
+   "source_type": "pdm_api",
+   "target_block": "gtyp",
+   "expected_value": "mmi_gtyp1 (2 ch, 32 Gb/s), mmi_gtyp2 (1 ch, 10.3 Gb/s)",
+   "status": "modelled"
+  }
+ ],
+ "budget_w": 30.0,
+ "verdict": {
+  "status": "OK",
+  "basis": "19.880 W against a 30.0 W budget; 10.120 W margin (66 % of budget, below the 80 % at-risk line) at Typical process, Tj 45 C.",
+  "margin_w": 10.12
+ },
+ "rails": {
+  "available": true,
+  "consolidation": "SoC Mode",
+  "characteristics": {
+   "columns": [
+    "name",
+    "voltage",
+    "min_voltage",
+    "max_voltage",
+    "step_load_percent",
+    "static_current",
+    "dynamic_current",
+    "total_current",
+    "power_up_current",
+    "power_rail_group"
+   ],
+   "rows": [
+    [
+     "VCCO_503",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.005,
+     0.005,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCO_500",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.022,
+     0.022,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCO_501",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCAUX_SMON",
+     1.5,
+     1.455,
+     1.545,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCC_FUSE",
+     1.8,
+     1.745,
+     1.854,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     ""
+    ],
+    [
+     "VCC_MIPI",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCIO_MIPI",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCC_LPD",
+     0.8,
+     0.775,
+     0.906,
+     0.33,
+     0.112,
+     1.76,
+     1.872,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCO_502",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCAUX_LPD",
+     1.5,
+     1.455,
+     1.545,
+     1.0,
+     0.001,
+     0.064,
+     0.065,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCC_FPD",
+     0.8,
+     0.775,
+     0.906,
+     0.33,
+     0.545,
+     5.832,
+     6.377,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_USB2",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.0,
+     0.006,
+     0.006,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_PAUX",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_USB3",
+     0.8,
+     0.775,
+     0.825,
+     1.0,
+     0.001,
+     0.029,
+     0.03,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCIO_USB2",
+     3.3,
+     3.135,
+     3.465,
+     1.0,
+     0.0,
+     0.013,
+     0.013,
+     0.0,
+     "3V3_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCREG_USB2",
+     3.3,
+     3.135,
+     3.465,
+     1.0,
+     0.0,
+     0.017,
+     0.017,
+     0.0,
+     "3V3_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCIO_PAUX",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.012,
+     0.012,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCIO_USB3",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.0,
+     0.109,
+     0.109,
+     0.0,
+     "1V8_VCCO_SOC (Digital)"
+    ],
+    [
+     "VCCAUX",
+     1.5,
+     1.455,
+     1.545,
+     0.33,
+     0.151,
+     0.885,
+     1.036,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCCAUX_PLL",
+     1.5,
+     1.455,
+     1.545,
+     1.0,
+     0.016,
+     0.0,
+     0.016,
+     0.0,
+     "1V5_SOC (Digital)"
+    ],
+    [
+     "VCC_SOC",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.233,
+     3.84,
+     4.073,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_IO",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.093,
+     0.915,
+     1.008,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCC_MMD",
+     0.8,
+     0.775,
+     0.906,
+     1.0,
+     0.082,
+     0.977,
+     1.059,
+     0.0,
+     "0V8_SOC (Digital)"
+    ],
+    [
+     "VCCINT",
+     0.8,
+     0.775,
+     0.825,
+     0.25,
+     0.347,
+     3.719,
+     4.067,
+     0.0,
+     "0V8 (Digital)"
+    ],
+    [
+     "VCC_RAM",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.007,
+     0.001,
+     0.007,
+     0.0,
+     "0V8 (Digital)"
+    ],
+    [
+     "VCCO 1.2V",
+     1.2,
+     1.14,
+     1.26,
+     1.0,
+     0.001,
+     0.006,
+     0.008,
+     0.0,
+     "1V2_VCCO (Digital)"
+    ],
+    [
+     "VCCO 1.1V",
+     1.1,
+     1.045,
+     1.155,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "1V1_VCCO (Digital)"
+    ],
+    [
+     "VCCO 1.0V",
+     1.0,
+     0.95,
+     1.05,
+     1.0,
+     0.017,
+     2.177,
+     2.195,
+     0.0,
+     "1V0 (Digital)"
+    ],
+    [
+     "VCCO 3.3V",
+     3.3,
+     3.135,
+     3.465,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "3V3_VCCO (Digital)"
+    ],
+    [
+     "VCCO 2.5V",
+     2.5,
+     2.375,
+     2.625,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     "2V5_VCCO (Digital)"
+    ],
+    [
+     "VCCO 1.8V",
+     1.8,
+     1.71,
+     1.89,
+     1.0,
+     0.002,
+     0.007,
+     0.009,
+     0.0,
+     "1V8_VCCO (Digital)"
+    ],
+    [
+     "VGTYP_AVCC",
+     0.92,
+     0.892,
+     0.948,
+     0.0,
+     0.017,
+     0.331,
+     0.348,
+     0.0,
+     "0V92 (Analog)"
+    ],
+    [
+     "VGTYP_AVTT",
+     1.2,
+     1.164,
+     1.236,
+     0.0,
+     0.019,
+     0.413,
+     0.432,
+     0.0,
+     "1V2 (Analog)"
+    ],
+    [
+     "VGTYP_AVCCAUX",
+     1.5,
+     1.455,
+     1.545,
+     0.0,
+     0.0,
+     0.005,
+     0.005,
+     0.0,
+     "1V5 (Analog)"
+    ],
+    [
+     "VCC_AIE",
+     0.8,
+     0.775,
+     0.825,
+     0.33,
+     0.364,
+     0.0,
+     0.364,
+     0.0,
+     "0V8_AIE (Digital)"
+    ],
+    [
+     "VCC_BATT",
+     1.5,
+     1.2,
+     1.5,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     ""
+    ]
+   ]
+  },
+  "delivery": {
+   "columns": [
+    "name",
+    "schematic_name",
+    "combined_rails",
+    "sequence",
+    "voltage",
+    "ac_ripple",
+    "dc",
+    "dynamic_current",
+    "step_current",
+    "total_current",
+    "power_delivery_supply_current",
+    "power_delivery_margin_percent",
+    "cap_330uf",
+    "cap_100uf",
+    "cap_47uf",
+    "cap_22uf",
+    "cap_10uf",
+    "cap_1uf"
+   ],
+   "rows": [
+    [
+     "1V8_VCCO_SOC (Digital)",
+     "",
+     "VCCO_503, VCCO_500, VCCO_501, VCCIO_MIPI, VCCO_502, VCCIO_PAUX, VCCIO_USB3",
+     "SOC/1",
+     1.8,
+     "+/-4%",
+     "+/-1%",
+     0.148,
+     0.148,
+     0.148,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "3V3_VCCO_SOC (Digital)",
+     "",
+     "VCCIO_USB2, VCCREG_USB2",
+     "SOC/2",
+     3.3,
+     "+/-2%",
+     "+/-1%",
+     0.031,
+     0.031,
+     0.031,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "1V0 (Digital)",
+     "",
+     "VCCO 1.0V",
+     "SOC/3",
+     1.0,
+     "+/-2%",
+     "+/-1%",
+     2.177,
+     2.177,
+     2.195,
+     0.0,
+     0.0,
+     0,
+     1,
+     1,
+     0,
+     4,
+     0
+    ],
+    [
+     "1V2_VCCO (Digital)",
+     "",
+     "VCCO 1.2V",
+     "SOC/3",
+     1.2,
+     "+/-2%",
+     "+/-1%",
+     0.006,
+     0.006,
+     0.008,
+     0.0,
+     0.0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    [
+     "0V8_SOC (Digital)",
+     "",
+     "VCC_MIPI, VCC_LPD, VCC_FPD, VCC_USB2, VCC_PAUX, VCC_USB3, VCC_SOC, VCC_IO, VCC_MMD",
+     "SOC/4",
+     0.8,
+     "+/-17mV",
+     "+/-1%",
+     13.359,
+     5.086,
+     14.425,
+     0.0,
+     0.0,
+     1,
+     2,
+     2,
+     0,
+     2,
+     0
+    ],
+    [
+     "1V5_SOC (Digital)",
+     "",
+     "VCCAUX_SMON, VCCAUX_LPD, VCCAUX, VCCAUX_PLL",
+     "SOC/5",
+     1.5,
+     "+/-2%",
+     "+/-1%",
+     0.949,
+     0.356,
+     1.117,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "1V8_VCCO (Digital)",
+     "",
+     "VCCO 1.8V",
+     "PL/1",
+     1.8,
+     "+2/-4%",
+     "+/-1%",
+     0.007,
+     0.007,
+     0.009,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     0,
+     1,
+     0
+    ],
+    [
+     "0V8 (Digital)",
+     "",
+     "VCCINT, VCC_RAM",
+     "PL/2",
+     0.8,
+     "+/-17mV",
+     "+/-1%",
+     3.72,
+     0.93,
+     4.074,
+     0.0,
+     0.0,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0
+    ],
+    [
+     "0V92 (Analog)",
+     "",
+     "VGTYP_AVCC",
+     "PL/3",
+     0.92,
+     "+/-2%",
+     "+/-1%",
+     0.331,
+     0.0,
+     0.348,
+     0.0,
+     0.0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    [
+     "1V5 (Analog)",
+     "",
+     "VGTYP_AVCCAUX",
+     "PL/4",
+     1.5,
+     "+/-2%",
+     "+/-1%",
+     0.005,
+     0.0,
+     0.005,
+     0.0,
+     0.0,
+     0,
+     0,
+     0,
+     1,
+     0,
+     1
+    ],
+    [
+     "1V2 (Analog)",
+     "",
+     "VGTYP_AVTT",
+     "PL/5",
+     1.2,
+     "+/-2%",
+     "+/-1%",
+     0.413,
+     0.0,
+     0.432,
+     0.0,
+     0.0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1
+    ],
+    [
+     "0V8_AIE (Digital)",
+     "",
+     "VCC_AIE",
+     "AIE",
+     0.8,
+     "+/-17mV",
+     "+/-1%",
+     0.0,
+     0.0,
+     0.364,
+     0.0,
+     0.0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  "note": ""
+ },
+ "model_replay": {
+  "total_w": 19.88,
+  "steps": 25,
+  "session": "vision_box_replay1"
+ },
+ "dashboard": {
+  "requested": true
+ }
+}</script>
+<script>
+const D = JSON.parse(document.getElementById('d').textContent);
+const $ = s => document.querySelector(s);
+
+/* A missing value is NOT zero. Number(null) is 0 in JavaScript, so a bare
+   Number(n).toFixed(2) renders an unmeasured figure as "0.00" - a gap reading as a
+   measurement. Anything not a finite number renders as an em dash. */
+const num = n => (n == null || !isFinite(n)) ? null : Number(n);
+const f2  = n => (num(n) == null) ? '—' : num(n).toFixed(2);
+const f3  = n => (num(n) == null) ? '—' : num(n).toFixed(3);
+const sgn = n => (num(n) == null) ? '—' : ((n >= 0 ? '+' : '') + f2(n));
+const watts = n => (num(n) == null) ? '<span class="gap">—</span>' : f2(n) + ' W';
+
+const SPLIT = D.device.split_available;
+
+/* One page serves two questions. A what-if asks "how does this imported design respond";
+   an estimate asks "what does this cost, and what did that rest on". Only the wording
+   and the assumptions panel differ - the controls, grid and totals are the same. */
+const EST = D.variant === 'estimate';
+const REOPEN = !EST && D.source && D.source.kind === 'pdm_reopen';
+const W = EST
+  ? { title: 'Power estimate', reset: 'Reset to estimate', base: 'Estimate',
+      kind: 'estimate', vs: 'vs estimate', bk: 'as estimated',
+      assumed: 'What this estimate assumes',
+      baseNote: 'Baseline is the estimate as built.' }
+  : REOPEN
+  ? { title: 'Power what-if', reset: 'Reset to starting model', base: 'Starting model',
+      kind: 'starting model', vs: 'vs starting model', bk: 'as saved',
+      assumed: 'What the starting model rests on',
+      baseNote: 'Baseline is the saved model as reopened.' }
+  : { title: 'Power what-if', reset: 'Reset to imported baseline', base: 'Imported baseline',
+      kind: 'imported baseline', vs: 'vs imported baseline', bk: 'as imported',
+      assumed: 'What the import assumed',
+      baseNote: 'Baseline is the imported operating point.' };
+document.title = W.title;
+$('#reset').textContent = W.reset;
+$('#baseLabel').textContent = W.base;
+$('#assumedHead').textContent = W.assumed;
+const PALETTE = ['#569cd6','#4ec9b0','#c586c0','#d7ba7d','#9cdcfe','#ce9178',
+                 '#6a9955','#dcdcaa','#f28b82','#80cbc4','#b39ddb','#ffab91'];
+/* Colours are assigned in breakdown order. Block names come from the data - this file
+   knows none of them. */
+const colour = {};
+(D.breakdown || []).forEach((b, i) => { colour[b.block] = PALETTE[i % PALETTE.length]; });
+
+/* ---------- header ---------- */
+if (EST && D.source && !D.source.design && D.source.part_requested)
+  $('#title').textContent = W.title + ' — ' + D.source.part_requested;
+if (D.source && D.source.design) $('#title').textContent = W.title + ' — ' + D.source.design;
+$('#hdr').textContent = [D.device.part, D.device.family,
+  'process ' + (D.baseline.process || '—'),
+  D.tool.name + ' ' + D.tool.engine_version,
+  'generated ' + String(D.generated).replace('T', ' ')].join(' · ');
+
+
+$('#scope').textContent = D.device.total_scope === 'board'
+  ? 'the board' : 'the die';
+if (D.device.total_scope === 'board') {
+  $('#scopeWrap').innerHTML += '<div class="sub" style="margin-top:4px">includes memory, '
+    + 'regulators and board losses — not comparable with a device thermal budget</div>';
+}
+
+/* ---------- import warnings: the import is lossy and says so only here ---------- */
+(function () {
+  if (EST || REOPEN) { estimateAssumptions(); return; }
+  const w = (D.source && D.source.import_warnings) || [];
+  if (!w.length) {
+    $('#importPanel').innerHTML = '<h2>What the import assumed</h2>'
+      + '<div class="sub">The import reported no assumptions.</div>';
+    return;
+  }
+  const notable = w.filter(x => x.affects_confidence);
+  $('#importWarnings').innerHTML =
+    '<div class="warnbox"><b>' + w.length + ' note' + (w.length > 1 ? 's' : '')
+    + ' from the import</b>' + (notable.length
+        ? ' — ' + notable.length + ' of them describe an assumption PDM made on the '
+          + 'design’s behalf, so the model is not purely what the export stated.'
+        : '.')
+    + '</div><details><summary>Show all</summary><ul>'
+    + w.map(x => '<li>' + (x.category ? '<code>' + x.category + '</code> ' : '')
+        + String(x.text).replace(/</g, '&lt;') + '</li>').join('')
+    + '</ul></details>';
+})();
+
+/* ---------- estimate: what the number rests on ---------- */
+function estimateAssumptions() {
+  const mi = D.model_inputs || {};
+  let h = '';
+  if (mi.static_only) {
+    const s = D.baseline.static_w, t = D.baseline.total_w;
+    h += '<div class="warnbox"><b>Leakage only.</b> No clocks or utilisation were '
+      + 'supplied, so this is the floor for the device with nothing running on it'
+      + (s != null && t ? ' (' + f2(100 * s / t) + '% of the total is static)' : '')
+      + '. A real design will be higher.</div>';
+  }
+  const own = (D.controls || []).filter(c => c.provenance && c.provenance !== 'user');
+  const rows = own.map(c => '<li><code>' + esc(c.provenance) + '</code> '
+      + esc(c.label) + (c.provenance_note ? ' — ' + esc(c.provenance_note) : '') + '</li>')
+    .concat((D.assumptions || []).map(a => '<li><code>' + esc(a.tag) + '</code> '
+      + esc(a.text) + ' — ' + esc(a.effect) + '</li>'));
+  h += rows.length
+    ? '<div class="sub">Everything below was not supplied by you.</div><ul>'
+      + rows.join('') + '</ul>'
+    : '<div class="sub">Every input was supplied.</div>';
+  $('#importWarnings').innerHTML = h;
+}
+
+/* ---------- control state ---------- */
+const state = (D.controls || []).map((c, i) => ({
+  id: c.id, label: c.label, block: c.block, kind: c.kind, unit: c.unit || '',
+  stops: c.stops, bx: (c.baseline_index == null ? 0 : c.baseline_index),
+  x: (c.baseline_index == null ? 0 : c.baseline_index),
+  mixed: c.baseline_index == null, clean: c.clean !== false, dom: 'c' + i
+}));
+const byId = {}; state.forEach(c => byId[c.id] = c);
+const CL = (D.combination && D.combination.clusters) || null;
+
+function moved() { return state.filter(c => c.x !== c.bx); }
+
+/* Combined values come from the measured grid, never from adding separate deltas.
+   Adding is only valid when settings do not influence each other, and whether they do
+   is a measured property of the design. */
+function clusterValue(cl, atBaseline) {
+  const axes = cl.axes;
+  if (axes.length === 1) {
+    const c = byId[axes[0]];
+    if (!c) return null;
+    const p = c.stops[atBaseline ? c.bx : c.x];
+    return p ? { w: p.total_w, s: p.static_w } : null;
+  }
+  const key = axes.map(a => (atBaseline ? byId[a].bx : byId[a].x)).join('-');
+  const v = (cl.grid || {})[key];
+  return v ? { w: v.total_w, s: v.static_w } : null;
+}
+
+function combine() {
+  if (!CL) return { total: null, stat: null, kind: 'not calculated' };
+  let t = D.baseline.total_w, s = D.baseline.static_w, sOK = (s != null);
+  for (const cl of CL) {
+    const cur = clusterValue(cl, false), bas = clusterValue(cl, true);
+    if (!cur || !bas || cur.w == null || bas.w == null)
+      return { total: null, stat: null, kind: 'not calculated' };
+    t += cur.w - bas.w;
+    if (cur.s != null && bas.s != null && sOK) s += cur.s - bas.s; else sOK = false;
+  }
+  return { total: t, stat: sOK ? s : null,
+           kind: moved().length ? 'PDM-calculated — ' + moved().length
+                 + ' control' + (moved().length > 1 ? 's' : '') : W.kind };
+}
+
+function refresh() {
+  const c = combine();
+  $('#kind').textContent = c.kind;
+  if (c.total == null) {
+    $('#total').textContent = '—'; $('#totalUnit').textContent = '';
+    $('#delta').textContent = 'this combination was not calculated';
+    $('#stat').textContent = '—'; $('#dyn').textContent = '—';
+  } else {
+    $('#total').textContent = f2(c.total); $('#totalUnit').textContent = 'W';
+    $('#delta').innerHTML = sgn(c.total - D.baseline.total_w) + ' W ' + W.vs;
+    $('#stat').textContent = (c.stat != null) ? f2(c.stat) + ' W' : '—';
+    $('#dyn').textContent  = (c.stat != null) ? f2(c.total - c.stat) + ' W' : '—';
+  }
+  state.forEach(c2 => {
+    const p = c2.stops[c2.x];
+    const el = document.getElementById('v_' + c2.dom);
+    if (el) el.innerHTML = p ? watts(p.total_w) : '<span class="gap">—</span>';
+    const de = document.getElementById('d_' + c2.dom);
+    if (de) {
+      const b = c2.stops[c2.bx];
+      const d = (p && b && p.total_w != null && b.total_w != null) ? p.total_w - b.total_w : null;
+      de.innerHTML = (d == null) ? '' :
+        (Math.abs(d) < 0.005 ? '±0 W'
+         : '<span class="' + (d > 0 ? 'up' : 'down') + '">' + sgn(d) + ' W</span>');
+    }
+    const lb = document.getElementById('s_' + c2.dom);
+    if (lb) lb.textContent = c2.stops[c2.x] ? c2.stops[c2.x].label : '';
+    if (c2.kind === 'segmented') {
+      const box = document.getElementById('g_' + c2.dom);
+      if (box) Array.from(box.children).forEach((b, i) =>
+        b.className = (i === c2.x ? 'on' : ''));
+    }
+  });
+}
+
+/* ---------- panels, grouped by the block each control belongs to ---------- */
+(function () {
+  const order = (D.breakdown || []).map(b => b.block);
+  const groups = {};
+  state.forEach(c => { (groups[c.block] = groups[c.block] || []).push(c); });
+  const names = Object.keys(groups).sort(
+    (a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
+  const pct = {};
+  (D.breakdown || []).forEach(b => pct[b.block] = b.pct_dynamic);
+
+  $('#panels').innerHTML = names.map(nm => {
+    const p = pct[nm];
+    const chip = (p == null) ? '' : '<span class="badge b-info">' + f2(p) + '% of dynamic</span>';
+    return '<div class="panel"><h2><span><span class="sw" style="background:'
+      + (colour[nm] || '#64748b') + '"></span> ' + esc(nm) + '</span>' + chip + '</h2>'
+      + groups[nm].map(ctlHtml).join('') + '</div>';
+  }).join('');
+
+  state.forEach(c => {
+    if (c.kind === 'segmented') {
+      const box = document.getElementById('g_' + c.dom);
+      Array.from(box.children).forEach((b, i) =>
+        b.onclick = () => { c.x = i; refresh(); });
+    } else {
+      const r = document.getElementById('r_' + c.dom);
+      r.value = String(c.bx);           // set from JS too: a browser restores form state
+      r.addEventListener('input', () => { c.x = +r.value; refresh(); });
+    }
+  });
+})();
+
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+function ctlHtml(c) {
+  const drift = c.clean ? '' :
+    ' <span class="badge b-warn" title="the baseline did not return to its starting value after this setting '
+    + 'was varied, so values derived from it are indicative only">baseline changed</span>';
+  const head = '<div class="ctl"><span class="lab">' + esc(c.label) + drift + '</span>'
+    + '<div class="vals"><span id="s_' + c.dom + '"></span>'
+    + '<span><span class="val" id="v_' + c.dom + '"></span> '
+    + '<span id="d_' + c.dom + '"></span></span></div>';
+  if (c.kind === 'segmented') {
+    const n = c.stops.length, cols = n <= 3 ? n : (n === 4 ? 2 : 3);
+    return head + '<div class="seg" id="g_' + c.dom + '" style="grid-template-columns:repeat('
+      + cols + ',1fr)">'
+      + c.stops.map(s => '<button>' + esc(s.label) + '</button>').join('')
+      + '</div></div>';
+  }
+  return head + '<input type="range" autocomplete="off" id="r_' + c.dom
+    + '" min="0" max="' + (c.stops.length - 1) + '" step="1" value="' + c.bx + '">'
+    + '<div class="rng">' + esc(c.stops[0].label) + ' — '
+    + esc(c.stops[c.stops.length - 1].label) + ' · '
+    + c.stops.length + ' calculated points</div></div>';
+}
+
+/* ---------- breakdown ---------- */
+(function () {
+  const bk = D.breakdown || [];
+  const max = Math.max.apply(null, bk.map(b => b.watts).concat([1]));
+  $('#bk tbody').innerHTML = bk.length ? bk.map(b =>
+    '<tr><td><span class="sw" style="background:' + (colour[b.block] || '#64748b')
+    + '"></span> ' + esc(b.block) + '</td><td class="num">' + f3(b.watts)
+    + '</td><td class="num">' + (b.pct_dynamic == null ? '—' : f2(b.pct_dynamic) + '%')
+    + '</td><td><div class="bar" style="width:' + (b.watts / max * 100).toFixed(1)
+    + '%;background:' + (colour[b.block] || '#64748b') + '"></div></td></tr>').join('')
+    : '<tr><td colspan="4" class="sub">No breakdown in this run.</td></tr>';
+  $('#bkNote').textContent = W.bk + (SPLIT ? '' : ' · no static/dynamic split on this device');
+})();
+
+/* ---------- gaps ---------- */
+(function () {
+  const g = D.gaps || [];
+  if (!g.length) { $('#gapsPanel').style.display = 'none'; return; }
+  $('#gaps tbody').innerHTML = g.map(x =>
+    '<tr><td>' + esc(x.what) + '</td><td class="sub">' + esc(x.reason)
+    + '</td><td class="num">' + watts(x.watts_at_baseline) + '</td></tr>').join('');
+})();
+
+/* ---------- estimate: verdict, SKU, requirements, rails ---------- */
+/* Column names and rows come from the engine through the data; this file knows none. */
+function tableHtml(tbl) {
+  if (!tbl || !tbl.rows || !tbl.rows.length) return '';
+  return '<table><thead><tr>' + tbl.columns.map(c => '<th>' + esc(c) + '</th>').join('')
+    + '</tr></thead><tbody>' + tbl.rows.map(r => '<tr>' + r.map(v =>
+      '<td' + (typeof v === 'number' ? ' class="num"' : '') + '>'
+      + (v == null ? '<span class="gap">—</span>' : esc(typeof v === 'number' ? f3(v) : v))
+      + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+}
+(function () {
+  const VERDICT = { OK: ['b-ok', 'Within budget'], AT_RISK: ['b-warn', 'At risk'],
+                    OVER: ['b-bad', 'Over budget'], NO_BUDGET: ['b-info', 'No budget stated'] };
+  if (D.verdict) {
+    const v = D.verdict, m = VERDICT[v.status] || ['b-info', v.status];
+    $('#verdictPanel').style.display = '';
+    $('#verdictPanel').innerHTML = '<h2>Verdict <span class="badge ' + m[0] + '">' + m[1]
+      + '</span></h2><div class="sub">' + esc(v.basis) + '</div>'
+      + (v.status === 'NO_BUDGET'
+          ? '<div class="note">No power budget was given, so nothing here says whether this '
+            + 'fits. State a budget in watts to get a verdict.</div>' : '');
+  }
+  const sku = D.device && D.device.sku_lock;
+  if (sku) {
+    const names = { base_device: 'Base device', package: 'Package',
+                    speed_grade: 'Speed grade', temp_grade: 'Temperature grade' };
+    $('#skuPanel').style.display = '';
+    $('#sku tbody').innerHTML = Object.keys(names).map(k =>
+      '<tr><td>' + names[k] + '</td><td>' + esc(sku[k].value) + '</td><td class="sub">'
+      + (sku[k].source === 'user' ? 'stated by you' : 'confirmed by you')
+      + '</td></tr>').join('');
+  }
+  const rq = D.requirements || [];
+  if (rq.length) {
+    $('#reqPanel').style.display = '';
+    $('#req tbody').innerHTML = rq.map(r =>
+      '<tr><td>' + esc(r.rid) + '</td><td>' + esc(r.claim) + '</td><td class="sub">'
+      + esc(r.source || '') + ' <code>' + esc(r.source_type) + '</code></td><td>'
+      + esc(r.target_block || '—') + '</td><td>'
+      + (r.expected_value == null ? '—' : esc(r.expected_value)) + '</td><td>'
+      + '<span class="badge ' + (r.status === 'modelled' ? 'b-ok' : 'b-warn') + '">'
+      + esc(r.status) + '</span></td></tr>').join('');
+  }
+  const rl = D.rails;
+  if (rl) {
+    $('#railPanel').style.display = '';
+    $('#railNote').textContent = rl.consolidation ? 'rail consolidation: ' + rl.consolidation : '';
+    $('#rails').innerHTML = rl.available
+      ? '<h3>Rail characteristics</h3>' + tableHtml(rl.characteristics)
+        + '<h3>Power delivery</h3>' + tableHtml(rl.delivery)
+      : '<div class="sub">' + esc(rl.note || 'This part has no power design.') + '</div>';
+  }
+})();
+
+/* ---------- baseline readouts and the explanatory note ---------- */
+$('#base').textContent = f2(D.baseline.total_w) + ' W';
+$('#baseNote').textContent = W.baseNote + ' Restore tolerance '
+  + f3(D.baseline.drift_tolerance_w) + ' W.';
+$('#explain').textContent = 'Every position on every control is a PDM-calculated point — '
+  + 'nothing between them is interpolated. Combined values come from the measured grid, so '
+  + 'moving several controls together still reads a calculated total.'
+  + (SPLIT ? '' : ' This device reports no static/dynamic split, so those fields stay blank.');
+
+$('#reset').onclick = () => { state.forEach(c => c.x = c.bx);
+  state.forEach(c => { const r = document.getElementById('r_' + c.dom); if (r) r.value = String(c.bx); });
+  refresh(); };
+
+refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "mydomain.mytopk": {
+    "inputs": 1,
+    "outputs": 1,
+    "custom_ops_patterns": {"post_frontend_mlir": ["custom_op_topk/topk_match.pdll"]}
+  }
+}

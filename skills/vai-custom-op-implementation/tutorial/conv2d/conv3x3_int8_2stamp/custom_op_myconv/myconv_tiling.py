@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """All-CG-resident, H-halo-tiled, double-buffered tiling for the int8 3x3 conv op.
 

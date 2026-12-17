@@ -15,6 +15,7 @@
 #   -user_dts     <dtsi ...>   (Optional) One or more board/overlay .dtsi files,
 #                              e.g. -user_dts zcu102-rev1.0.dtsi ./overlay.dtsi
 #   -zocl         <0|1>        (Optional) Enable the Zocl device-tree node
+#   -- <native args>          Additional set_dt_param arguments
 #   -debug        <0|1>        Enable debug/trace output
 #
 # Usage:
@@ -26,12 +27,66 @@
 #          -user_dts zcu102-rev1.0.dtsi ./my_overlay.dtsi -zocl 0 -debug 1
 # =============================================================================
 
+# Returns the domain YAML and the native value for set_dt_param.
+proc esw_zocl_params {params {absolute_path 0}} {
+    if {$params in {enable disable}} {
+        return [list "" $params]
+    }
+    if {$params eq "" || [catch {dict size $params}]} {
+        error "Native -zocl requires enable, disable, or a Tcl dictionary of key-value pairs"
+    }
+    if {![dict exists $params domain-yaml]} {
+        return [list "" $params]
+    }
+    set yaml [dict get $params domain-yaml]
+    if {$yaml eq "" || [regexp {\s} $yaml]} {
+        error "ZOCL domain YAML must be nonempty and contain no whitespace"
+    }
+    if {$absolute_path && [file pathtype $yaml] eq "relative"} {
+        set yaml [file join [pwd] $yaml]
+    }
+    dict set params domain-yaml $yaml
+    if {![dict exists $params vpp_hier_name]} {
+        dict set params vpp_hier_name VitisRegion
+    }
+    return [list $yaml $params]
+}
+
+proc esw_generate_sdt {params} {
+    set_dt_param {*}$params
+    generate_sdt
+}
+
+if {[info exists ::env(ESW_SDTGEN_INSPECT_ZOCL)]} {
+    if {[catch {esw_zocl_params $::env(ESW_SDTGEN_INSPECT_ZOCL) 1} result]} {
+        puts stderr "ERROR: $result"
+        exit 1
+    }
+    lassign $result yaml params
+    if {$yaml ne ""} {
+        puts $yaml
+        puts $params
+    }
+    return
+}
+
+if {[info exists ::env(ESW_SDTGEN_ARGS_FILE)]} {
+    set stream [open $::env(ESW_SDTGEN_ARGS_FILE) r]
+    fconfigure $stream -translation binary
+    set params [lrange [split [encoding convertfrom utf-8 [read $stream]] \x00] 0 end-1]
+    close $stream
+    esw_generate_sdt $params
+    return
+}
+
 # --- Parse arguments ---
 set xsa_path ""
 set outdir "./sdt_output"
 set user_dts [list]
 set zocl_enable 0
+set zocl_domain_yaml ""
 set debug_mode 0
+set native_args {}
 
 for { set i 0 } { $i < $argc } { incr i } {
     switch -- [lindex $argv $i] {
@@ -59,10 +114,46 @@ for { set i 0 } { $i < $argc } { incr i } {
             incr i
             set debug_mode [lindex $argv $i]
         }
+        "--" {
+            set native_args [lrange $argv [expr {$i + 1}] end]
+            break
+        }
+        default {
+            puts stderr "ERROR: Unknown option: [lindex $argv $i]"
+            exit 1
+        }
     }
 }
 
 # --- Validate inputs ---
+set native_zocl 0
+for {set i 0} {$i < [llength $native_args]} {incr i} {
+    set arg [lindex $native_args $i]
+    switch -- $arg {
+        -xsa - -dir - -help - -list_boards {
+            puts stderr "ERROR: $arg is managed by the template or requires a direct SDTGen invocation"
+            exit 1
+        }
+        -zocl {
+            if { $zocl_enable || $native_zocl } {
+                puts stderr "ERROR: Specify ZOCL once, using native -zocl or the legacy template flag"
+                exit 1
+            }
+            set native_zocl 1
+            incr i
+            if {[catch {esw_zocl_params [lindex $native_args $i]} result]} {
+                puts stderr "ERROR: $result"
+                exit 1
+            }
+            lassign $result zocl_domain_yaml params
+            lset native_args $i $params
+        }
+    }
+}
+if { $zocl_domain_yaml ne "" && ![file isfile $zocl_domain_yaml] } {
+    puts stderr "ERROR: ZOCL domain YAML not found: $zocl_domain_yaml"
+    exit 1
+}
 if { $xsa_path eq "" } {
     puts "ERROR: -xsa_path is required"
     exit 1
@@ -92,21 +183,19 @@ puts "  XSA:        $xsa_path"
 puts "  Output:     $outdir"
 if { [llength $user_dts] > 0 } { puts "  user_dts:    $user_dts" }
 
-set_dt_param -xsa $xsa_path
-set_dt_param -dir $outdir
+set params [list -xsa $xsa_path -dir $outdir]
 
 if { $zocl_enable } {
-    set_dt_param -zocl enable
+    lappend params -zocl enable
     puts "  Zocl: enabled"
 }
 
 if { [llength $user_dts] > 0 } {
-    set_dt_param -user_dts $user_dts
+    lappend params -user_dts {*}$user_dts
 }
 
 if { $debug_mode } {
-    set_dt_param -debug enable
-    set_dt_param -trace enable
+    lappend params -debug enable -trace enable
     puts "  Debug: enabled"
     puts "  Trace: enabled"
 }
@@ -116,7 +205,7 @@ puts ""
 puts "INFO: Generating System Device Tree..."
 set start_time [clock seconds]
 
-generate_sdt
+esw_generate_sdt [concat $params $native_args]
 
 set end_time [clock seconds]
 set duration [expr {$end_time - $start_time}]

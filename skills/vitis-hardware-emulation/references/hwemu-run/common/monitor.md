@@ -6,7 +6,7 @@ description: >
   leftover processes, and the optional AIE VCD dump. The flow's own launch file gives the
   launch command and its markers.
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # HW Emulation — Launch handling shared by every flow
@@ -108,22 +108,23 @@ replaced).
 
 ## Monitor the run (no timeout, no auto-kill)
 
-Run the launch as a background job and note its PID (`$!`) as `LAUNCH_PID`; the
-leftover-process check below needs it.
+Run the launch as a background **subshell** that holds the whole command, `| tee` included, and note
+its PID (`$!`) as `LAUNCH_PID`; the leftover-process check below needs it:
 
-Do **not** add `-timeout` — the application's run time is unknown, so a time limit
-could kill a healthy run. While the launch runs, watch `embedded_run.log` (strip ANSI codes
+```bash
+( <the flow's launch command, with | tee embedded_run.log> ) > /dev/null 2>&1 &
+LAUNCH_PID=$!
+```
+
+Without the subshell, `$!` of a `launch_hw_emu.sh ... | tee` pipeline is the PID of `tee`, and the
+descendants of `LAUNCH_PID` would not include QEMU or the simulator.
+
+Do **not** add `-timeout`: the application's run time is unknown, so a time limit could kill a healthy run,
+and a hung launch is noticed only through the quiet-log rule below. While the launch runs, watch `embedded_run.log` (strip ANSI codes
 first) for the markers in the **"Markers" section of the flow's launch file**, and act on
-each class:
+each class. Report every failure per [../../rules.md](../../rules.md) (issue / reason with the quoted log lines and any return code / suggestions) as soon as it is seen, then:
 
-| Class | Action |
-|---|---|
-| **PASS** | Report the pass. The launch exits by itself — nothing to stop. |
-| **App failure** | **Report immediately** per [../../rules.md](../../rules.md) (issue / reason with the quoted log lines and any return code / suggestions), then **wait for `launch_hw_emu.sh` to exit by itself** and confirm no process started by this launch remains (see "Checking for leftover processes"). Kill only as a fallback (see below). |
-| **Boot trouble** | **Report immediately**, same format. If the guest stays stuck in `emergency mode` (no `login:` after it) for **more than 10 minutes**, **notify the user and kill the run** (see below). |
-| **Quiet log** | No new output in `embedded_run.log` for 10 minutes (**not for baremetal**: it has no quiet-log limit, see its launch file): tell the user "no new log output for 10 minutes — the run may be hung or just slow" and **ask** whether to keep waiting. Never classify it as hung on your own. |
-
-- **Pass:** the launch exits by itself — do not stop anything.
+- **Pass:** report the pass. The launch exits by itself — do not stop anything.
 - **App failure:** report the failure with the quoted failure line and, where the flow's
   markers give one, the return code, then **wait for the launch to exit by itself** — the
   markers the flow prints make `launch_hw_emu.sh` shut down QEMU and the simulator.
@@ -137,7 +138,9 @@ each class:
   after it, **notify the user and kill the run** — no need to ask first. Confirm no
   process started by this launch remains (see "Checking for leftover processes" below;
   leave unrelated processes alone). Within the 10 minutes, leave the run alone.
-- **Other boot trouble or a quiet log:** report and **leave the emulation running**;
+- **Other boot trouble or a quiet log** (a quiet log is no new output in `embedded_run.log` for 10 minutes;
+  **not for baremetal**, which has no quiet-log limit, see its launch file; tell the user "no new log
+  output for 10 minutes — the run may be hung or just slow"): report and **leave the emulation running**;
   **ask the user** whether to stop it. Never stop it on your own — a hang cannot be
   told apart from a slow simulation. Until the user answers, do not debug, change
   files, or re-run anything. When they say stop, stop the launch job and confirm no

@@ -157,11 +157,13 @@ Older `sys-dbg-util` build.
    (`schema_version: "subsystem.1.0.0"`).
 2. Re-run analysis.
 
-### `findings_count == 0` Despite Expected Errors
-1. Confirm the correct PDI was programmed.
-2. Check `program_log` for EAM errors — if present, error may have been captured and cleared.
-3. Wait 5 seconds and re-run `sysdbg_noc(action="analyze", output_format="json")`.
-4. If still zero, the design may not have triggered the error condition — ask user to confirm the error scenario.
+### No NoC Findings Despite Expected Errors
+`issue_count == 0` does **not** mean the NoC is clean: `result.issues[]` only holds rule-matched or decoded-unmatched findings. Latched errors in other states appear only in `result.modules[]`.
+1. Check `result.modules[]` for any module whose `REG_ISR` property has `status == "fail"` (active bits are the keys of its `details`). If one exists, treat it as a finding even when `issues[]` is empty.
+2. Confirm the correct PDI was programmed.
+3. Check `program_log` for EAM errors — if present, error may have been captured and cleared.
+4. Wait 5 seconds and re-run `sysdbg_noc(action="analyze", output_format="json")`.
+5. If `modules[]` still has no failing `REG_ISR`, the design may not have triggered the error condition — ask user to confirm the error scenario.
 
 ### `program_log` Does Not Show Runtime NoC Error
 Expected. `chipscopy_device(action="program_log")` captures boot/program-time context only.

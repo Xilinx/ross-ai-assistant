@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 Run this on your own output before you declare success. You check every item by **reading the files**.
 **M** = mandatory: fix it, or report it as a deviation. **R** = recommended: fix it, or say why not.
 
-Report the result in the summary as `checklist: N/N mandatory passed, R items: <list of exceptions>`.
+Report the result in the final summary as `Checklist: N/N mandatory items passed, n fixed, deviations: <list or none>; R items: <list of exceptions>`. A summary without this line is incomplete.
 
 ## A. Kernel computation (`KERNEL.cpp`)
 
@@ -23,11 +23,11 @@ Report the result in the summary as `checklist: N/N mandatory passed, R items: <
 | A6 | No branches on sample values in the hot loop | R | use `aie::lt/gt` + `aie::select`, `aie::max/min` |
 | A7 | Lanes and accumulator match `device-rules.md` for the type pair and architecture | M | `LANES` and the tag are `static constexpr` / `using`. `#if __AIE_ARCH__` where they differ |
 | A8 | No accumulator overflow under the worst-case input | M | bound written in the contract comment. `acc48` for int32 outputs on AIE-ML |
-| A9 | Rounding and saturation are set explicitly in the constructor (every kernel that converts accumulators to integer or bfloat16; the `cpp.md` template always does it) | M | `aie::set_rounding(...)` and `aie::set_saturation(...)` in `KERNEL::KERNEL` |
+| A9 | Rounding and saturation are set explicitly at the top of `run()`, not in the constructor: they are tile state and a kernel that shares a tile would run with another kernel's modes (every kernel that converts an accumulator to an integer vector; float and bfloat16 outputs do not go through the shift-round-saturate stage; the `cpp.md` template always does it) | M | `aie::set_rounding(...)` and `aie::set_saturation(...)` in `KERNEL::run` |
 | A10 | Shift/round/saturate happen where the contract says, in `to_vector<T>(SHIFT)` | M | one `SHIFT` constant, used in kernel and golden |
 | A11 | Loop trip counts divide exactly: `NSAMP % LANES == 0` | M | `static_assert` or arithmetic in the header |
 | A12 | Loop-invariant vectors (coefficients, constants) are loaded outside the loop | R | |
-| A13 | Raw pointers that do not alias are `__restrict` | R | `const T* __restrict p = buf.data();` |
+| A13 | Raw pointers that do not alias are `__restrict`. On a buffer port, `__restrict` goes after the `&` (`input_buffer<T>& __restrict in`) | R | `const T* __restrict p = buf.data();` |
 | A14 | Vector loads/stores are aligned: `load_v`/`store_v`/iterators only at multiples of the vector size, otherwise `load_unaligned_v` | M | check every offset added to `data()` |
 | A15 | Shuffles (`interleave_*`, `filter_*`) are used only where needed | R | not on every iteration of a MAC-bound loop without a reason |
 
@@ -39,7 +39,7 @@ Report the result in the summary as `checklist: N/N mandatory passed, R items: <
 | B2 | No unsupported library calls in kernels: no `printf`/`iostream` in the final code, no `std::sort`, `<cmath>` scalar functions in hot loops, no exceptions or RTTI | M | grep includes and calls. Debug prints removed |
 | B3 | Buffer sizes fit the tile: Σ(buffer bytes x 2 for ping-pong) + margins + LUTs + members + 1 KB stack ≤ 32 KB (AIE) / 64 KB (AIE-ML). One buffer ≤ one module | M | compute from `NSAMP_*` x `sizeof(T)` |
 | B4 | Buffers larger than half a module are `single_buffer()` or split | M | graph |
-| B5 | LUTs are registered parameters, aligned (`alignas(32)` or `aie::vector_decl_align`), sized to a vector multiple and padded | M | `hpp.md` pattern, `REGISTER_PARAMETER` per LUT |
+| B5 | LUTs are registered parameters (array reference members with no `alignas`), sized to a vector multiple and padded. Member arrays (not references) are aligned with `alignas(32)` | M | `hpp.md` pattern, `REGISTER_PARAMETER` per LUT |
 | B6 | State across iterations is a class member or a buffer margin, initialized in the constructor. No `static` locals, no globals | M | grep `static ` inside functions |
 | B7 | Large scratch arrays are aligned class members, not stack arrays | R | stack is 1 KB by default |
 | B8 | The margin size is ≥ the history needed and keeps vector loads aligned (32 B multiple) | M | `margin<M>` vs taps − 1 |
@@ -50,7 +50,7 @@ Report the result in the summary as `checklist: N/N mandatory passed, R items: <
 |---|---|---|---|
 | C1 | `run()` signature is identical in `KERNEL.hpp` and `KERNEL.cpp` | M | diff the two lines |
 | C2 | Every kernel port is connected exactly once, with port indices in `run()` argument order (inputs and outputs counted separately) | M | `kk.in[i]` / `kk.out[j]` vs the signature |
-| C3 | Every buffer port has `dimensions()` equal to its `NSAMP_*`. Stream and cascade ports have none | M | graph |
+| C3 | Every buffer port whose `run()` type has no `extents<N>` has `dimensions()` equal to its `NSAMP_*`. Stream and cascade ports have none | M | graph |
 | C4 | Data types match across every connection: producer port `T` = consumer port `T`, PLIO file type = port type | M | walk each `connect<>` |
 | C5 | Kernel-to-kernel buffers: both ends have equal sizes (with a `static_assert`) | M | graph |
 | C6 | Graph port names = app port names. PLIO names are `PLIO_<port>`, files are `data/<port>.txt` | M | `app.md` |
@@ -60,7 +60,7 @@ Report the result in the summary as `checklist: N/N mandatory passed, R items: <
 | C10 | Stream reads/writes per `run()` match the producer/consumer counts | M | count `readincr`/`writeincr` x loop trips |
 | C11 | `runtime<ratio>` is set for every kernel. `source()` names the correct `.cpp` | M | graph |
 | C12 | Reconvergent stream paths have `fifo_depth` | R | graph |
-| C13 | No AIE API calls inline in headers. Kernel bodies are in `.cpp` | M | grep `aie::` in `.hpp` outside type declarations |
+| C13 | No AIE API calls or includes in headers. Kernel bodies are in `.cpp` | M | grep `aie::` and `aie_api` in `.hpp` |
 
 ## D. Verification evidence
 

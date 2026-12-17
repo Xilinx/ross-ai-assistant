@@ -109,10 +109,12 @@ The `hw-noc-debug` skill will:
 1. Connect to `hw_server` / `cs_server` and program the PDI.
 2. Scan the NoC via `sysdbg_noc analyze`. The **initial** scan reports
    **0 findings** — the write is outstanding, but timeout detection is disabled.
-3. Enable NoC timeouts on the NMUs via `sysdbg_noc_timeout` (a short timebase
-   index). If the control-register writes do not verify, apply the NPI unlock
-   workaround (write `0xF9E8D7C6` to `<nmu_base> + 0xC`) and re-issue — see the
-   note in [`prompt.md`](prompt.md).
+3. Enable NoC timeouts on the NMUs via `sysdbg_noc_timeout` (`set` with the
+   shortest listed timebase) and check that every register write verified. The
+   tool unlocks and re-locks the timeout registers itself. The skill does not
+   reset or reprogram the device after this, because that would clear the
+   setting. If the writes do not verify, the skill stops and reports them. See
+   the note in [`prompt.md`](prompt.md).
 4. Re-scan and report exactly **one** finding: a `timeout_wr` (write timeout)
    error at a **NoC Master Unit (NMU)**.
 5. Decode the error-log registers, which capture the offending transaction —

@@ -2,7 +2,7 @@
 # Load a boot image on Versal / Versal Net / Versal Gen 2 (versal-2ve-2vm) through hw_server.
 # The board must already be configured for JTAG boot.
 #
-# Usage:
+# Usage: xsdb versal_jtag_boot.tcl versal|versal-net|versal-2ve-2vm IMAGE SERVER TARGET_FILTER
 
 proc run {args} {
     puts $args

@@ -1,7 +1,7 @@
-/*
-    Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
-    SPDX-License-Identifier: MIT
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+/*
     concat4 kernel -- innermost 4-way concatenation (element alternation).
 
     Two input buffers, one per source memory tile (see the tiling):

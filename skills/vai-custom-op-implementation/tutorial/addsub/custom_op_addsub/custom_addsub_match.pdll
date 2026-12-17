@@ -1,0 +1,18 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that fuses a stock ONNX Add and Sub of the same operands into
+// the `mydomain.addsub` custom op, which has two results: sum and diff.
+#include "shared/custom_ops.pdll"
+
+Pattern match_add_sub with benefit(0) {
+    let add = op<onnx.Add>(x: Value<xType: Type>, y: Value<yType: Type>) -> (sumType: Type);
+    let sub = op<onnx.Sub>(x, y) -> (diffType: Type);
+    isTopLevel(add);
+    isTopLevel(sub);
+    rewrite add with {
+        // One result per fused op: the sum, then the difference.
+        let custom = createPythonCustomOpWithResultTypes(add, (x, y), (sumType, diffType), "mydomain.addsub", "custom_addsub.yaml");
+        replace add with custom.0;
+        replace sub with custom.1;
+    };
+}

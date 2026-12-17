@@ -1,12 +1,12 @@
 ---
 name: vitis-aie
-description: Create and build a Vitis AI Engine (AIE) component/graph — inside the Vitis Unified IDE's AI agent via the `runVitisPython` tool against the live `client`, or HEADLESS on any host via `vitis -s`. Use whenever the user asks to create or build an AIE / AI Engine component, kernel, or graph (from a shipped example or custom sources); a missing `runVitisPython` tool is never a reason to decline — detect the mode and continue headless. Create-only by default; the build (`comp.build(target=x86sim|hw)`) runs only when the user asks. Running the simulators (`x86simulator` / `aiesimulator`) is out of scope for this skill.
+description: Create and build a Vitis AI Engine (AIE) component/graph, headless with `vitis -s` (default) or optionally in the Vitis IDE. Use whenever the user asks to create or build an AIE / AI Engine component, kernel, or graph (from a shipped example or the user's own sources); a missing IDE tool is never a reason to decline - run headless. Create-only by default; the build (`comp.build(target=x86sim|hw)`) runs only when the user asks. Running the simulators (`x86simulator` / `aiesimulator`) is out of scope for this skill.
 license: MIT
-compatibility: Requires a Vitis 2024.2+ install; in-IDE mode needs the `runVitisPython` tool and a connected `client`, headless mode needs `vitis -s`.
-allowed-tools: runVitisPython shellExecute read_file vivado_doc_search
+compatibility: Headless by default - `vitis -s` from any shell, agent or CI job with a Vitis 2026.1+ install. Optionally in the Vitis IDE (2026.2+), where the `runVitisPython` tool and its connected `client` can be used instead; 2026.1 does not ship the tool. Windows `vitis.bat -s` is unverified; the AIE build needs aietools, which the Windows install lacks, so build on Linux.
+allowed-tools: runVitisPython shellExecute getFileContent writeFileContent
 metadata:
   stage: beta
-  version: "1.0.6"
+  version: "1.2.1"
 ---
 
 <!--
@@ -14,104 +14,105 @@ Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
 
-# Create AIE Component (Vitis IDE AI agent, or headless CLI)
+# Create AIE Component (headless `vitis -s`, or the Vitis IDE)
 
-In **in-console** mode the agent runs **inside** the
-Vitis Unified IDE with a live, connected Vitis Python Console, so there is **nothing to
-launch, attach, or resolve** (no port discovery, no `create_client`, no workspace
-resolution). You author Vitis Python API calls and run them with the `runVitisPython` tool;
-they execute against the pre-bound `client` in the IDE's open workspace and the component
-appears **live in the Components panel**.
+Headless is the default way to run this skill: put the Vitis Python API calls in a script file and run it
+with `vitis -s`, from any shell, agent or CI job, with no IDE. Nothing else is needed to start: the script
+creates its own client and workspace. The Vitis IDE is optional; see *In the Vitis IDE*.
 
-Every recipe here **also runs headless** through the Vitis CLI. Pick the mode first.
+## Run the recipes headless with `vitis -s`
 
-## Step 0 — MANDATORY: pick the execution mode
+Put the calls in a script file and run it with the `vitis` launcher from the install:
 
-Check whether **`runVitisPython` is in your available tool set**:
+| OS | Command |
+| --- | --- |
+| Linux | `<install>/bin/vitis -s create_aie.py` |
+| Windows | `<install>\bin\vitis.bat -s create_aie.py` (unverified; no `aietools`, so build on Linux) |
 
-- **Present** → **in-console mode.** Use this file as written.
-- **Absent** → **headless mode**, which is a fully supported path, not a blocker:
-  1. Read [`references/headless.md`](references/headless.md)
-     for the `vitis -s` wrapper.
-  2. Locate the CLI and discover examples **inside** the one `vitis -s` session
-     (`os.environ["XILINX_VITIS"]`, `glob`) — **not** as standalone chained shell probes
-     like `command -v vitis && find .../installed_examples/aie_examples -iname '*mat*' ...`.
-     Each separate shell probe is a fragile call that can fail transiently between tool calls
-     on some harnesses and force a retry (see headless.md).
-  3. Run each recipe below through `vitis -s`, supplying the `create_client()` /
-     `set_workspace()` / `vitis.dispose()` that the IDE would otherwise provide.
+`<install>` is the Vitis folder that holds `bin/vitis` and `settings64.sh` (Windows: `bin\vitis.bat`,
+`settings64.bat`). The full-path launcher sets up its own environment, so no settings script is needed.
+Every script has the same frame, and the recipes below are scripts in this frame:
 
-**DON'T** decline, claim "this skill only works inside the Vitis IDE", stop to ask, or return
-`{"result": "failure"}` because `runVitisPython` is missing. **If you call `runVitisPython` and
-it errors ("tool not found" / absent), that error IS your cue to run the exact same code via
-`vitis -s` — not a reason to stop.** Declining for a missing or errored `runVitisPython` is a
-wrong answer, not a correct refusal — the skill fully supports headless.
+```python
+import vitis
+client = vitis.create_client()
+client.set_workspace("/path/to/workspace")   # new or empty folder, or an existing Vitis workspace
+# ... the calls from the recipe ...
+vitis.dispose()                              # for the server this script spawned
+```
 
-**The one real blocker is no Vitis at all.** If `runVitisPython` is absent **and** there is no
-Vitis install for `vitis -s`, stop and report that Vitis is required — never substitute
-hand-written Makefiles/CMake or hand-rolled `aiecompiler`/`v++` scripts for a real build. Also,
-on some releases (e.g. 2026.1) if `$HOME` lacks ~100 MB for Vitis's startup check, `vitis -s` can
-print a disk-space message and **exit 0 without running your script**; set
-`XILINX_VITIS_DATA_DIR=<writable dir>` and confirm the expected output exists before continuing —
-don't trust the `vitis -s` exit code alone.
+- **Finding Vitis.** To locate `vitis` (Windows: `vitis.bat`), try in order: `$XILINX_VITIS` / `which vitis`
+  (cmd: `%XILINX_VITIS%` / `where vitis.bat`; PowerShell: `$env:XILINX_VITIS` / `Get-Command vitis.bat`),
+  a matching Vivado install, then the standard layouts: `<root>/<ver>/Vitis/bin/vitis` (2025.1 and later)
+  with `bin\vitis.bat` on Windows. Only ask the user if none resolve. **Validate** the found `vitis` runs and
+  report its version before use. Be **shell-agnostic**: don't assume Bash — invoke the shell explicitly (e.g.
+  `bash -c "…"` on Linux, `powershell -Command "…"` on Windows) rather than Bash-only syntax/redirection (C
+  shell will otherwise break discovery).
+- **Inside the script**, resolve `$XILINX_VITIS` and discover examples in the same `vitis -s` run
+  (`os.environ["XILINX_VITIS"]`, `glob`, `client.get_templates("AIE")`), not with separate shell probes. If a
+  probe fails transiently, retry it once; don't treat it as a setup failure or restart the flow.
+- **Output.** The script's `print(...)` output goes to the terminal. Print what you need to read back (the
+  build return code, the `libadf.a` path).
+- **Paths and script names.** Use `/` or raw strings for paths in scripts. Name scripts `create_aie.py`,
+  `build_aie.py`, never after a Python module such as `platform.py`. Details, workspace setup, logs, exit
+  codes and a fallback that runs the bundled Python directly: [`references/headless.md`](references/headless.md).
 
-> **Docs on tap (optional).** If a URL-based AMD documentation MCP (e.g. `vivado_doc_search`)
-> is reachable, query it to decode an error/warning, debug unexpected behavior, or look up a
-> device/BIF/AIE/API detail this skill's references don't cover. Prefer the bundled references
+**A Vitis install is required.** If there is no Vitis install for `vitis -s` (and no IDE tool, see below),
+stop and report that Vitis is required — never substitute hand-written Makefiles/CMake or hand-rolled
+`aiecompiler`/`v++` scripts for a build.
+
+**Startup check — verify the artifact, not the exit code.** The Linux launcher runs a startup check: it first
+writes a 100 MB test file to `$HOME` (or to `$XILINX_VITIS_DATA_DIR` if set). If that write fails, it prints a
+"minimum disk space" message and **exits 0 without running your script**. Workaround:
+`export XILINX_VITIS_DATA_DIR=<dir with space>`. Confirm the expected artifact (`libadf.a`) exists before
+continuing — don't trust the exit code alone.
+
+> **Docs on tap (optional).** If a URL-based AMD documentation MCP is reachable, query it to
+> decode an error/warning, debug unexpected behavior, or look up a device/BIF/AIE/API detail
+> this skill's references don't cover. Prefer the bundled references
 > for the common cases; reach for the doc MCP on errors and the long tail.
 
 ## Preconditions
 
-The first bullet holds only **in-console** — headless you create the session yourself, per
-Step 0. The rest apply in both modes.
-
-- `vitis`, `client`, `xsdb`, `hsi` are **imported**, and `client` is **connected**; the
-  **workspace is already set** to the IDE's open workspace (`client.get_workspace()`). In
-  every `runVitisPython` call: **do NOT** `import vitis`, `create_client`, `set_workspace`,
-  or `vitis.dispose()`. Use the existing `client`; **REPL state persists across calls**.
-- Sourced Vitis environment (already true in the IDE) so `aiecompiler` is on `PATH` for the build.
+- A Vitis install and a workspace folder: the script's `create_client()` / `set_workspace()` provide the
+  session (see [`references/headless.md`](references/headless.md), "Workspace setup").
+- Sourced Vitis environment (the full-path launcher sets it up) so `aiecompiler` is on `PATH` for the build.
 - A **target with an AI Engine**: a device **part** for standalone AIE (e.g. vck190
   `xcvc1902-vsva2197-2MP-e-S`), or an **AIE-capable extensible base platform** `.xpfm` for
   integration. Board-shortcut / embedded platforms do **not** expose the AI Engine.
 
-## How you run code — the `runVitisPython` tool
+## Running long builds
 
-> **If `runVitisPython` errors or isn't available here, do not stop or report failure** — run
-> the identical `code` through `vitis -s` instead (see Step 0 and [`references/headless.md`](references/headless.md)).
+- **Give the call enough time.** `x86sim` builds are fast; **`comp.build(target="hw")`** (the aiesim compile)
+  is **long** — budget 1800–3600 s, started detached with its output in a log
+  ([`references/headless.md`](references/headless.md#output-logs-and-exit-codes)).
+- **Keep output concise.** Print only what you need; don't dump full build logs.
 
-Every Vitis operation is the `code` payload of a `runVitisPython` call; the tool runs it in
-the dedicated agent console and returns captured stdout/stderr.
+## Boundary — build with `comp.build`; simulation is out of scope
 
-- **Mutating calls prompt for confirmation** (create/build) — expected; don't route around it.
-- **Output is truncated** (~20k, head+tail) — keep prints concise; don't dump full build logs.
-- **A bare expression prints nothing** (code runs via `exec`). **Always `print(...)`** what
-  you need to read back.
-- **Set `timeoutSeconds` per operation.** The tool defaults to **600s** with an idle watchdog
-  (aborts only after ~5 min of *no output* AND no completion). Create/import fit the default;
-  a **`comp.build(target="hw")`** (the aiesim compile) can exceed it — pass **~1800–3600s**
-  (3600s is the hard ceiling). `x86sim` builds are fast. Keep build output streaming so the
-  idle watchdog never trips on a long-but-active build.
+`comp.build(...)` is a **Vitis API call** → run it in a `vitis -s` script. It produces `libadf.a`.
+**`x86sim`** is the functional build target (fast); **`hw`** is the cycle-accurate build target (**long**;
+see *Running long builds*).
 
-## Boundary — build in-console; simulation is out of scope
+**Build only with `comp.build(...)`** — never with a hand-written Makefile/CMake or direct
+`aiecompiler`/`v++` commands.
 
-`comp.build(...)` is a **Vitis API call** → run it in-console via `runVitisPython` (or headless
-via `vitis -s`). It produces `libadf.a`. **`x86sim`** is the functional build target (fast);
-**`hw`** is the cycle-accurate build target (**long** — budget 1800–3600s; if it may exceed the
-1h console ceiling, defer the build to headless `vitis -s`).
+**Simulation (`x86simulator` / `aiesimulator`) is not part of this skill.** It creates and
+builds the component (producing `libadf.a`); tell the user a simulation run is a separate step
+after a build (`aiesimulator` needs a `hw` build).
 
-**Running the simulators (`x86simulator` / `aiesimulator`) is out of scope for this skill** —
-this skill creates and builds the component (producing `libadf.a`); the simulation run is a
-separate step handled outside this skill.
+**Not part of this skill:** writing kernel/graph code or aie.cfg contents, running simulators,
+DRC/AIESim failure diagnosis, profiling/trace, board bring-up. Say so and ask for sources or a
+shipped example.
 
 ## Workflow (create; build when prompted)
 
 ```
-- [ ] 0. Pick the execution mode (Step 0): runVitisPython present -> in-console, absent -> headless via `vitis -s`
-- [ ] 1. Parse request -> name, part/platform, template or sources, sim type; note whether the user asked to BUILD
+- [ ] 0. Locate Vitis (see *Finding Vitis*); every step below is a `vitis -s` script
+- [ ] 1. Parse request -> name, part/platform, template or sources, build target; note whether the user asked to BUILD
 - [ ] 2. CREATE the component (create_aie_component). Report it (created, unbuilt).
-- [ ] 3. Import custom sources (Mode B) and set the top-level file, if any.
-- [ ] 4. BUILD only when asked: comp.build(target="x86sim" | "hw") -> VERIFY (rc == 0 AND libadf.a) -> report.
-- [ ] 5. If asked, SIMULATE in a shell (after a build).
+- [ ] 3. Import the user's sources (Mode B) and set the top-level file, if any.
+- [ ] 4. BUILD only when asked, only via comp.build(target="x86sim" | "hw") -> VERIFY (rc == 0 AND libadf.a) -> report.
 ```
 
 **Create only unless asked to build.** On a "create"/"make" request, create the component and
@@ -120,29 +121,27 @@ separate follow-up) or asks to create *and* build in one go. Import user sources
 build.
 
 > **Downstream needs a BUILT component.** A created-but-unbuilt AIE component has no `libadf.a`;
-> the consumer (`vitis-system`) will **offer to build an unbuilt component (ask +
-> approve) before linking it** — never silently.
+> the integration/link step needs one, so **offer to build an unbuilt component (ask +
+> approve) before linking it** — never silently. If the request also asks for the link step, report the
+> component as created (not built), offer the build, and name the link as the next step.
 
-**Prefer a shipped example over hand-authored sources (Mode A first).** When the user asks
-for a "simple" / "example" / unspecified AIE component, pass a **shipped example name as
-`template=`** (Mode A) — the component is created complete (sources + `data/` + top), needs
-**no `import_files`**, and validates against the example's golden data. Only fall back to
-**empty + custom sources (Mode B)** when the user supplies their own kernel/graph or asks for
-a design no example covers. Don't hand-roll a "simple" design when `template="simple"` exists.
-Discover the shipped examples in this install at
-`$XILINX_VITIS/installed_examples/aie_examples` (e.g. `simple`, `simple_chained`,
-`GMIO_bandwidth`, …) — see [`references/kernel-authoring.md`](references/kernel-authoring.md).
+**Prefer a shipped example (Mode A first).** When the user asks for a "simple" / "example" /
+unspecified AIE component, pass a **shipped example as
+`template="installed_aie_examples/<name>"`** (Mode A; a bare `<name>` fails) — the component is
+created complete (sources + `data/` + top), needs **no `import_files`**. Discover the ids with
+`client.get_templates("AIE")` (e.g. `installed_aie_examples/simple`,
+`installed_aie_examples/simple_chained`, …).
 
-> **No matching example → go straight to Mode B; don't hunt.** When the request names a
-> design the install ships **no** example for (e.g. **matrix multiply**, a custom DSP kernel),
-> do **not** spend extra shell probes searching `installed_examples/aie_examples` for one that
-> isn't there (`find ... -iname '*matrix*'` returns nothing and is pure fragile overhead).
-> Author the custom sources per [`references/kernel-authoring.md`](references/kernel-authoring.md)
-> and create with `template="empty"`.
+**Mode B imports the user's own sources** (kernel/graph/app files they supply): create with
+`template="empty"`, then `import_files` + `update_top_level_file` (expected layout:
+[`references/aie-build-sim.md`](references/aie-build-sim.md) "Add sources"). If the user has no
+sources (e.g. "a matrix multiply AIE component"), don't hunt through `installed_examples` or
+write kernels: say that writing kernel or graph code **is not part of this skill** and ask for
+their sources or a shipped example.
 
 **Never scavenge unrelated workspace sources for a "simple" component.** Create it from the
 shipped example (`template="installed_aie_examples/simple"`) — do **not** import graph sources
-from another component that merely happens to be in the open workspace (e.g. a leftover
+from another component that merely happens to be in the workspace (e.g. a leftover
 `aie_sys_design`). The same request must yield the same design regardless of workspace contents;
 scavenging silently changes the graph (extra PLIOs → forces extra kernels downstream).
 
@@ -151,48 +150,54 @@ creates PLIOs **unnamed** (`input_plio::create(plio_32_bits, "data/input.txt")`)
 integration `stream_connect=` has no stable name to target. Either add explicit names in one
 edit — `input_plio::create("DataIn1", plio_32_bits, "data/input.txt")` /
 `output_plio::create("DataOut1", …)` — or read the compiler-generated name from the built graph
-(`build/**/Work/**`, e.g. `aie_control_xrt.cpp`) and use it verbatim. Match the PLIO count to the
+(`build/<target>/Work/`, e.g. `aie_control_xrt.cpp`) and use it verbatim. Match the PLIO count to the
 kernels the link will connect (a `mm2s`+`s2mm` design wants exactly one input and one output).
 
-**Mode B: don't litter `/tmp`; clean up staging dirs.** `import_files` **copies** the sources
-into the component's own directory, so any staging dir you wrote them to is disposable the
-moment the import succeeds. If you stage sources (e.g. under `/tmp/<name>_src`): use **one**
-staging dir (not one per candidate template), and **`shutil.rmtree` / `rm -rf` it right after
-`import_files` returns** — leftover `/tmp/*_src` dirs serve no purpose once the sources live in
-the workspace. Better yet, import straight from the user's real source dir (or the shipped
-example path) and skip `/tmp` entirely.
+**Mode B staging:** import straight from the user's source dir;
+otherwise use one staging dir and `shutil.rmtree` / `rm -rf` it right after `import_files`
+returns (it copies the sources into the component).
 
-**If the name already exists:** live workspace, **no `--clean`** — do not delete a component
-from the running session. Pick a new `name`, build the existing one
-(`client.get_component(name=...)` → `.build(...)`), or ask the user to remove it in the IDE.
+**If the name already exists:** **no `--clean`** — do not delete an existing component. Pick a new
+`name`, build the existing one (`client.get_component(name=...)` → `.build(...)`), or ask the user whether
+to remove it.
 
 ### Choosing an AIE target
 
-An AIE component needs a target that **has an AI Engine** (Versal Core / AI Edge / Gen2).
-Use a device **`part`** for standalone AIE (simplest, always works for create/compile/sim);
+An AIE component needs a target that **has an AI Engine** (Versal AI Core / AI Edge / Gen2, Premium VP2502/VP2802, RF).
+Use a device **`part`** for standalone AIE (simplest, always works for create/compile);
 use a **`platform`** only for an AIE-capable **extensible base** platform (integration).
 Do **not** create an AIE component on a non-AIE target. A non-AIE **platform** (e.g.
 `kv260_base`) is refused at create; a non-AIE **part** (Kria/ZynqMP) is **accepted** at
-create but yields a component that only fails later at build. So **check eligibility before
+create but yields a component that only fails later at build; Versal parts without AI Engines
+(e.g. VP1202/VM1802) are also accepted at create. So **check eligibility before
 creating**: if the requested part/platform has no AI Engine (see the table below), don't
 create or build — report the eligible targets and ask which to use.
 
-**Eligible AIE targets (verified in the 2026.2 install** —
-`$XILINX_VITIS/base_platforms`; a base platform is AIE-capable iff it ships
-`hw/aie_primitive.json`**):**
+**Eligible AIE targets** (base-platform names vary by release, and `create_aie_component` refuses
+a platform without AI Engines):
 
-| Board / family | Device part (for `part=`) | AIE-capable base platform(s) (for `platform=`) | AI Engine |
+| Board / family | Device part (for `part=`) | AIE-capable base platform(s) (name; `platform=` takes its `.xpfm` path) | AI Engine |
 |---|---|---|---|
-| vck190 — Versal AI Core Gen1 | `xcvc1902-vsva2197-2MP-e-S` | `vck190_base`, `xilinx_vck190_base_202620_1`, `xilinx_vck190_base_dfx_202620_1` | AIE1 |
+| vck190 — Versal AI Core Gen1 | `xcvc1902-vsva2197-2MP-e-S` | `vck190_base`, `vck190_base_dfx`, `xilinx_vck190_base_202620_1`, `xilinx_vck190_base_dfx_202620_1` | AIE1 |
 | vek280 — Versal AI Edge Gen1 | `xcve2802-vsvh1760-2MP-e-S` | `vek280_base`, `xilinx_vek280_base_202620_1` | AIE-ML |
-| vek385 — Versal AI Edge Gen2 | `xc2ve3858-ssva2112-2MP-e-S` | `vek385_base` | AIE-ML (Gen2) |
-| vrk160 — Versal RF Gen2 | `xcvr1602-vsva2488-2MP-e-S-es1` | `vrk160_base` | AIE-ML (Gen2) |
+| vek385 — Versal AI Edge Gen2 | `xc2ve3858-ssva2112-2MP-e-S` | `vek385_base` | AIE-ML v2 |
+| vrk160 — Versal RF | `xcvr1602-vsva2488-2MP-e-S-es1` | `vrk160_base` | AIE1 |
 | kv260 — Kria/ZynqMP | ❌ no AI Engine | ❌ `kv260_base` is rejected | none |
 
-The table is a snapshot of *this* install; base-platform names/parts are
-install/version-specific and can go stale. Confirm live before relying on it:
-`print([p for p in client.list_platforms()])` (and inspect for the AIE-capable base
-platforms). Authoring details: [`references/kernel-authoring.md`](references/kernel-authoring.md).
+`platform=` takes the full path of the platform's `.xpfm`, e.g.
+`os.path.join(os.environ["XILINX_VITIS"], "base_platforms/vck190_base/vck190_base.xpfm")` for an installed
+base platform. A bare name such as `vck190_base` fails with "The Platform '<...>/vck190_base' does not exist in the repository".
+
+The `-es1` part needs `VITIS_ENABLE_BETA_DEVICES` (e.g. `"xcvr1602*"`) set in the environment Vitis
+starts from (set it in the shell before `vitis -s`; in the IDE, restart the IDE with it); otherwise create
+fails. The production part
+`xcvr1602-vsva2488-2MP-e-S` needs no variable.
+
+The table lists boards; other parts in the families above (e.g. Premium VP2502/VP2802) are
+eligible too.
+
+Confirm live before relying on it: in a script, `print([p for p in client.list_platforms()])` (and inspect
+for the AIE-capable base platforms); what you pass to `platform=` is still the `.xpfm` path.
 
 ### Inputs
 
@@ -200,55 +205,80 @@ platforms). Authoring details: [`references/kernel-authoring.md`](references/ker
 |-----------|----------|-------|
 | `name` | Y | AIE component name |
 | `part` **or** `platform` | Y (exactly one) | device part for standalone; AIE-capable `.xpfm` for integration |
-| `template` | N (`empty`) | `empty` or a shipped example name |
+| `template` | N (`empty`) | `empty` (default; `empty_aie_component` is equivalent) or `installed_aie_examples/<name>` |
 | source import | N (Mode B) | `comp.import_files(...)` + `comp.update_top_level_file(...)` |
 
 See [`references/aie-build-sim.md`](references/aie-build-sim.md)
-(create/compile details and gotchas) and
-[`references/kernel-authoring.md`](references/kernel-authoring.md)
-(authoring the kernel/graph/app + wiring PLIO/GMIO ports).
+(create/compile details and gotchas).
 
-## The recipe (create → import; build when prompted, in-console)
+## The recipe (create → import; build when prompted)
 
-Run as `runVitisPython` calls (state persists across them).
+Each block is a script in the frame above. Run it with `vitis -s <file>.py`. Each run is a fresh
+process, so the build script re-fetches the component by name.
 
 ```python
-# CREATE (default, standalone part-based). Exactly one of part= / platform=.
+# create_aie.py - CREATE (default, standalone part-based). Exactly one of part= / platform=.
+import vitis
+client = vitis.create_client()
+client.set_workspace("/path/to/workspace")   # new or empty folder, or an existing Vitis workspace
 comp = client.create_aie_component(
-    name="my_aie", part="xcvc1902-vsva2197-2MP-e-S", template="empty")
+    name="my_aie", part="xcvc1902-vsva2197-2MP-e-S", template="installed_aie_examples/simple")
 print("AIE_CREATED (unbuilt)", comp)
 
-# MODE B (optional): import custom sources, then set the graph/app top — BEFORE building.
-# comp.import_files(from_loc="/src", files=["my_aie.cpp","my_aie_graph.h","my_aie_app.cpp","input.txt"])
-# comp.update_top_level_file(top_level_file="my_aie_app.cpp")
-# top_level_file is relative to the component root and MUST include the dir you imported into:
-# with dest_dir_in_cmp="src", set it to "src/<top>.cpp" — a bare "<top>.cpp" makes the build
-# look in the root and fail with "cannot find <top>.cpp".
+# MODE B (optional): create with template="empty" instead, then import the user's sources and set the top — BEFORE building.
+# comp.import_files(from_loc="/src")   # no files=: copies the whole folder, subdirs kept
+# comp.import_files(from_loc="/src", files=["my_aie.cpp","my_aie_graph.h","my_aie_app.cpp"],
+#                   dest_dir_in_cmp="src")   # files= lands flat: in the component root, or dest_dir_in_cmp
+# comp.import_files(from_loc="/src", files=["input.txt"], dest_dir_in_cmp="data")   # stimulus goes to data/
+# comp.update_top_level_file(top_level_file="src/my_aie_app.cpp")
+# top_level_file is relative to the component root and MUST be the path where the import put the
+# file, so include the dir you imported into: with dest_dir_in_cmp="src", set it to "src/<top>.cpp".
+# A wrong path either raises "Top level file '<...>' does not exist" at once, or is accepted and the
+# build then returns 1 with "No rule to make target '<...>/<top>.cpp', needed by 'libadf.a'" in
+# build/<target>/build.log. Either way, fix the path and re-run update_top_level_file.
+vitis.dispose()
 ```
 
 ```python
-# BUILD — only when the user asks to build/compile. target is "x86sim" (functional) or "hw" (aiesim).
-rc = comp.build(target="x86sim")
+# build_aie.py - BUILD, only when the user asks to build/compile, only via comp.build.
+# target is "x86sim" (functional) or "hw" (aiesim). To create and build in one run, put the create calls
+# above before this block in the same script; the component must have graph sources (an
+# installed_aie_examples/<name> template, or Mode B after import_files). An `empty` component fails
+# with "No graph file present for the build."
+import os
+import sys
+import vitis
+client = vitis.create_client()
+client.set_workspace("/path/to/workspace")   # the workspace that holds my_aie
+comp = client.get_component(name="my_aie")
+target = "x86sim"
+rc = comp.build(target=target)
 
-# VERIFY: build rc plus the libadf.a archive under the build tree.
-import os, glob
-ws = client.get_workspace()
-libadf = glob.glob(os.path.join(ws, "my_aie", "build", "**", "libadf.a"), recursive=True)
-print("BUILD_RC", rc, "LIBADF", libadf[0] if libadf else None, "OK", bool(libadf))
+# VERIFY: build rc plus the libadf.a archive in build/<target>/.
+libadf = os.path.join(client.get_workspace(), "my_aie", "build", target, "libadf.a")
+ok = rc == 0 and os.path.isfile(libadf)
+print("BUILD_RC", rc, "LIBADF", libadf, "OK", ok)
+vitis.dispose()
+sys.exit(0 if ok else 1)                     # exit non-zero on a failed build
 ```
 
 **Trust the evidence:** the build succeeded only if `rc` is 0 **and** `libadf.a` was produced.
+Outputs land in `<workspace>/<name>/build/<target>/`: `libadf.a`, `build.log`, `AIECompiler.log`
+and `Work/`.
+The build sets the work directory itself (`build/<target>/Work`). A `workdir` key in the `[aie]`
+section of the component's cfg (including a swapped-in user aie.cfg) makes the build fail with
+"Options '--work_dir' and 'aie.workdir' cannot be specified at the same time"; remove that key.
 
 ## Chaining
 
-**Produces** an AIE component in the open workspace, referenced **by name**; its `libadf.a`
+**Produces** an AIE component in the workspace, referenced **by name**; its `libadf.a`
 exists **only after a build**. Hand off **by component name** (prefer
-`client.get_component(name=...)` so it survives a console restart), not the live `comp` object.
+`client.get_component(name=...)` in the next script), not the live `comp` object.
 See [`references/chaining.md`](references/chaining.md) for the artifact contract (inputs/outputs).
 
 ## Reporting to the user (keep it brief)
 
-One-line status + a compact table; no narration of console/tool steps, no log echoes.
+One-line status + a compact table; no narration of tool steps, no log echoes.
 
 ```
 ✅ AIE component <name> created (not built)        # after CREATE only
@@ -265,23 +295,33 @@ One-line status + a compact table; no narration of console/tool steps, no log ec
 ```
 
 Follow-up: after create, "Build it (x86sim or hw)?"; after a build, report the component name
-and `libadf.a` path. On failure: one line + the rc and the log path (`<workspace>/<name>/logs`).
+and `libadf.a` path. On failure: one line + the rc and the log path (`<workspace>/<name>/build/<target>/build.log`; compiler log `AIECompiler.log` in the same dir).
 
-## Notes
+## In the Vitis IDE (optional)
 
-- **A transient shell-probe failure is a harness artifact**, not a Vitis or skill failure.
-  Re-issue that one probe once (better: do the discovery inside the `vitis -s` Python session
-  per [`references/headless.md`](references/headless.md)); never treat it as a real setup
-  failure or restart the whole flow over it.
-- **No transport/session code** — the tool + console provide the session (no port discovery,
-  `create_client`, `getActiveComponentLocation`, `set_workspace`, `--flags`, `AIE_IDE_RESULT`
-  JSON, or `dispose()`).
-- **Long compiles run headless** — a `hw` (cycle-accurate) compile that may exceed the ~1h console
-  ceiling runs via `vitis -s` outside the console instead.
-- **IDE view may need a manual refresh.** A component created via the Python API shares the
-  IDE's backend, so it *usually* appears in the Components/Explorer panel on its own — but
-  there is **no** programmatic "refresh the GUI" API (`client.list_components()` returns data
-  to the console, it does not repaint the panel). If the user doesn't see the new component,
-  tell them to click the **Refresh** button in the Component Explorer; don't claim an API can
-  force it. The component is real regardless of the panel (`client.get_component(name=...)`
-  and the on-disk `libadf.a` are the source of truth).
+The `runVitisPython` tool exists in the 2026.2 IDE. The 2026.1 IDE does not ship it, so use headless there.
+
+If the tool is in your tool set, you may run the same calls through it instead of a script. It runs in a
+dedicated agent console and returns the captured stdout/stderr. It executes against a `client` that is
+already connected to the IDE's open workspace; `vitis` and `xsdb` are imported
+(`hsi` is not: `import hsi` first). Send the recipe body without the frame: do **not** `import vitis`, `create_client`, `set_workspace`,
+`getActiveComponentLocation` or `vitis.dispose()` (the tool refuses `dispose`). REPL state persists across
+calls, and the created component appears live in the Components panel.
+
+- **Workspace.** The tool uses the IDE's open workspace. A headless script that spawns its own server must
+  use another folder (an open IDE holds the lock on its workspace), or attach with
+  `vitis.create_client(port=N)`; when attached, skip `set_workspace` and `dispose`.
+- **Every call prompts for confirmation** (Allow/Deny, with an "always allow" option), queries included —
+  expected; don't route around it.
+- **Output is truncated** (~20k, head+tail). If the last top-level statement is an expression, its `repr`
+  is echoed (unless it is `None`); nothing else is echoed, so `print(...)` what you need.
+- **Set `timeoutSeconds` per operation.** It is **one fixed wall-clock limit per call** (default **180s**;
+  streaming output does not extend it). On expiry the call is interrupted and, if it doesn't stop within
+  ~15s, the console restarts and **REPL state is lost**. Pass ~60 for quick queries, a few hundred for
+  create/import, the *Running long builds* budget for **`comp.build(target="hw")`**. If a `hw` build may outlast the limit, run
+  it headless with `vitis -s`.
+- **IDE view may need a manual refresh.** If the user doesn't see the new component, tell them to click
+  **Refresh** in the Component Explorer; no API repaints the panel, so don't claim one can.
+  `client.get_component(name=...)` and the on-disk `libadf.a` are the source of truth.
+- A missing `runVitisPython` is never a failure. If it is absent, or a call errors with "tool not found",
+  run the same calls headless. Never decline or say the skill only works inside the IDE.

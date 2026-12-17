@@ -16,8 +16,9 @@ a fully air-gapped, zero-outbound-network deployment end to end.**
 
 > **Prerequisite:** deploy the RAG database first — see
 > [RAG Database Setup](README.md). This document
-> assumes `amd-embedded-doc-search` is already running and reachable at
-> `http://127.0.0.1:<DOCSEARCH_MCP_PORT>/mcp/doc-search`.
+> assumes `amd-embedded-doc-search` is already running. The package's
+> `README.md` explains how to find its URL,
+> `http://<host>:<port>/mcp/doc-search`.
 
 ## Who It's For
 
@@ -285,7 +286,7 @@ curl -s http://127.0.0.1:8001/v1/models
 ## 4. Client Setup
 
 Both clients need the **local LLM** above and the **amd-embedded-doc-search MCP
-server** ([Operate & Troubleshoot](operate.md)).
+server** ([RAG Database Setup](README.md)).
 
 ```text
         Local LLM (llama-server / Lemonade)
@@ -303,8 +304,11 @@ server** ([Operate & Troubleshoot](operate.md)).
                   |
                   v
         amd-embedded-doc-search MCP server
-        http://127.0.0.1:8080/mcp/doc-search
+        http://<host>:<port>/mcp/doc-search
 ```
+
+In the client configurations below, use the server URL, found as the
+package's `README.md` describes.
 
 ### 4.1 VS Code
 
@@ -379,7 +383,7 @@ Create `.vscode/mcp.json` (or your user `mcp.json`):
   "servers": {
     "amd-embedded-doc-search": {
       "type": "http",
-      "url": "http://127.0.0.1:8080/mcp/doc-search"
+      "url": "http://<host>:<port>/mcp/doc-search"
     }
   }
 }
@@ -516,7 +520,7 @@ opencode --version
   "mcp": {
     "amd-embedded-doc-search": {
       "type": "remote",
-      "url": "http://127.0.0.1:8080/mcp/doc-search",
+      "url": "http://<host>:<port>/mcp/doc-search",
       "enabled": true
     }
   }
@@ -739,10 +743,7 @@ curl http://127.0.0.1:8000/v1/models   # or :13305/api/v1/models for a single-mo
 
 **MCP server:**
 
-```bash
-amd-embedded-doc-search ps
-```
-- ✅ The `amd-embedded-doc-search` containers are up.
+- ✅ The stack is up, checked as the package's `README.md` describes.
 
 **Client:** ask in VS Code Agent mode or in OpenCode:
 
@@ -777,9 +778,7 @@ The environment is now fully functional without Internet connectivity.
 | Model missing from VS Code picker | `toolCalling` not set to `true`, wrong `id`, or VS Code needs a restart. |
 | VS Code warns about utility models | Set `chat.utilityModel` and `chat.utilitySmallModel` to your local model (§4.1, A.3). |
 | MCP tool not offered | Chat must be in **Agent** mode; confirm `.vscode/mcp.json` is valid and reload VS Code. |
-| MCP server not reachable | Run `amd-embedded-doc-search ps` and `amd-embedded-doc-search doctor` (see [Operate & Troubleshoot](operate.md)); confirm the client URL matches `http://127.0.0.1:<DOCSEARCH_MCP_PORT>/mcp/doc-search`. |
-| Search fails with `vector lengths don't match` (e.g. `768 vs 1024`) | You switched embedding-model packages using `amd-embedded-doc-search stop` instead of `amd-embedded-doc-search purge`, so the old package's vectors are still in the data volume. Run `amd-embedded-doc-search purge --yes` then `amd-embedded-doc-search configure --start` to reimport cleanly with the new model. See [RAG Database Setup §1.5](README.md#15-embedding-packages). |
-| MCP client gets `Connection reset by peer` right after a fresh import finishes | Expected and harmless: the `amd-embedded-doc-search-mcp-1` container restarts itself once the importer finishes populating Weaviate, and needs ~15-30 seconds to come back up. Wait briefly (`docker ps --filter name=amd-embedded-doc-search-mcp-1` until `STATUS` shows it's been up for at least 15-30s) and retry the request. |
+| MCP server not reachable | Confirm the client's URL and see the troubleshooting in the package's `README.md`. |
 | OpenCode ignores the model | Model key must match the exact id from the server's `/v1/models`; restart OpenCode after editing config. |
 | Model gives fewer retries than expected on a RAG query | Check the retrieved chunks — RAG corpus contamination can cause a model to give up early on a poor-quality search result; this is a data issue, not necessarily a model issue. |
 | VRAM exhausted / OOM when loading multiple models | Check `rocm-smi --showmeminfo vram`; see §6 for VRAM planning guidance and the BIOS VRAM allocation option. |

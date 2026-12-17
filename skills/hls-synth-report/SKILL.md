@@ -2,10 +2,11 @@
 name: hls-synth-report
 description: 'Get Vitis HLS synthesis report information (synth report, pragma report, and filtered synthesis log) for a given HLS component.'
 license: MIT
+compatibility: "Requires Vitis 2026.1+ and Python 3.9+ (if the default python3 is older, the helper script uses the Python bundled with Vitis)."
 metadata:
   stage: beta
   author: "Alex Li"
-  version: "1.0.0"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -20,7 +21,7 @@ Collect **Vitis HLS C synthesis** artifacts from an HLS component directory and 
 
 After C synthesis (`csynth`) has completed, use this skill to inspect performance/resource estimates, applied pragmas, and synthesis warnings/errors for a component.
 
-**Prerequisite:** the component must contain `hls/syn/report/csynth.rpt` and `hls/../logs/hls_compile.log`.
+**Prerequisite:** the component's work directory (`work_dir` in `vitis-comp.json`) must contain `hls/syn/report/csynth.rpt` and `logs/hls_compile.log`.
 
 ## Inputs
 
@@ -38,7 +39,7 @@ JSON object printed to `stdout` with three string fields:
 {
   "synthesisReportContent": "...",        // csynth.rpt, truncated at the modules/loops marker
   "synthesisPragmaReportContent": "...",  // content from "== Pragma Report" to end
-  "synthesisLogContent": "..."            // hls_compile.log, with noisy INFO: lines filtered out
+  "synthesisLogContent": "..."            // hls_compile.log, filtered to keep important messages only
 }
 ```
 

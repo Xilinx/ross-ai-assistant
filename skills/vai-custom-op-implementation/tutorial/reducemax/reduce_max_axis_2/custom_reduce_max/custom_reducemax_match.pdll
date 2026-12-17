@@ -1,0 +1,19 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that turns a stock ONNX ReduceMax over axis 2 into the
+// `mydomain.myreducemax` custom op, implemented by the tiling script and
+// kernel of custom_reducemax.yaml.
+#include "shared/custom_ops.pdll"
+
+Pattern match_reducemax with benefit(0) {
+    // ReduceMax takes `axes` as a constant input (models are upgraded to the
+    // latest opset on import). Only match a reduction over axis 2 with
+    // keepdims=1, which is what this kernel and tiling implement.
+    let axes = op<onnx.Constant> {value = attr<"dense<2> : tensor<1xi64>">};
+    let rm = op<onnx.ReduceMax>(x: Value<xType: Type>, axes.0) {keepdims = attr<"1 : si64">} -> (outType: Type);
+    isTopLevel(rm);
+    // This creates the `mydomain.myreducemax` custom op, implemented by the op
+    // YAML given as the last argument. The constant axes input is
+    // not passed: the custom op only takes the data input.
+    replace rm with createPythonCustomOp(rm, (x), "mydomain.myreducemax", "custom_reducemax.yaml");
+}

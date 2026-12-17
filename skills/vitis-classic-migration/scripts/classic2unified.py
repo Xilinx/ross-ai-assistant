@@ -19,6 +19,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -108,6 +109,7 @@ BOOT_DEFAULTS = {
     "zynq_fsbl": {},
 }
 FIRMWARE_PROCS = {"psu_pmu_0", "psu_psm_0", "psv_pmc_0", "psv_psm_0", "psx_pmc_0", "psx_psm_0"}
+XTIME_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]xtime_l\.h[>"]', re.M)
 
 
 class Migration:
@@ -132,6 +134,11 @@ class Migration:
     def note(self, text: str):
         if text not in self.notes:
             self.notes.append(text)
+
+    def info(self, text: str):
+        """Informational item for the Found section: nothing for the user to do."""
+        if text not in self.found:
+            self.found.append(text)
 
     def rel_to_ws(self, path: str) -> str | None:
         path = os.path.normpath(path)
@@ -163,7 +170,7 @@ class Migration:
             return "${CMAKE_SOURCE_DIR}/../" + v
         m = re.match(r"\$\{workspace_loc:/?([^/}]+)/?(.*)\}(.*)$", v)
         if m:
-            self.note(f"{proj}: path '{value}' points into project '{m.group(1)}'; mapped to the sibling component folder")
+            self.info(f"{proj}: path '{value}' points into project '{m.group(1)}'; mapped to the sibling component folder")
             return f"${{CMAKE_SOURCE_DIR}}/../../{m.group(1)}/{m.group(2)}{m.group(3)}".rstrip("/")
         if v.startswith("../src/"):
             return "${CMAKE_SOURCE_DIR}/" + v[len("../src/"):]
@@ -218,7 +225,7 @@ class Migration:
         m = re.match(r"(.+)_(\d{6})_(\d+)\.xpfm$", os.path.basename(xpfm))
         if not self.rel_to_ws(xpfm) and m:
             # Released platforms carry the release in the name (xilinx_vck190_base_202420_1); use the installed one.
-            self.note(f"platform {os.path.basename(xpfm)} is mapped to the newest installed '{m.group(1)}_<release>' platform")
+            self.info(f"platform {os.path.basename(xpfm)} is mapped to the newest installed '{m.group(1)}_<release>' platform")
             return f"find_platform({m.group(1)!r}, {xpfm!r})"
         return self.ws_expr(xpfm)
 
@@ -288,7 +295,7 @@ class Migration:
         elif device == "zynqMP" and any("fsbl" in d["domainName"] and d.get("processors", "").lower() == "psu_cortexr5_0" for d in boot):
             args.append("fsbl_target='psu_cortexr5_0'")
 
-        self.emit(f"# ---- platform '{name}' (Classic {os.path.join(pdir, 'platform.spr')})")
+        self.emit(f"# ---- platform {name!r} (Classic {os.path.join(pdir, 'platform.spr')!r})")
         self.emit(f"def platform_{self.ident(name)}():")
         self.emit(f"print({'Creating platform component ' + name!r}, flush=True)", 1)
         self.emit(f"plat = client.create_platform_component({', '.join(args)})", 1)
@@ -303,7 +310,7 @@ class Migration:
         self.emit("if not os.path.isfile(xpfm):", 1)
         self.emit("raise RuntimeError(f'platform build did not produce {xpfm}')", 2)
         self.emit()
-        self.emit(f"step('platform {name}', platform_{self.ident(name)})")
+        self.emit(f"step({f'platform {name}'!r}, platform_{self.ident(name)})")
         self.emit()
         self.platforms.append(name)
 
@@ -355,7 +362,7 @@ class Migration:
             for simple in VERSAL_PROCS:
                 if proc.endswith(simple):
                     if proc != simple:
-                        self.note(f"cpu instance '{proc}' converted to '{simple}'")
+                        self.info(f"cpu instance '{proc}' converted to '{simple}'")
                     return simple
         return proc
 
@@ -403,7 +410,7 @@ class Migration:
                       f"and edit the platform= argument in migrate.py")
         self.found.append(f"app `{name}`: domain `{prj.get('cpu')}` on `{cpu_inst}`, os {osn}, "
                           f"Classic template `{orig_tmpl}` -> `{template}`")
-        self.emit(f"# ---- application '{name}'")
+        self.emit(f"# ---- application {name!r}")
         self.emit(f"def app_{self.ident(name)}():")
         self.emit(f"print({'Creating application component ' + name!r}, flush=True)", 1)
         self.emit(f"app = client.create_app_component(name={name!r}, platform={self.platform_arg(xpfm)}, "
@@ -418,6 +425,18 @@ class Migration:
             if srcs:
                 self.emit(f"app.set_app_config(key='USER_COMPILE_SOURCES', values={['${CMAKE_SOURCE_DIR}/' + x for x in srcs]!r})", 1)
         settings = self.cproject_settings(name, pdir, CC_NATURE in natures)
+        # project_dirs is filled by cproject_settings, so scan the copied project-local dirs after it
+        scan = ["src"] + [d for d in sorted(self.project_dirs.get(name, ()))
+                          if d != "src" and os.path.isdir(os.path.join(pdir, d))]
+        xtime = sorted({os.path.relpath(os.path.join(r, f), pdir).replace(os.sep, "/")
+                        for d in scan for r, _, fs in os.walk(os.path.join(pdir, d)) for f in fs
+                        if f.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp")) and
+                        XTIME_INCLUDE.search(open(os.path.join(r, f), encoding="utf-8", errors="replace").read())})
+        if xtime:
+            self.note(f"{name}: xtime_l.h is included by {', '.join(xtime)}; if the build reports 'xtime_l.h: No such file or "
+                      f"directory', include xiltimer.h instead (it provides XTime, XTime_GetTime and COUNTS_PER_SECOND; "
+                      f"XTime_SetTime, XTime_StartTimer and COUNTS_PER_USECOND have no xiltimer equivalent). "
+                      f"verify_migration.py then reports the edited file as a source difference, which is expected")
         for sub in sorted(self.project_dirs.get(name, ())):
             if os.path.isdir(os.path.join(pdir, sub)):
                 self.emit(f"shutil.copytree(src={os.path.join(pdir, sub)!r}, dst=os.path.join(app.component_location, {sub!r}), "
@@ -425,13 +444,12 @@ class Migration:
             else:
                 self.note(f"{name}: a build setting points into {sub}/, which does not exist in the Classic project")
         for _, base, val in (u for u in self.unmapped if u[0] == name):
-            self.emit(f"report('UNSUPPORTED', {f'{name} {base} = {val}'!r}, 'Classic enumerated value has no Unified "
-                      f"mapping; not set, set the equivalent in {name}/src/UserConfig.cmake')", 1)
+            self.emit(f"report('UNSUPPORTED', {f'{name} {base} = {val}'!r}, {f'Classic enumerated value has no Unified mapping; not set, set the equivalent in {name}/src/UserConfig.cmake'!r})", 1)
         for key, values in settings:
             self.emit(f"app.set_app_config(key={key!r}, values={values!r})", 1)
             self.emit(f"report('MIGRATED', {f'{name} {key} = {values!r}'!r})", 1)
         self.emit()
-        self.emit(f"step('application {name}', app_{self.ident(name)})")
+        self.emit(f"step({f'application {name}'!r}, app_{self.ident(name)})")
         self.emit()
         self.built.append((name, "app"))
 
@@ -531,7 +549,7 @@ class Migration:
             self.note(f"{name}: system project not migrated: none of its applications {apps} was migrated")
             return
         self.found.append(f"system project `{name}`: applications {apps}")
-        self.emit(f"# ---- system project '{name}'")
+        self.emit(f"# ---- system project {name!r}")
         self.emit(f"def system_{self.ident(name)}():")
         self.emit(f"sysp = client.create_sys_project(name={name!r}, platform={self.platform_arg(root.get('platform', ''))})", 1)
         for a in apps:
@@ -540,7 +558,7 @@ class Migration:
             else:
                 self.note(f"{name}: application {a} was not migrated; add it to the system project manually")
         self.emit()
-        self.emit(f"step('system project {name}', system_{self.ident(name)})")
+        self.emit(f"step({f'system project {name}'!r}, system_{self.ident(name)})")
         self.emit()
         self.systems.append(name)
 
@@ -586,7 +604,6 @@ class Migration:
         head = f'''#!/usr/bin/env python3
 """Generated by vitis-classic-migration/scripts/classic2unified.py (do not run with Classic Vitis).
 
-Classic workspace : {self.cws}
 Unified workspace : this folder
 Run               : cd <this folder> && vitis -s migrate.py [--build]
 """
@@ -599,16 +616,20 @@ import traceback
 
 import vitis
 
+CLASSIC_WS = {self.cws!r}  # information only; never read or written by this script
 WS = os.path.dirname(os.path.abspath(__file__))
 BUILD = "--build" in sys.argv[1:]
 NOTES = {self.notes!r}
 FAILED = []
 REPORT = []
 
-_mine = {{"migrate.py", "migration_notes.md", "migrate.log", "__pycache__", "sw_repo", "bsp_edits"}}
-_other = [f for f in os.listdir(WS) if f not in _mine and not f.startswith(".")]
+_mine = {{"migrate.py", "migration_notes.md", "migrate.log", "sw_repo", "bsp_edits"}}
+_other = [f for f in os.listdir(WS) if f not in _mine]
 if _other:
-    sys.exit(f"ERROR: {{WS}} already contains {{_other}}; migrate into a new, empty folder")
+    sys.exit(f"ERROR: {{WS}} already contains {{_other}}; this is not a freshly generated folder. Nothing was changed. "
+             "If migrate.py already ran here, build the components with the per-component calls (see the skill's "
+             "validation reference); otherwise regenerate into a new, empty folder with classic2unified.py "
+             "(do not bypass this check)")
 
 
 def step(title, fn):
@@ -768,6 +789,15 @@ def xsa_meta(xsa: str) -> dict:
         return {}
 
 
+def xsa_readable(xsa: str) -> bool:
+    """True if the file is a zip archive with a hardware description member (xsa.json, *.hwh or *.xml), as every XSA is."""
+    try:
+        with zipfile.ZipFile(xsa) as z:
+            return any(n == "xsa.json" or n.endswith((".hwh", ".xml")) for n in z.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("classic_ws")
@@ -780,32 +810,54 @@ def main(argv: list[str]) -> int:
                          "workspace has BSP sources, to find user edits to them")
     args = ap.parse_args(argv)
     cws, uws = os.path.abspath(args.classic_ws), os.path.abspath(args.unified_ws)
+    if not os.path.exists(cws):
+        print(f"ERROR: {cws} does not exist. Nothing was changed. Pass the path of the Classic workspace "
+              "(do not copy, move or link anything to make it fit)")
+        return 2
     if not os.path.isdir(cws) or not os.path.isdir(os.path.join(cws, ".metadata")) and not any(
             os.path.isfile(os.path.join(cws, d, ".project")) for d in os.listdir(cws)):
-        print(f"ERROR: {cws} does not look like a Classic Vitis workspace")
+        print(f"ERROR: {cws} does not look like a Classic Vitis workspace. Nothing was changed. Pass the Classic "
+              "workspace folder (the one that holds .metadata)")
         return 2
-    generated = ("migrate.py", "migration_notes.md", "sw_repo", "bsp_edits")
-    if os.path.isdir(uws) and [f for f in os.listdir(uws) if f not in generated]:
-        print(f"ERROR: {uws} is not empty; choose a new folder")
+    real_cws, real_uws = os.path.realpath(cws), os.path.realpath(uws)
+    if real_uws == real_cws or real_uws.startswith(real_cws + os.sep):
+        print(f"ERROR: {uws} is the Classic workspace or inside it. Nothing was changed. Use a new, empty folder "
+              "outside the workspace")
         return 2
-    for sub in ("sw_repo", "bsp_edits"):  # our own output from an earlier generation; start clean
-        if os.path.isdir(os.path.join(uws, sub)):
-            import shutil
-            shutil.rmtree(os.path.join(uws, sub))
+    if os.path.exists(uws) and (not os.path.isdir(uws) or os.listdir(uws)):
+        print(f"ERROR: {uws} exists and is not an empty folder (hidden entries count). Nothing was changed. Use a "
+              "new, empty folder (do not bypass this check)")
+        return 2
     if " " in uws:
-        print(f"ERROR: '{uws}' contains spaces; Vitis tools fail on such paths")
+        print(f"ERROR: '{uws}' contains spaces; Vitis tools fail on such paths. Nothing was changed. Use a folder "
+              "path without spaces")
         return 2
-    overrides = dict(x.split("=", 1) for x in args.xsa)
+    platforms = sorted(d for d in os.listdir(cws) if os.path.isfile(os.path.join(cws, d, "platform.spr")))
+    overrides = {}
+    for spec in args.xsa:
+        plat, sep, xsa = spec.partition("=")
+        if not sep or not plat or not xsa:
+            print(f"ERROR: --xsa {spec!r} must be PLATFORM=file.xsa")
+            return 2
+        if plat not in platforms:
+            print(f"ERROR: --xsa {plat}: no platform {plat} in this workspace (platforms: {', '.join(platforms) or 'none'})")
+            return 2
+        if not os.path.isfile(xsa) or not xsa_readable(xsa):
+            print(f"ERROR: --xsa {spec}: {xsa} is not a readable XSA file (a zip archive). Nothing was changed. "
+                  "Pass the XSA of this platform")
+            return 2
+        overrides[plat] = xsa
     libsrcs = [l for d in os.listdir(cws) if os.path.isfile(os.path.join(cws, d, "platform.spr"))
                for l in bsp_edits.classic_libsrc_dirs(os.path.join(cws, d))]
     release, evidence = bsp_edits.classic_release(cws, libsrcs)
     if release and release not in bsp_edits.SUPPORTED_RELEASES:
         print(f"ERROR: unsupported Classic workspace: release {release}, from {evidence}; only Classic "
-              f"{', '.join(bsp_edits.SUPPORTED_RELEASES)} workspaces are supported")
+              f"{', '.join(bsp_edits.SUPPORTED_RELEASES)} workspaces are supported. Nothing was changed. Open and save the "
+              "workspace in a supported Classic release, or use a workspace from one. Do not edit or copy the workspace")
         return 2
     if not release:
         print(f"WARNING: could not tell the workspace's Classic release ({evidence}); supported: "
-              f"{', '.join(bsp_edits.SUPPORTED_RELEASES)}")
+              f"{', '.join(bsp_edits.SUPPORTED_RELEASES)}. Confirm the release before running migrate.py")
     if libsrcs and not args.classic_embeddedsw:
         print("ERROR: the workspace has BSP sources; pass --classic-embeddedsw <dir> with the embeddedsw of its Classic "
               f"release ({release or 'unknown'}) so user edits to them are found: the data/embeddedsw of the Classic "
@@ -832,10 +884,20 @@ def main(argv: list[str]) -> int:
                 "the workspace")
             return 2
         mig.found.append(f"reference embeddedsw: `{esw}` (release {ref or 'unknown'})")
+    made_uws = not os.path.exists(uws)
     script = mig.run()
     if not mig.built and not mig.systems and not mig.platforms:
+        for sub in ("sw_repo", "bsp_edits"):  # written by this run into a missing or empty folder
+            shutil.rmtree(os.path.join(uws, sub), ignore_errors=True)
+        if made_uws:
+            try:
+                os.rmdir(uws)
+            except OSError:
+                pass
         print(mig.notes_md())
-        print("ERROR: nothing in this workspace can be migrated (see the manual follow-ups above)")
+        print("ERROR: nothing in this workspace can be migrated (see the manual follow-ups above). Nothing was "
+              "migrated and nothing was written. Every skipped project has to be recreated in Unified by hand. Do not "
+              "edit or copy the workspace, and do not hand-write components")
         return 2
     os.makedirs(uws, exist_ok=True)
     with open(os.path.join(uws, "migrate.py"), "w", encoding="utf-8") as fh:

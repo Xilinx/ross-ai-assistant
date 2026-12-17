@@ -15,7 +15,7 @@ Your AI Client  ──MCP protocol──>  Vivado MCP Server  ──Tcl──>  
 
 - **Vivado 2026.1** installed and on your `PATH`
 - **One of the following** (not both):
-    - **Vivado AI Assistant Extension** VSIX — for IDE setups (VS Code / Cursor). The extension bundles the MCP server.
+    - **Vivado AI Assistant Extension** VSIX — for IDE setups (VS Code / Cursor). The extension bundles the Vivado MCP server and the skills; other MCP servers are installed separately.
     - **Vivado MCP Server** binary — for CLI setups (Claude Code, Copilot CLI, Codex CLI). Download from the [release notes](https://github.com/Xilinx/ross-ai-assistant/releases) for your version.
 
 > **Version Compatibility:** Vivado **2026.1** is the tested baseline. The MCP server communicates through Vivado's standard Tcl interface and is architecturally compatible with all released versions. Individual skills and examples note their minimum supported versions.
@@ -24,7 +24,9 @@ Your AI Client  ──MCP protocol──>  Vivado MCP Server  ──Tcl──>  
 
 ## VS Code & Cursor
 
-The VSIX extension includes both the Vivado AI Assistant UI **and** the MCP server — no separate binary install or MCP configuration needed.
+The VSIX extension includes the Vivado AI Assistant UI, the Vivado MCP server, and the skills, so the Vivado MCP server
+needs no separate binary install or MCP configuration. Other MCP servers that the skills use, such as ChipScope, PDM,
+or XSDB, are installed separately; see the [prerequisites table](../../README.md#prerequisites) for their setup guides.
 
 ### Install the Vivado AI Assistant Extension
 
@@ -39,10 +41,10 @@ The VSIX extension includes both the Vivado AI Assistant UI **and** the MCP serv
 
 ```bash
 # VS Code
-code --install-extension vivado-ai-extension-<version>.vsix
+code --install-extension vivado-ai-extension-oms-<version>.vsix
 
 # Cursor
-cursor --install-extension vivado-ai-extension-<version>.vsix
+cursor --install-extension vivado-ai-extension-oms-<version>.vsix
 ```
 
 ### Configure Vivado Path
@@ -172,11 +174,10 @@ claude
 ### Install
 
 ```bash
-curl -fsSL https://gh.io/copilot-install | bash
-
-# Or via npm
 npm install -g @github/copilot
 ```
+
+For other install methods, see the [Copilot CLI repository](https://github.com/github/copilot-cli).
 
 ### Configure MCP
 

@@ -136,6 +136,50 @@ set result [ipiasm::gate_inventory {axi_bram_ctrl invalid}]
 if {[dict get $::ipiasm::gates inventory]} {error "Malformed retry left gate open"}
 ''')
 
+    def test_clock_generator_output_is_its_own_driver(self):
+        """A contract subject naming a generator output resolves to that output, not 'no driver'."""
+        self.run_tcl('''
+proc get_bd_ports {args} {return {}}
+proc get_bd_pins {args} {return [lindex $args end]}
+proc list_property {args} {return {CLASS DIR}}
+proc get_property {args} {
+    lassign [lrange $args end-1 end] name object
+    if {$name eq "CLASS"} {return bd_pin}
+    return [expr {[string match */clk_out* $object] ? "O" : "I"}]
+}
+proc find_bd_objs {args} {return $::peers}
+set peers {/sink/aclk}
+set driver [ipiasm::_input_driver /gen/clk_out1]
+if {$driver ne "/gen/clk_out1"} {error "output pin: $driver"}
+set peers {/gen/clk_out1}
+set driver [ipiasm::_input_driver /sink/aclk]
+if {$driver ne "/gen/clk_out1"} {error "input pin: $driver"}
+set peers {}
+if {![catch {ipiasm::_input_driver /sink/aclk} message] || ![string match "*no driver*" $message]} {
+    error "undriven input: $message"
+}
+''')
+
+    def test_reset_domains_may_grow_but_not_shrink(self):
+        """Re-registration after more wiring adds reset sinks; losing one is still a weakening."""
+        self.run_tcl('''
+set check {id c0 kind clock_frequency subject /s/aclk expected 100 source spec stage clocks tolerance_hz 0}
+proc contracts {resets} {
+    return [dict create checks [list $::check] resets $resets context ctx]
+}
+set one [contracts {{cell /rst clock /g/clk_out1 sinks {{/a/aresetn peripheral_aresetn}}}}]
+set two [contracts {{cell /rst clock /g/clk_out1 sinks {{/a/aresetn peripheral_aresetn} {/b/aresetn peripheral_aresetn}}}}]
+set moved [contracts {{cell /rst clock /g/clk_out2 sinks {{/a/aresetn peripheral_aresetn} {/b/aresetn peripheral_aresetn}}}}]
+set result [ipiasm::_clock_requirements_weakened $one $two]
+if {$result ne ""} {error "growth refused: $result"}
+set result [ipiasm::_clock_requirements_weakened $two $one]
+if {![string match "*lost sink*" $result]} {error "shrink allowed: $result"}
+set result [ipiasm::_clock_requirements_weakened $two $moved]
+if {![string match "*clock*" $result]} {error "clock change allowed: $result"}
+set result [ipiasm::_clock_requirements_weakened $one [contracts {}]]
+if {![string match "*dropped*" $result]} {error "dropped domain allowed: $result"}
+''')
+
     def run_tcl(self, body):
         script = f"source {{{SKILLS / 'vivado-ipi-assembler/lib/ipiasm.tcl'}}}\n"
         script += "if {[catch {\n" + body + "\n} detail]} {puts stderr $detail; exit 1}\n"
@@ -357,6 +401,7 @@ set receipt [ipcfg::capture [file join $directory logged.tcldict] {{
     set value SUCCESS:kept
 }}]
 if {{[dict get $receipt status] ne "FAIL" || [dict get $receipt critical_count] != 1 || ![file isfile [dict get $receipt native_log]]}} {{error "Native log warning lost"}}
+if {{[file exists "[file join $directory logged.tcldict].before.log"] || [file exists "[file join $directory logged.tcldict].after.log"] || [dict exists $receipt log_path]}} {{error "Whole-history snapshots kept beside a native log slice"}}
 proc get_msg_config {{args}} {{expr {{[lindex $args 1] eq "WARNING" ? $::emitted : 0}}}}
 set receipt [ipcfg::capture [file join $directory internal.tcldict] {{incr ::emitted; set value SUCCESS:kept}}]
 if {{[dict get $receipt status] ne "OK" || [dict get $receipt unprinted_warning_count] != 1}} {{error "Internal counter discrepancy not recorded"}}
@@ -707,6 +752,53 @@ puts BOOT_TRAFFIC_OK
         self.assertIn("BOOT_TRAFFIC_OK", result.stdout)
 
 
+class RehearsalOverrideContract(unittest.TestCase):
+    """rehearse_plan keeps a user-approved gate_override through the throwaway BD's reset."""
+
+    def rehearse(self, override):
+        with tempfile.TemporaryDirectory() as root:
+            plan = os.path.join(root, "assembly_plan.json")
+            with open(plan, "w") as handle:
+                json.dump({"stages": [
+                    {"name": "board", "operations": [{"op": "create_bd_design", "name": "sys"}]},
+                    {"name": "cells", "operations": [{"op": "call", "proc": "ipiasm::create_cell"}]}]}, handle)
+            script = (f"source {{{SKILLS / 'vivado-ip-configurator/lib/ipcfg/ipcfg.tcl'}}}\n"
+                      f"source {{{SKILLS / 'vivado-ipi-assembler/lib/ipiasm.tcl'}}}\n"
+                      f"set root {{{root}}}; set plan {{{plan}}}; set override {int(override)}\n") + r'''
+proc current_project {} {return project}
+proc get_property {args} {return $::root}
+proc get_files {args} {return {}}
+proc create_bd_design {args} {return sys}
+proc current_bd_design {args} {return {}}
+proc get_bd_designs {args} {return {}}
+proc close_bd_design {args} {}
+proc remove_files {args} {}
+# The real begin_design closes every gate on a new BD; so does this stand-in.
+proc ipiasm::begin_design {} {ipiasm::gate_reset; return SUCCESS}
+proc ipiasm::assemble_from_plan {plan stage} {
+    if {$stage eq "cells" && ![ipiasm::_gate_get board]} {return "ASSEMBLY_PLAN_FAIL:GATE_FAIL:board"}
+    return "ASSEMBLY_PLAN:PASS stage=$stage"
+}
+ipiasm::gate_reset
+if {$override} {ipiasm::gate_override board {part-only design, no board file}}
+set before [ipiasm::gate_status]
+puts "RESULT:[ipiasm::rehearse_plan $plan]"
+puts "AFTER:[expr {[ipiasm::gate_status] eq $before}]"
+'''
+            result = subprocess.run(["tclsh"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_an_overridden_board_gate_survives_the_rehearsal_reset(self):
+        out = self.rehearse(True)
+        self.assertIn("RESULT:REHEARSAL:OK stages={board cells}", out)
+        self.assertIn("AFTER:1", out)
+
+    def test_without_an_override_the_board_gate_still_blocks(self):
+        out = self.rehearse(False)
+        self.assertIn("RESULT:REHEARSAL_FAIL:cells ASSEMBLY_PLAN_FAIL:GATE_FAIL:board", out)
+
+
 class UnusedTrafficContract(unittest.TestCase):
     def run_qos_case(self, command, expected):
         script = f"source {{{SKILLS / 'vivado-ipi-assembler/lib/ipiasm.tcl'}}}\n" + r'''
@@ -972,7 +1064,18 @@ puts "TRACE_FRAMES [llength $::procedure_trace::frames]"
         self.outcomes[name] = "PASS"
 
 
+# The three records deliver_ced reads, an EXACT fit, and no example-design store.
+DELIVER_CED_FIXTURE = (
+    'file mkdir $root/o; foreach f {reference_search ced_reference ced_checklist} '
+    '{set c [open $root/o/$f.json w]; puts $c {{"name":"xilinx.com:design:x:1.0"}}; close $c}; '
+    'proc ipcfg::python_script {args} {return {CED_FIT:EXACT structural=0 config=0}}; '
+    'proc get_example_designs {args} {error FIXTURE_NO_CED_STORE}')
+
 CASES = {
+    "hier_invalid": ("ipiasm::create_hier ../x", r"^HIER_FAIL:"),
+    "hier_control_invalid": ("ipiasm::connect_hier_control a/* a/noc/clk", r"^HIER_FAIL:expected exact"),
+    "ini_invalid_path": ("ipiasm::hier_ini check top/* blockA/S_INI blockA/noc/S00_INI", r"^INI_FAIL:expected an exact"),
+    "partition_wrong_owner": ("ipiasm::check_ini_partition top/M00_INI blockA/S_INI blockB/noc/S00_INI blockA/g/S_AXI/Reg space 0 65536", r"^PARTITION_FAIL:INI_FAIL:"),
     "clock_candidate_bad_plan": ('ipiasm::realize_clock_candidates {status invalid} {} /tmp', r'CLOCK_REALIZE_FAIL:'),
     "clock_mhz_precision": ('ipiasm::_clock_mhz 22579200', r'^22\.579200$'),
     "clock_candidate_config_error": ('ipiasm::_configure_clock_candidate absent {} input source', r'.*', '', 1),
@@ -1252,6 +1355,8 @@ CASES = {
     "checkpoint": ("ipiasm::checkpoint contract", r"^CHECKPOINT:contract GATES:"),
     "wrapper_boundary": ("set f [file join $root top.sv]; set c [open $f w]; puts $c {design_1_wrapper u (.a(x));}; close $c; list [ipiasm::check_wrapper_boundary $f design_1_wrapper] [ipiasm::name_port nope other]", r"BOUNDARY_FAIL:1 of 1.*PORT_NAME_FAIL:no port nope"),
     "ps_noc_na": ("ipiasm::check_ps_noc_masters", r"^PS_NOC:NA"),
+    "noc_route_ends_absent": ("list [ipiasm::_intf_far_end absent] [ipiasm::_noc_route_ends absent]", r"^\{\} \{\{\} \{\}\}$",
+                              'proc find_bd_objs {args} {return [lindex $args end]}'),
     "create_port_invalid": ("ipiasm::create_port p Z", r"^PORT_FAIL:p direction 'Z'"),
     "api_index": ("list [string match *DELIVERED* [ipiasm::api]] [ipiasm::api gate_status]", r"^1 \{ipiasm::gate_status"),
     "clock_contract_reuse": ("list [ipiasm::_verified_clock_contracts checkpoint] [ipiasm::_verified_clock_contracts stage] [set e [ipiasm::_mutation_epoch]] [catch {set_property A B C}] [expr {[ipiasm::_mutation_epoch] > $e}] [llength [ipiasm::_clock_verification_state]]",
@@ -1259,12 +1364,100 @@ CASES = {
     "reference_search_no_project": ("list [string match */* [ipiasm::_ced_cache_dir]] [string match REFERENCE_SEARCH* [ipiasm::reference_search $root/rs x]] [string match *ced_index* [set ::env(IPIASM_CACHE_DIR) $root/c; catch {ipiasm::_ced_index} r; set r]]", r"^1 1 "),
     "ced_reference_no_project": ("list [ipiasm::ced_reference x $root/c] [ipiasm::_write_bd_records stdout]", r"^\{?CED_REF_FAIL:.* 0$"),
     "instantiate_ced_needs_plan": ("list [ipiasm::instantiate_ced x] [ipiasm::remove_cell x]", r"^\{GATE_FAIL:instantiate_ced x requires the 'board' gate.*\} \{SKIP:no cell x\}$"),
+    "ced_seed_absent": ("set ::env(IPIASM_CACHE_DIR) $root/seed; list [lindex [ipiasm::_ced_seed_key a:b:c:1 {y 2 x 1}] 3] "
+                        "[string match $root/seed/ced_seeds/c_* [ipiasm::_ced_seed_base a:b:c:1 {}]] "
+                        "[ipiasm::_ced_seed_load a:b:c:1 {}] [string match {seed not saved:*} [ipiasm::_ced_seed_save a:b:c:1 {}]]",
+                        r"^\{x 1 y 2\} 1 \{\} 1$"),
+    "ini_route_conflict_empty": ("list [ipiasm::_ini_route_conflict /noc/S00_INI M00_AXI] "
+                                 "[ipiasm::_ini_route_conflict /noc/S00_AXI M00_INI] [ipiasm::_ini_drivers /noc/M00_INI]",
+                                 r"^\{\} \{\} \{\}$"),
     "native_log_discovery": ("list [set ::ipcfg::native_log_path /x/v.log; ipcfg::discover_native_log] [set ::ipcfg::native_log_path {}; string length [ipcfg::discover_native_log]]", r"^/x/v\.log \d+$"),
     "reference_coverage_na": ("ipiasm::check_reference_coverage $root", r"^REFERENCE_COVERAGE:(NA|FAIL)"),
     "draft_from_missing_reference": ("string length [ipiasm::_draft_from_reference $root/none.json $root/d]", r"^0$"),
     "leaf_ends_empty": ("llength [ipiasm::_leaf_ends x]", r"^0$"),
     "deliver_ced_needs_search": ("ipiasm::deliver_ced $root/o x", r"^DELIVER_CED_REFUSED:no reference_search.json"),
+    # A part with no board file: the refusal names the approved override as the way on, and opens no gate.
+    "deliver_ced_no_board_file": ("list [ipiasm::deliver_ced $root/o xilinx.com:design:x:1.0] [ipiasm::gate_status]",
+                                  r"^\{DELIVER_FAIL:the delivery project has no board part and no board file is registered for part fixture_part; "
+                                  r"ipiasm::gate_override board .*user.*\} \{GATES:plan=0 board=0 inventory=0 qos=0\}$",
+                                  DELIVER_CED_FIXTURE),
+    # An approved board override lets deliver_ced build on the bare part and keeps the user's reason.
+    "deliver_ced_board_override": ("ipiasm::gate_override board {part-only design, no board file}; "
+                                   "list [ipiasm::deliver_ced $root/o xilinx.com:design:x:1.0] [ipiasm::gate_status]",
+                                   r"^\{DELIVER_FAIL:CED_FAIL:get_example_designs failed: FIXTURE_NO_CED_STORE\} "
+                                   r"\{GATES:plan=1 \(CED:xilinx.com:design:x:1.0 fit=EXACT\) board=1 \(OVERRIDE: part-only design, no board file\) ",
+                                   DELIVER_CED_FIXTURE),
     "export_needs_gate": ("ipiasm::_export_delivery $root/o", r"^DELIVER_FAIL:DELIVERY_GUARD_FAIL"),
+    "lite_begin_refusals": (
+        "list [ipiasm::lite_begin $root/o why] [ipiasm::init] [ipiasm::lite_begin $root/o { }] [ipiasm::lite_begin $root/o why missing_cell]"
+        " [set ::ipiasm::executed_plan [dict create path /p/assembly_plan.json]; ipiasm::lite_begin $root/o why] [file exists $root/o]",
+        r"^\{LITE_FAIL:run ipiasm::init .*\} \{SUCCESS:ipiasm ready.*\} \{LITE_FAIL:give the reason.*\}"
+        r" \{LITE_FAIL:touch names cells the design does not have: missing_cell\} \{LITE_REFUSED:this design was built from"
+        r" /p/assembly_plan.json.*\} 0$"),
+    # ipiasm::init (a new Vivado process) clears executed_plan; the design ledger keeps the plan.
+    "lite_begin_refuses_a_plan_built_design_after_restart": (
+        "ipiasm::init; ipiasm::_record_built_from_plan $root/p/assembly_plan.json; ipiasm::init;"
+        " list [ipiasm::lite_begin $root/o why] [file exists $root/o] [proc get_bd_cells {args} {return {}}]"
+        " [ipiasm::_built_from_plan]",
+        r"^\{LITE_REFUSED:this design was built from \S+/p/assembly_plan.json; .*\} 0 \{\} \{\}$",
+        "proc get_bd_cells {args} {return /ps}"),
+    # A design built before plans recorded themselves in the ledger: a receipt naming this BD.
+    "lite_begin_refuses_from_a_plan_receipt": (
+        "file mkdir $root/outputs/logs; close [open $root/outputs/assembly_plan.json w]; set logs $root/outputs/logs;"
+        " ipcfg::write_evidence $logs/.assembly_plan.1.1.result.tcldict"
+        " [dict create context [list d project {/other project design}] completed_stages cells];"
+        " ipcfg::write_evidence $logs/.assembly_plan.1.2.result.tcldict"
+        " [dict create context [list d project [ipiasm::context_identity]] completed_stages {}];"
+        " ipiasm::init; set before [ipiasm::_built_from_plan];"
+        " ipcfg::write_evidence $logs/.assembly_plan.1.3.result.tcldict"
+        " [dict create context [list d project [ipiasm::context_identity]] completed_stages cells];"
+        " list $before [ipiasm::lite_begin $root/o why]",
+        r"^\{\} \{LITE_REFUSED:this design was built from \S+/outputs/assembly_plan.json; .*\}$",
+        "proc get_bd_cells {args} {return /ps}"),
+    "lite_begin_records_and_resumes": (
+        "ipiasm::init; list [ipiasm::lite_begin $root/o {add one GPIO}] [ipiasm::gate_status]"
+        " [file exists $root/o/lite_path.json] [file exists $root/o/lite/baseline.tsv]"
+        " [ipiasm::lite_begin $root/o {resume}] [ipiasm::deliver $root/o]",
+        r"^\{LITE:OK baseline_cells=0 touch=\{\} record=\S+/o/lite_path.json\nNEXT: require_board_preset.*deliver_lite \S+/o\]\}"
+        r" \{GATES:plan=1 \(LITE:add one GPIO\) board=0.*\} 1 1 \{LITE:RESUMED baseline_cells=0 .*\}"
+        r" \{DELIVER_FAIL:this design is on the lite path .*deliver_lite <out>\}$"),
+    "deliver_lite_refusals": (
+        "list [ipiasm::deliver_lite $root/o] [ipiasm::init; ipiasm::lite_begin $root/o why; ipiasm::gate_reset; ipiasm::deliver_lite $root/o]"
+        " [ipiasm::lite_begin $root/o why; ipiasm::deliver_lite $root/o]",
+        r"^\{DELIVER_FAIL:no lite change in \S+/o; .*\} \{DELIVER_FAIL:the plan gate was not opened by ipiasm::lite_begin .*\}"
+        r" \{DELIVER_FAIL:lite checks: BUNDLE_FAIL:GATE_FAIL:validate_bundle requires the 'inventory' gate.*\}$"),
+    "deliver_lite_exports_in_scope_change": (
+        "ipiasm::init; ipiasm::lite_begin $root/o why; list [ipiasm::deliver_lite $root/o] [file exists $root/o/lite_changes.json]"
+        " [file exists $root/o/lite/deliver.result.txt]",
+        r"^\{DELIVERED xsa=x path=lite added_cells=0 touched_cells=0 added_nets=0 extended_nets=0 added_addresses=0\} 1 1$",
+        "proc ipiasm::validate_bundle {args} {return BUNDLE:OK}; proc ipiasm::_export_delivery {out} {return {DELIVERED xsa=x}}"),
+    "lite_brief_keeps_the_reason_lines": (
+        "ipiasm::_lite_brief \"PS_NOC_FAIL:\\n  /ps: ports route to different targets\\n  second\"",
+        r"^PS_NOC_FAIL: /ps: ports route to different targets second$"),
+    # Vivado 2026.1 can_connect calls a hierarchy boundary pin to a pin inside it illegal.
+    "connect_inside_hierarchy_skips_can_connect": (
+        "ipiasm::_gate_set inventory 1 fixture; list [ipiasm::_inside_hier_edge /blk/S00_INI /blk/noc/S00_INI]"
+        " [ipiasm::_inside_hier_edge /blk/noc/S00_INI /blk/S00_INI] [ipiasm::_inside_hier_edge /blk/S00_INI /noc/M00_INI]"
+        " [ipiasm::connect_intf /blk/S00_INI /blk/noc/S00_INI] [ipiasm::connect_net /blk/aclk /blk/noc/aclk0]"
+        " [ipiasm::connect_intf /noc/M00_INI /gpio/S_AXI]",
+        r"^1 1 0 \{SUCCESS:intf /blk/S00_INI -> /blk/noc/S00_INI\} \{SUCCESS:net /blk/aclk -> /blk/noc/aclk0\}"
+        r" \{INTF_FAIL:illegal:Destination not legal\}$",
+        "proc get_bd_cells {args} {return [file dirname [lindex $args end]]}; "
+        "proc get_property {args} {expr {[lindex $args end] eq {/blk} ? {hier} : {ip}}}; "
+        "proc get_bd_intf_pins {args} {return [lindex $args end]}; proc get_bd_pins {args} {return [lindex $args end]}; "
+        "proc get_bd_intf_nets {args} {return {}}; proc get_bd_nets {args} {return {}}; "
+        "proc connect_bd_intf_net {args} {}; proc connect_bd_net {args} {}; "
+        "proc ipiasm::check_connect {src dst} {return {ILLEGAL:Destination not legal}}"),
+    "workspace_path": ("list [ipiasm::_workspace_path [file join [pwd] outputs hw bd.tcl]] [ipiasm::_workspace_path outputs/x.xsa] [ipiasm::_workspace_path /elsewhere/x.xsa]",
+                       r"^outputs/hw/bd\.tcl outputs/x\.xsa /elsewhere/x\.xsa$"),
+    "export_reports_workspace_paths": (
+        "file mkdir $root/outputs; ipiasm::_export_delivery [file join $root outputs]",
+        r"^DELIVERED xsa=outputs/design\.xsa bd_tcl=outputs/design_bd\.tcl timing=none gate=PASS guard=OK context=OK$",
+        "proc ipiasm::_delivery_guard_result {} {return DELIVERY_GUARD:OK}; "
+        "proc ipiasm::_delivery_context_result {args} {return DELIVERY_CONTEXT:OK}; "
+        "foreach cmd {generate_target add_files set_property current_fileset} {proc $cmd {args} {}}; "
+        "proc make_wrapper {args} {return design_wrapper.v}; "
+        "foreach cmd {write_bd_tcl write_hw_platform} {proc $cmd {args} {set c [open [lindex $args end] w]; puts $c x; close $c}}"),
     "ced_fit_needs_files": ("ipiasm::ced_fit $root/o", r"^CED_FIT_FAIL:no ced_reference.json"),
     "validate_reuse_marker": ("list [ipiasm::_validate_reused] [llength [ipiasm::_validate_state]]", r"^\d+ [05]$"),
     "inventory_missing": ("ipiasm::gate_inventory {axi_gpio 1}", r"^INVENTORY_FAIL:short=\{axi_gpio:0/1\}"),
@@ -1280,6 +1473,7 @@ CASES = {
     "module_reference_gate": ("ipiasm::create_module_ref rtl_block missing {missing.v}", r"^GATE_FAIL:create_module_ref"),
     "semantic_missing": ("ipiasm::ensure_semantic_cell_name absent mailbox", r"^ROLE_NAME_FAIL:no cell absent$"),
     "connections_missing": ("list [ipiasm::connect_intf absent/A absent/B] [ipiasm::connect_net absent/A absent/B] [ipiasm::connect_axi_auto absent/A absent/B] [ipiasm::connect_external_axi absent absent/B]", r"INTF_FAIL:no source.*NET_FAIL:no source.*MANUAL:INTF_FAIL.*EXT_AXI_FAIL:no top-level"),
+    "axi_master_option": ("list [ipiasm::_axi_master_option mb/M_AXI_DP] [ipiasm::_axi_master_option /grp/mbv/M_AXI_DP] [ipiasm::_axi_master_option dma/M_AXI_MM2S]", r"^\{/mb \(Periph\)\} \{/grp/mbv \(Periph\)\} dma/M_AXI_MM2S$"),
     "native_connections_absent": ("list [ipiasm::check_connect absent/A absent/B] [ipiasm::legal_intf_targets absent/A] [ipiasm::legal_pin_targets absent/A]", r"^NATIVE_NA NATIVE_NA NATIVE_NA$"),
     "clock_domains_empty": ("dict get [ipiasm::_same_domain_verdict {} {} {} {}] same_domain", r"^0$"),
     "edge_metadata_missing": ("dict get [ipiasm::_edge_domain_facts absent/A absent/B] resolved", r"^0$"),
@@ -1395,8 +1589,30 @@ CASES.update({
     "qos_impl_empty": ("ipiasm::_check_qos_impl", r"^QOS:OK"),
     "qos_unused_empty": ("ipiasm::set_unused_qos_routes {}", r"^QOS_UNUSED:SET count=0"),
     "reach_empty": ("ipiasm::check_required_reachability {/ps/* DRAM}", r"^REACH_FAIL:1 .*no matching address space"),
+    "reach_target_glob": ("list [ipiasm::_reach_target_glob DRAMX] [ipiasm::_reach_target_glob a/b/c]", r"^/DRAMX/\* /a/b/c$"),
     "undriven_clk_empty": ("ipiasm::check_undriven_clocks", r"^UNDRIVEN_CLK:OK 0 "),
+    "window_reach_empty": ("list [ipiasm::check_window_reachability {}] [ipiasm::check_window_reachability {odd}] [ipiasm::check_window_reachability {absent/S/Reg {absent/Data}}] [ipiasm::_addressable_from absent]",
+                           r"^\{REACH:NA no window checks in the plan\} \{REACH_FAIL:windows must be a flat .*\} \{REACH_FAIL:1 window\(s\).*absent/S/Reg: 0 slave segment\(s\) of that name.*\} \{\}$"),
+    "live_mapping_absent": ("list [ipiasm::_live_mapping_exists absent/Data absent/S/Reg] [ipiasm::_include_excluded_mappings absent/Data absent/S/Reg]",
+                            r"^0 0$"),
+    "aperture_note_no_log": ("list [ipiasm::_aperture_note -1 a/Data b/Reg] [ipiasm::_native_log_size]",
+                             r"^\{\} -?\d+$"),
+    "native_errors_since": (
+        "set ::ipcfg::native_log_path [file join $root native.log]; "
+        "set c [open $::ipcfg::native_log_path w]; puts $c {ERROR: [BD 5-1] before}; close $c; set n [ipiasm::_native_log_size]; "
+        "set c [open $::ipcfg::native_log_path a]; puts $c {ERROR: [BD 5-126] Cannot assign </b1/S_AXI/Mem0> into Address Space </vip/Master_AXI>}; "
+        "puts $c {INFO: [BD 41-3093] note}; puts $c {ERROR: [Common 17-39] 'assign_bd_address' failed due to earlier errors.}; close $c; "
+        "list [ipiasm::_native_errors_since $n] [ipiasm::_native_errors_since -1]",
+        r"^\{\[BD 5-126\] Cannot assign </b1/S_AXI/Mem0> into Address Space </vip/Master_AXI>\} \{\}$"),
+    "interface_member_absent": ("ipiasm::_interface_member_connected /absent_port", r"^0$"),
+    "collect_helpers": ("list [ipiasm::_is_check_operation {call {ipiasm::check_qos {}}}] [ipiasm::_is_check_operation {call {ipiasm::stage x}}] [ipiasm::_is_check_operation {}] [ipiasm::_also_failed_note {}] [ipiasm::_also_failed_note {{PLAN_FAIL:s/b:x}}]",
+                        r"^1 0 0 \{\} \{ \| ALSO FAILED in this stage \(1 more, found in the same run\): PLAN_FAIL:s/b:x\}$"),
+    "place_asserted_empty": ("list [ipiasm::place_asserted_windows {}] [ipiasm::place_asserted_windows {{scope win absent/S/Reg {absent/Data} 0x0 0x1000}}]",
+                             r"^\{ADDRESS_REHEARSAL:OK placed=0 visible=0 excluded=0\} \{ADDRESS_REHEARSAL_FAIL:1 of 1 address assertion\(s\).*win: 0 slave segment\(s\) named absent/S/Reg\}$"),
     "addr_space_count_missing": ("ipcfg::_addr_space_count absent", r"^0$"),
+    "rehearse_plan_missing": ("ipiasm::rehearse_plan [file join $root absent.json]", r"^REHEARSAL_FAIL:no plan "),
+    "describe_params_missing": ("ipcfg::describe_params absent {number of bits}", r"^DESCRIBE_FAIL:no single BD cell absent"),
+    "tristate_signals_no_install": ("llength [ipiasm::_tristate_signals xilinx.com:interface:gpio_rtl:1.0]", r"^0$", 'set ::env(XILINX_VIVADO) [file join $root none]'),
     "required_ports_empty": ("list [ipiasm::check_required_ports {}] [ipiasm::check_required_ports {{name clk_250 type clk}}] [ipiasm::check_required_ports {{dir O}}]",
                              r"^\{PORTS:OK 0\} \{PORTS_FAIL:1 problem\(s\) in 1 required port\(s\)\n  clk_250 missing\} \{PORTS_FAIL:entry without name"),
     "mem_region_empty": ("ipiasm::check_memory_regions {legacy 0x80000000}", r"^MEM_REGION_FAIL:1/1 "),
@@ -1448,6 +1664,18 @@ CASES.update({
     "final_gate_from_plan_needs_spec": ("ipiasm::final_contract_gate_from_plan [file join $root plan.json]",
                                         r"^FINAL_CONTRACT_FAIL:no file .*design_spec\.json$",
                                         'close [open [file join $root plan.json] w]'),
+    # The failed checks lead a failed bundle; the passing checks' long output comes after.
+    "bundle_names_failed_checks_first": (
+        "ipiasm::validate_bundle 0 {} 0 0", r"^BUNDLE_FAIL:2 check\(s\) failed: MEM_FAIL:no controller \| OVERMAP_FAIL:limit required\n  VALIDATE:PASS\n  QOS:OK declared=1\n  NOTE: long\n",
+        "ipiasm::_gate_set inventory 1 fixture; "
+        "proc ipiasm::validate {} {return VALIDATE:PASS}; "
+        "proc ipiasm::check_qos {} {return \"QOS:OK declared=1\\n  NOTE: long\"}; "
+        "proc ipiasm::check_memory_subsystem {args} {return \"MEM_FAIL:no controller\\n  detail\"}; "
+        "proc ipiasm::check_noc_post_address {want_memory} {return NOC_POST:OK}; "
+        "proc ipiasm::check_aie_config {} {return AIE:NA}; "
+        "proc ipiasm::check_overmap {args} {return {OVERMAP_FAIL:limit required}}; "
+        "proc ipiasm::check_noc_legality {args} {return NOCLEGAL:NA}; "
+        "proc ipiasm::_all_noc_cells {} {return {}}"),
     "declare_open_refuses_missing":("ipiasm::declare_open /x/Y {unused}", r"^OPEN_FAIL:/x/Y not found$",
                                      'proc get_bd_intf_pins {args} {return {}}; proc get_bd_pins {args} {return {}}'),
     "export_proven_wizard_cell": ("list [ipcfg::export_proven [file join $root proven.json] [list [dict create cell ps role platform apply_via ps_wizard evidence [list $ev] spec_pointers {/blocks/0}]]] [ipcfg::export_proven proven.json {}] [ipcfg::export_proven [file join $root proven.json] {}]",
@@ -1527,12 +1755,47 @@ puts [ipiasm::check_required_reachability {/ps/cpu_0 /gpio/S_AXI/Reg /isp/NMU DR
 puts [ipiasm::check_required_reachability {/missing/* DRAM}]
 puts [ipiasm::check_required_reachability {}]
 ''')
-        self.assertIn("REACH_FAIL:1 required path(s)", out)
-        self.assertIn("ps/cpu_1 -> DRAM", out)
-        self.assertNotIn("ps/cpu_0 -> DRAM", out)
+        # One line per target; the first line counts spaces without a path out of spaces required.
+        self.assertIn("REACH_FAIL:1 required path(s) cannot be addressed, to 1 target(s) "
+                      "(spaces without a path/spaces required): DRAM 1/3\n  DRAM: no path from {ps/cpu_1}\n", out)
         self.assertIn("REACH:OK 2 space/target path(s)", out)
-        self.assertIn("/missing/* -> DRAM (no matching address space)", out)
+        self.assertIn("DRAM: no path from {{/missing/* (no matching address space)}}", out)
         self.assertIn("REACH:NA", out)
+
+    def test_reachability_takes_a_cell_name_as_any_segment_of_that_cell(self):
+        # A segment path is <cell>/<interface>/<segment>, so a bare cell name matched no segment:
+        # one Sonnet plan named cells and failed 187 pairs whose paths existed.
+        out = self.run_tcl(r'''
+puts [ipiasm::check_required_reachability {/ps/cpu_0 gpio /ps/cpu_0 /gpio/ /ps/cpu_0 gpio/* /ps/cpu_0 /gpio/S_AXI/Reg}]
+puts [ipiasm::_reach_target_glob gpio]|[ipiasm::_reach_target_glob /gpio/S_AXI/Reg]|[ipiasm::_reach_target_glob gpio/*]
+''')
+        self.assertIn("REACH:OK 4 space/target path(s)", out)
+        self.assertIn("/gpio/*|/gpio/S_AXI/Reg|/gpio/*", out)
+
+    def test_reachability_groups_failures_by_target_and_says_when_the_pattern_is_what_misses(self):
+        out = self.run_tcl(r'''
+puts [ipiasm::check_required_reachability {/ps/cpu_* /gpio/S_AXI/Mem0 /ps/cpu_* /uart/* /isp/NMU DRAM}]
+''')
+        lines = out.strip().splitlines()
+        first, *rest = lines[next(i for i, line in enumerate(lines) if line.startswith("REACH_FAIL")):]
+        self.assertEqual(first, "REACH_FAIL:4 required path(s) cannot be addressed, to 2 target(s) "
+                                "(spaces without a path/spaces required): /gpio/S_AXI/Mem0 2/2, /uart/* 2/2")
+        # cpu_0 reaches gpio's Reg segment, so the pattern is what misses; nothing reaches uart.
+        self.assertEqual(rest, [
+            "  /gpio/S_AXI/Mem0: no path from {ps/cpu_0 ps/cpu_1}; the pattern matches none of the segments "
+            "these spaces do reach in that cell: {gpio/S_AXI/Reg}",
+            "  /uart/*: no path from {ps/cpu_0 ps/cpu_1}"])
+
+    def test_window_reachability_names_the_segment_and_each_space_without_a_path(self):
+        out = self.run_tcl(r'''
+puts [ipiasm::check_window_reachability {/noc/DDR_MC_PORTS/DDR_CH0_LEGACYx4 {/ps/cpu_* /isp/NMU}}]
+puts [ipiasm::check_window_reachability {/noc/DDR_MC_PORTS/DDR_CH0_LEGACYx4 {/ps/cpu_0 /isp/NMU}}]
+puts [ipiasm::check_window_reachability {/noc/DDR_MC_PORTS/DDR_CH0_LEGACYx4 {/missing/*}}]
+''')
+        self.assertIn("REACH_FAIL:1 window(s)", out)
+        self.assertIn("noc/DDR_MC_PORTS/DDR_CH0_LEGACYx4 cannot be addressed from {ps/cpu_1}", out)
+        self.assertIn("REACH:OK 2 window path(s) addressable", out)
+        self.assertIn("none of the address spaces {/missing/*} exists", out)
 
     def test_undriven_clocks_ignore_wired_interface_members(self):
         out = self.run_tcl(r'''
@@ -1604,6 +1867,86 @@ puts [ipiasm::check_required_ports {{name pl_fpd_irq1 dir I width 1} {name pl_fp
         self.assertIn("pl_fpd_irq1 is 4 bit(s), required 1", result.stdout)
         self.assertIn("one port per bit", result.stdout)
         self.assertNotIn("pl_fpd_irq2 is", result.stdout)
+
+    def test_required_ports_accept_the_wrapper_inout_of_a_tristate(self):
+        # make_wrapper merges a tri-state triplet into one <base>_io inout, so an RTL top
+        # names a port the BD never has. Vivado also lists an interface port's tri-state
+        # signals as scalar ports without nets of their own; the interface's net counts.
+        with tempfile.TemporaryDirectory() as root:
+            interfaces = Path(root, "data/ip/interfaces/gpio_v1_0")
+            interfaces.mkdir(parents=True)
+            (interfaces / "gpio_rtl.xml").write_text(
+                "<spirit:name>gpio_rtl</spirit:name><spirit:version>1.0</spirit:version>"
+                + "".join(f"<spirit:logicalName>TRI_{s}</spirit:logicalName>" for s in "TOI"))
+            script = f"set ::env(XILINX_VIVADO) {{{root}}}\n" \
+                     f"source {{{SKILLS / 'vivado-ipi-assembler/lib/ipiasm.tcl'}}}\n" + r'''
+set intf {/GPIO_A {NAME GPIO_A VLNV xilinx.com:interface:gpio_rtl:1.0}
+          /GPIO_B {NAME GPIO_B VLNV xilinx.com:interface:gpio_rtl:1.0}}
+set scalar {/GPIO_A_tri_i {} /GPIO_A_tri_o {} /GPIO_A_tri_t {} /raw_i {} /raw_o {} /raw_t {} /lone_i {}}
+set nets {/raw_o n1}
+set intf_nets {/GPIO_A in1}
+proc get_bd_ports {args} {
+    if {[regexp {NAME == "([^"]+)"} $args -> n]} {
+        return [expr {[dict exists $::scalar /$n] ? "/$n" : ""}]
+    }
+    return [dict keys $::scalar]
+}
+proc get_bd_intf_ports {args} {
+    if {[regexp {NAME == "([^"]+)"} $args -> n]} {
+        return [expr {[dict exists $::intf /$n] ? "/$n" : ""}]
+    }
+    return [dict keys $::intf]
+}
+proc get_bd_nets {args} {set o [lindex $args end]; expr {[dict exists $::nets $o] ? [dict get $::nets $o] : ""}}
+proc get_bd_intf_nets {args} {set o [lindex $args end]; expr {[dict exists $::intf_nets $o] ? [dict get $::intf_nets $o] : ""}}
+proc get_property {args} {
+    set args [lsearch -all -inline -not -exact $args -quiet]
+    lassign $args prop obj
+    if {[dict exists $::intf $obj $prop]} {return [dict get $::intf $obj $prop]}
+    return {}
+}
+puts [ipiasm::check_required_ports {{name GPIO_A_tri_io} {name raw_io}}]
+puts [ipiasm::check_required_ports {{name GPIO_A_scl_io} {name lone_io} {name GPIO_B_tri_io}}]
+'''
+            result = subprocess.run(["tclsh"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PORTS:OK 2", result.stdout)
+        self.assertIn("PORTS_FAIL:3 problem(s) in 3 required port(s)", result.stdout)
+        self.assertIn("GPIO_A_scl_io missing", result.stdout)
+        self.assertIn("lone_io missing", result.stdout)
+        self.assertIn("GPIO_B_tri_io unconnected (wrapper inout of {/GPIO_B})", result.stdout)
+
+    def test_required_ports_count_an_interface_ports_signal_as_connected_by_its_interface(self):
+        # Vivado lists UART_4W_RI_rxd as a port of its own with no net; the net is on the
+        # interface port UART_4W_RI. A plan that wired the interface port must pass, while
+        # a signal of an unwired interface port and a lone scalar port still fail.
+        script = f"source {{{SKILLS / 'vivado-ipi-assembler/lib/ipiasm.tcl'}}}\n" + r'''
+set intf {/UART_A {} /UART_B {}}
+set members {/UART_A {/UART_A_rxd /UART_A_txd} /UART_B {/UART_B_rxd}}
+set scalar {/UART_A_rxd {} /UART_A_txd {} /UART_B_rxd {} /lone {}}
+set intf_nets {/UART_A n1}
+proc get_bd_ports {args} {
+    if {[regexp {NAME == "([^"]+)"} $args -> n]} {
+        return [expr {[dict exists $::scalar /$n] ? "/$n" : ""}]
+    }
+    if {[lindex $args end-1] eq "-of_objects"} {return [dict get $::members [lindex $args end]]}
+    return [dict keys $::scalar]
+}
+proc get_bd_intf_ports {args} {
+    if {[regexp {NAME == "([^"]+)"} $args -> n]} {return ""}
+    return [dict keys $::intf]
+}
+proc get_bd_nets {args} {return ""}
+proc get_bd_intf_nets {args} {set o [lindex $args end]; expr {[dict exists $::intf_nets $o] ? [dict get $::intf_nets $o] : ""}}
+puts "WIRED [ipiasm::check_required_ports {{name UART_A_rxd} {name UART_A_txd}}]"
+puts "UNWIRED [ipiasm::check_required_ports {{name UART_B_rxd} {name lone}}]"
+'''
+        result = subprocess.run(["tclsh"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("WIRED PORTS:OK 2", result.stdout)
+        self.assertIn("PORTS_FAIL:2 problem(s) in 2 required port(s)", result.stdout)
+        self.assertIn("UART_B_rxd unconnected", result.stdout)
+        self.assertIn("lone unconnected", result.stdout)
 
 
 class ClockResetChecks(unittest.TestCase):

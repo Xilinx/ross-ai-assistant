@@ -4,8 +4,9 @@ SPDX-License-Identifier: MIT
 -->
 # Verifying PL profiling in the xclbin
 
-After `v++ --link`, confirm that compile-time instrumentation matches the user's goal
-**before** recommending a profiled application run.
+After the link (on Versal, the `.xclbin` that `v++ -p` produces from the link `.xsa`), confirm
+that compile-time instrumentation matches the user's goal **before** recommending a profiled
+application run.
 
 ## Dump `DEBUG_IP_LAYOUT`
 
@@ -14,7 +15,8 @@ xclbinutil --input <design.xclbin> \
   --dump-section DEBUG_IP_LAYOUT:JSON:debug_ip_layout.json
 ```
 
-Tool location: `$XILINX_XRT/bin/xclbinutil` (built from the XRT repository).
+Tool location: `xclbinutil` is in `$XILINX_VITIS/bin` (on PATH after sourcing Vitis) and in an
+XRT install (`$XILINX_XRT/bin`; `%XILINX_XRT%\bin\xclbinutil.exe` on Windows).
 
 ## Expected entries by build flags
 
@@ -24,22 +26,23 @@ Tool location: `$XILINX_XRT/bin/xclbinutil` (built from the XRT repository).
 | `--profile.data …` on memory ports | `AXI_MM_MONITOR` with `m_name` containing `m_axi_*` |
 | `--profile.data …` on streams | `AXI_STREAM_MONITOR` |
 | `--profile.data … :all` (not `:counters`) | AIM/ASM **and AM** with **`m_properties` bit 0** set (`& 1`) |
-| `--profile.stall` (compile+link) | AM entries with **`m_properties` bit 2** set (`& 4`) |
-| Trace mode (`:all`) | `TRACE_S2MM` or `TRACE_S2MM_FULL`, often `AXI_TRACE_FUNNEL`, `AXI_MONITOR_FIFO_*` |
+| `--profile.stall` (compile + link) | AM entries with **`m_properties` bit 2** set (`& 4`); `-t hw` only, never set in `hw_emu` |
+| Trace mode (`:all`) | `TRACE_S2MM` (trace_memory bank) **or** `AXI_MONITOR_FIFO_LITE` / `AXI_MONITOR_FIFO_FULL` (FIFO offload, always in `hw_emu`); often with `AXI_TRACE_FUNNEL` |
 | Platform / link deadlock overlay | `ACCEL_DEADLOCK_DETECTOR` (optional; not all builds add it) |
 
 ## Failure diagnosis
 
 | Observation | Likely cause | Fix |
 |-------------|--------------|-----|
-| Section missing / dump error | No profile options on link | Add `--profile.data` and/or `--profile.exec` (exec-only); re-link |
+| `ERROR: Section 'DEBUG_IP_LAYOUT' does not exist` (exit 100) | No profile options on link | Add `--profile.data` and/or `--profile.exec` (exec-only); re-link |
 | `m_count` is 0 | Empty layout | Re-link with profile flags |
 | AM present, no AIM | No `--profile.data` | Add `--profile.data` for relevant ports |
-| Monitors present, `m_properties` = 0 | Used `:counters` only | Change to `:all` if trace needed |
-| No `TRACE_S2MM` | Counters-only build or trace infra omitted | Use `:all`; check platform supports trace offload |
-| Stall trace empty at runtime | AM lacks `0x4` property | Add `--profile.stall` on **compile** + HLS `syn.rtl.kernel_profile=1` |
+| No `m_properties` bit 0 on any AM/AIM/ASM | Counters-only build | Relink with `:all` if trace is needed |
+| Neither `TRACE_S2MM` nor `AXI_MONITOR_FIFO_*` present | Counters-only build or trace infra omitted | Use `:all`; check platform supports trace offload |
+| Stall trace empty at runtime | AM lacks bit 2 (`& 4`); never set in `hw_emu` | Add `--profile.stall` on the compile side (classic `-k`, or HLS `syn.rtl.kernel_profile=1`) and on the link |
+| Link fails for lack of resources with `:all` | Trace fabric does not fit | Relink with `--profile.data … :counters`; narrow scope |
 | Link fails on `trace_memory` | Name not on platform | Use valid bank from `platforminfo` / platform docs — names vary (`DDR`, `LPDDR1`, …) |
-| `pl_deadlock_detection` no-op | No `ACCEL_DEADLOCK_DETECTOR` | Rely on stall/exec trace; hw_emu `compiler.deadlockDetection` |
+| XRT warns `System Deadlock Detector not found` | No `ACCEL_DEADLOCK_DETECTOR` in layout | Rely on stall/exec trace |
 
 ## Optional: build metadata
 
@@ -64,4 +67,4 @@ When verification passes, continue to **runtime `xrt.ini` configuration** (Workf
 
 - `xrt.ini` `[Debug]` recommendations
 - Run artifact analysis
-- Live `xrt-smi examine --report debug-ip-status` during hangs
+- Live `xrt-smi examine --report debug-ip-status` during hangs (hardware only; not for `hw_emu`)

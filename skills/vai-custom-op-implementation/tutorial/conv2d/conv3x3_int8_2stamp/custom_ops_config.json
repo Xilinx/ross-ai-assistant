@@ -1,0 +1,7 @@
+{
+	"mydomain.myconv": {
+		"inputs": 3,
+		"outputs": 1,
+		"custom_ops_patterns": {"post_frontend_mlir": ["custom_op_myconv/myconv_match.pdll"]}
+	}
+}

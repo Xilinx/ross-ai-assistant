@@ -3,7 +3,7 @@ name: hwemu-input
 description: >
   Input gathering for hardware emulation: the inputs the flow needs, which flows ask which, and how they are captured (interactively or from an inputs file).
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # vitis-hardware-emulation — Input Gathering
@@ -42,7 +42,9 @@ not name a file, go interactive (Option B). Parse `KEY = VALUE` lines matching t
 captured-values keys below (ignore blank lines and `#` comments). Then:
 
 - Use every value provided in the file as-is.
-- **Only prompt for keys still missing or empty** in the file.
+- **Only prompt for required keys still missing or empty** in the file. The optional keys (`AIE_WORK_DIR`,
+  `EXTRA_FILES`) are never prompted for in this mode: blank or omitted means their default (`AIE_WORK_DIR`:
+  no AIE compiler summary; `EXTRA_FILES`: nothing extra copied).
 - Still **validate** the values downstream (STEP 1 DRC) — a value that doesn't
   exist on disk is a FAIL, same as an interactive one.
 
@@ -86,12 +88,10 @@ column does not list the chosen flow.
 | `QEMU_PREBUILT` | `edf`, `baremetal` | QEMU prebuilt dir, copied into `base_camp_images/` |
 | `SIMULATOR` | all | Simulator the product was built for: **xsim** (default, built-in) \| **questa** \| **vcs** \| **riviera** \| **xcelium** |
 | `CAPTURE_VCD` | all | Capture the AIE waveform (VCD)? **yes** \| **no** — ask, no default |
+| `EXTRA_FILES` | `edf` — **optional** | Other files or directories to copy into the rootfs next to the host, for example the data directory the host reads by relative path (`data/`), input or reference files, or a config file. Absolute paths, as many as you like, separated by spaces or commas; for many files give the directory that holds them. Each is copied under its own name. **Blank (the default) = none.** Ask it right after `HOST_EXE` and `RUN_SCRIPT`, only to offer it: a host that opens a file the rootfs lacks fails in the guest with a misleading `TEST FAILED` |
 | `AIE_WORK_DIR` | all, only when `CAPTURE_VCD` is `yes` | Absolute path of the AIE compile Work directory (the folder holding `.target`). Its name and location vary, so there is no default and nothing is derived from `COMPILED_OUT_DIRECTORY`. **Optional**: blank is allowed |
 
-That is 12 inputs; a user is asked 8 to 12 of them, depending on the flow and on `CAPTURE_VCD`.
-
-**`edf`, `petalinux` and `baremetal` are written** (`edf` and `petalinux` are tested on real designs). Gather the inputs above and run the DRC for any flow; what happens after a GO
-is in `SKILL.md` (STEP 1).
+That is 13 inputs; a user is asked 8 to 13 of them, depending on the flow and on `CAPTURE_VCD`.
 
 `PDI` and `DTBO` are not asked — on **VRK160** and **VEK385** they are the `.pdi` and
 `.dtbo` files found in `PACKAGE_DIR` (any file names; only the extensions are fixed).
@@ -111,14 +111,11 @@ Notes:
 - Run the stage commands from `COMPILED_OUT_DIRECTORY`.
 - For `petalinux`, `RUN_SCRIPT`, `HOST_EXE` and `XCLBIN` must have the same file names as the
   files in the package's SD image (the package's `sd_card/` folder); the launch runs
-  `RUN_SCRIPT` by its file name. **When asking for `RUN_SCRIPT` for `petalinux`, first write the
-  reference runner for the user** ([hwemu-run/petalinux/runner-reference.md](hwemu-run/petalinux/runner-reference.md))
-  and tell them where it is, so they can copy and edit it.
+  `RUN_SCRIPT` by its file name. The guest runs the packaged copy, so a change to the script needs
+  repackaging before it takes effect. **When asking for `RUN_SCRIPT` for `petalinux`, first ask: "Do you already have a runner script, for example `run_app_hw_emu.sh`? Give its absolute path, or say no."** If the user has one, use it as `RUN_SCRIPT` and do not write the reference runner; the file name is the user's own. It should print `ERROR: Embedded host run failed, RC=<rc>` and `INFO: Embedded host run completed.` (DRC-06 warns if it does not). **If the user says no, tell them: "You have no runner script, so I'm generating one for you at `<COMPILED_OUT_DIRECTORY>/run_app_hw_emu_reference.sh`."** Then write the reference runner ([hwemu-run/petalinux/runner-reference.md](hwemu-run/petalinux/runner-reference.md)) and ask for it, or an edited copy, as `RUN_SCRIPT`.
 - For `edf`, the skill copies `RUN_SCRIPT`, `HOST_EXE` and `XCLBIN` into the rootfs under their own
   file names, and the launch runs `RUN_SCRIPT` by its file name; the script must call the host
-  and the `.xclbin` by those names. **When asking for `RUN_SCRIPT` for `edf`, first write the
-  reference runner for the user** ([hwemu-run/edf/runner-reference.md](hwemu-run/edf/runner-reference.md))
-  and tell them where it is, so they can copy and edit it.
+  and the `.xclbin` by those names. **When asking for `RUN_SCRIPT` for `edf`, first ask: "Do you already have a runner script, for example `run_app_hw_emu.sh`? Give its absolute path, or say no."** If the user has one, use it as `RUN_SCRIPT` and do not write the reference runner; the file name is the user's own. It should print `ERROR: Embedded host run failed, RC=<rc>` and `INFO: Embedded host run completed.` (DRC-06 warns if it does not). **If the user says no, tell them: "You have no runner script, so I'm generating one for you at `<COMPILED_OUT_DIRECTORY>/run_app_hw_emu_reference.sh`."** Then write the reference runner ([hwemu-run/edf/runner-reference.md](hwemu-run/edf/runner-reference.md)) and ask for it, or an edited copy, as `RUN_SCRIPT`.
 - **VCD without `AIE_WORK_DIR`.** The VCD is still written, but the run summary has no AIE
   compiler summary and no GMIO throughput. Say so when the user leaves it blank.
 
@@ -137,6 +134,7 @@ QEMU_PREBUILT          = <..._qemu_prebuilt directory>       (edf, baremetal)
 SIMULATOR              = <xsim (default) | questa | vcs | riviera | xcelium>
 CAPTURE_VCD            = <yes | no>
 AIE_WORK_DIR           = <AIE compile Work directory, or blank; only when CAPTURE_VCD = yes>
+EXTRA_FILES            = <paths, or blank for none>          (edf)
 PDI                    = <the .pdi in PACKAGE_DIR>   (derived; edf on VRK160/VEK385 only, else N/A)
 DTBO                   = <the .dtbo in PACKAGE_DIR>  (derived; edf on VRK160/VEK385 only, else N/A)
 ```

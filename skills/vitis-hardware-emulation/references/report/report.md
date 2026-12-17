@@ -5,7 +5,7 @@ description: >
   ERROR / NO-GO) and lists reference files for inspection. Consumes COMPILED_OUT_DIRECTORY,
   PACKAGE_DIR, and the run console output.
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # HW Emulation Report
@@ -39,11 +39,18 @@ Run output             = embedded_run.log (boot markers, host output, pass/fail 
 Check the run console output for markers before deciding — **a hang can still
 exit 0**:
 
-- **PASS**: the host reported a passing result (`TEST PASSED`, or
-  `INFO: Embedded host run completed.` with no `ERROR: Embedded host run failed`
-  before it) and the emulator shut down cleanly. The runner prints the `INFO:` line
-  even after a failure, so it counts as a pass **only** when no `ERROR:` line
-  precedes it.
+- **PASS**: the host reported a passing result (`TEST PASSED`) and the emulator shut down
+  cleanly.
+- **PASS, no result marker**: `INFO: Embedded host run completed.` with no
+  `ERROR: Embedded host run failed` before it **and no `TEST PASSED` / `TEST FAILED`**. The runner prints
+  the `INFO:` line after every run, so this shows only that the host exited with return code 0, not that it
+  checked anything. Report it as Status `PASS` with the `Result marker:` line of the summary set to
+  `none — the host exited 0 but printed no TEST PASSED / TEST FAILED`, and say the same in `Detail`.
+  Never describe it as a verified pass.
+  `Result marker: none` in any other status means only that the log has neither marker. Say in `Detail` why,
+  from what the log shows (timed out, errored before the host ran, host exited non-zero without
+  `TEST FAILED`); do not assume the host exited 0. Use "the host exited 0 but printed no TEST PASSED /
+  TEST FAILED" only for `PASS, no result marker`.
 - **FAIL**: the host ran to completion but reported a functional mismatch /
   `TEST FAILED` / non-zero result.
 - **TIMEOUT**: the run hung — QEMU never reached the host, or the host stalled
@@ -58,13 +65,12 @@ monitors — see "Markers" in the launch file of the flow:
 [edf](../hwemu-run/edf/launch.md), [petalinux](../hwemu-run/petalinux/launch.md) or
 [baremetal](../hwemu-run/baremetal/launch.md)). The lists below are the `edf` and `petalinux` ones:
 
-- **PASS:** `TEST PASSED`, or `INFO: Embedded host run completed.` with no
-  `ERROR: Embedded host run failed` before it.
-- **FAIL / ERROR:** `ERROR: Embedded host run failed, RC=<rc>`, `terminate called`,
+- **PASS:** `TEST PASSED`. **PASS, no result marker:** `INFO: Embedded host run completed.` with no
+  `ERROR: Embedded host run failed` before it and no `TEST PASSED` / `TEST FAILED`.
+- **FAIL / ERROR:** `ERROR: Embedded host run failed, RC=<rc>`, `ERROR: Embedded host run failed.`, `ERROR: [LAUNCH_EMULATOR] QEMU exited unexpectedly during app run`, `terminate called`,
   `Aborted`, `core dumped`, `No such device`, `TEST FAILED`, or boot trouble (`emergency mode`,
   `Timed out waiting for device`, `Dependency failed`).
-- **TIMEOUT:** only when the user decides the run is hung and stops it, or the run
-  ends with no host output — never from a quiet log alone.
+- **TIMEOUT:** only when the user decides the run is hung and stops it, or the run ends with no host output — never from a quiet log alone.
 
 **Baremetal flow.** Use the "Markers (baremetal flow)" table in
 [../hwemu-run/baremetal/launch.md](../hwemu-run/baremetal/launch.md) instead of the lists above:
@@ -74,8 +80,8 @@ A hang is a TIMEOUT as in the other flows.
 
 > **Important:** do **not** classify a run as PASS on exit code alone — confirm
 > the host's pass marker is present *and* no hang/error markers appear. Never
-> treat `INFO: Embedded host run completed.` alone as a pass — check that no
-> `ERROR: Embedded host run failed` line comes before it.
+> treat `INFO: Embedded host run completed.` alone as a verified pass — it is "PASS, no result
+> marker" above, and only when no `ERROR: Embedded host run failed` line comes before it.
 
 ---
 
@@ -92,6 +98,7 @@ A hang is a TIMEOUT as in the other flows.
 
   Status   : [PASS | FAIL | TIMEOUT | ERROR]
   Detail   : <one-line summary of outcome>
+  Result marker: <TEST PASSED | TEST FAILED | none>
   AIE enable: <only when the AIE enable critical warning was raised: "cores enabled at PDI load
               (aie.cdo.enable.bin in the boot image) AND started by the host; the user chose to proceed".
               Leave this line out otherwise>
@@ -99,6 +106,7 @@ A hang is a TIMEOUT as in the other flows.
               --package.enable_aie_debug (AI Engine cores halt at the PDI load); the user chose to proceed".
               Leave this line out when the option is off>
   Wallclock: <wall clock time, if available>
+  Extra files: <edf only: the paths copied into the rootfs besides the runner, host and xclbin, or "none">
 
   Reference files for inspection:
     - Run log       : <COMPILED_OUT_DIRECTORY>/embedded_run.log

@@ -29,8 +29,6 @@ Example template:
 
 KERNEL::KERNEL(void)
 {
-  aie::set_rounding(aie::rounding_mode::conv_even);
-  aie::set_saturation(aie::saturation_mode::saturate);
 }
 
 // ------------------------------------------------------------
@@ -39,8 +37,16 @@ KERNEL::KERNEL(void)
 
 void KERNEL::run(void)
 {
+  // Rounding and saturation are tile state: set them here, on every call (see the note below).
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  aie::set_saturation(aie::saturation_mode::saturate);
 }
 ```
+
+Set the rounding and saturation modes at the top of `run()`, not in the constructor. They are registers of the tile,
+not of the kernel object, and a kernel that shares a tile (`runtime<ratio>` below 1.0, see `multi-kernel-graph.md`)
+would run with the modes of the last constructor that ran: wrong values and no error (UG1079). Use the constructor
+for LUT and state initialization only.
 
 ## Add Kernel Ports
 
@@ -51,12 +57,16 @@ Before adding kernel ports the signature looks like this:
 ```
 void KERNEL::run(void)
 {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  aie::set_saturation(aie::saturation_mode::saturate);
 }
 ```
 After adding kernel ports the signature looks like this:
 ```
 void KERNEL::run( input_stream<int32>* sig_i, output_buffer<int16>& sig_o)
 {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  aie::set_saturation(aie::saturation_mode::saturate);
 }
 ```
 ## Add LUT Initialization

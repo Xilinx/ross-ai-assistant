@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Helpers for post-compile AIE artifact discovery and parsing."""
 
@@ -23,7 +23,7 @@ def find_core_lsts(cache_dir: Path) -> list[Path]:
     Excludes analysis stubs (e.g. pm_reload_analysis0.lst) by requiring the stem
     to look like a core id.
     """
-    core_re = re.compile(r"^\d+_\d+$")
+    core_re = re.compile(r"^\d+_\d+(_reloadable\d+)?$")
     return sorted(p for p in cache_dir.rglob("*.lst") if core_re.match(p.stem))
 
 
@@ -31,9 +31,9 @@ def find_core_maps(cache_dir: Path) -> list[Path]:
     """Linked per-core .map files (aie/<r>_<c>/Release/<r>_<c>.map).
 
     Excludes analysis stubs like pm_reload_analysis0.map by requiring the stem
-    to look like a core id (e.g. '0_0').
+    to look like a core id (e.g '0_0').
     """
-    core_re = re.compile(r"^\d+_\d+$")
+    core_re = re.compile(r"^\d+_\d+(_reloadable\d+)?$")
     return sorted(p for p in cache_dir.rglob("*.map") if core_re.match(p.stem))
 
 
@@ -43,15 +43,16 @@ def find_report(cache_dir: Path, name: str) -> Path | None:
 
 
 def _load_remarks(path: Path) -> list[dict]:
-    """Documents of one optimization-record YAML file.
-    """
+    """Documents of one optimization-record YAML file."""
     import yaml  # optional: absent when the records were not requested
 
     # Use the fast C parser if present, else the Python one.
     Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
     # Make our own loader so we do not change PyYAML globally.
     class _RemarkLoader(Loader):
         pass
+
     # Treat every YAML tag (!Passed / !Missed / !Analysis) as a normal dict.
     _RemarkLoader.add_multi_constructor(
         "", lambda ldr, suffix, node: ldr.construct_mapping(node, deep=True)
@@ -59,7 +60,9 @@ def _load_remarks(path: Path) -> list[dict]:
     # Open the file and parse every YAML document in it.
     with path.open(errors="ignore") as fh:
         # Keep only dicts; skip anything else.
-        return [d for d in yaml.load_all(fh, Loader=_RemarkLoader) if isinstance(d, dict)]
+        return [
+            d for d in yaml.load_all(fh, Loader=_RemarkLoader) if isinstance(d, dict)
+        ]
 
 
 def remark_facts(cache_dir: Path) -> dict[str, dict]:
@@ -190,3 +193,41 @@ def walk_dicts(node: object, key: str):
     elif isinstance(node, list):
         for value in node:
             yield from walk_dicts(value, key)
+
+
+def _write_issue_doc(path: Path, cache_dir: Path, key: str, items: list) -> None:
+    """Write the shared {schema_version, source, cache_dir, <key>: items} doc."""
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "source": "post_compile_checks",
+                "cache_dir": str(cache_dir),
+                key: items,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+def _append_issue(path: Path, cache_dir: Path, key: str, issue: dict) -> None:
+    try:
+        doc = json.loads(path.read_text())
+        items = doc[key]
+        if not isinstance(items, list):
+            raise ValueError(f"{key} is not a list")
+    except (OSError, ValueError, KeyError):
+        items = []
+    items.append(issue)
+    _write_issue_doc(path, cache_dir, key, items)
+
+
+def init_performance_issues_file(cache_dir: Path) -> Path:
+    path = cache_dir / "performance_issues.json"
+    _write_issue_doc(path, cache_dir, "performance_issues", [])
+    return path
+
+
+def append_performance_issue(path: Path, cache_dir: Path, issue: dict) -> None:
+    _append_issue(path, cache_dir, "performance_issues", issue)

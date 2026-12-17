@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """SSH/SFTP transport helpers shared by the board-run scripts.
 
@@ -7,6 +8,25 @@ Transport uses the `fabric` (paramiko) library:
 """
 
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass
+class BoardSSHHost:
+    """How to reach a board over SSH."""
+
+    host: str
+    port: int = 22
+    user: str | None = None
+    password: str | None = None
+    key: Path | None = None
+    timeout: float = 60.0
+
+    def __str__(self) -> str:
+        login = f"{self.user}@{self.host}" if self.user else self.host
+        auth = "password" if self.password else "key/agent"
+        return f"{login}:{self.port} ({auth})"
 
 
 class SubprocessHold:
@@ -154,8 +174,47 @@ class FabricBackend:
         self.conn.close()
 
 
+class LocalBackend:
+    """Transport that runs commands on the local machine (no SSH).
+
+    Used when there is no boardhost: the board is this machine, so commands run
+    through a local shell and file transfer is unnecessary (the project is
+    already in place). Only `run`/`run_capture`/`close` are implemented, as the
+    local flow never copies archives (`put`/`get`).
+    """
+
+    def run(self, command, *, check=True, quiet=False):
+        print(f"Running command locally: {command}", flush=True)
+        result = subprocess.run(
+            ["bash", "-c", command],
+            stdout=subprocess.DEVNULL if quiet else None,
+            stderr=subprocess.DEVNULL if quiet else None,
+            check=False,
+        )
+        print(f"Finished command locally (exit {result.returncode})", flush=True)
+        if check and result.returncode != 0:
+            raise subprocess.CalledProcessError(result.returncode, command)
+        return result.returncode
+
+    def run_capture(self, command):
+        """Run command and return its stdout as text (raises on failure)."""
+        result = subprocess.run(
+            ["bash", "-c", command], check=True, capture_output=True, text=True
+        )
+        return result.stdout
+
+    def close(self):
+        pass
+
+
 def make_backend(boardhost, board_user, ssh_port, board_password, timeout, board_key):
-    """Build a Fabric transport backend for talking to the board."""
+    """Build a transport backend for talking to the board.
+
+    With no boardhost, the board is the local machine and a LocalBackend runs
+    commands directly; otherwise a Fabric (SSH) backend is used.
+    """
+    if not boardhost:
+        return LocalBackend()
     try:
         return FabricBackend(
             boardhost, board_user, ssh_port, board_password, timeout, key=board_key

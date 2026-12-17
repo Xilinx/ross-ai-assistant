@@ -26,7 +26,6 @@ AMD Embedded team — not just Vivado. This includes **Vivado**, **Vitis**,
 > deploy it on an air-gapped machine. The rest of the guide:
 >
 > - [Quick Start](quickstart.md) — stand the stack up on a connected machine
-> - [Operate & Troubleshoot](operate.md) — CLI reference, validation, and fixes
 > - [Frontier Model](frontier-model.md) — answer with a cloud model (no local GPU)
 > - [Local LLM](local-llm.md) — answer with a fully air-gapped local LLM (AMD ROCm)
 
@@ -119,11 +118,11 @@ this solution always uses **two different models, for two different
 jobs** — and only one of them ("the LLM") is the one you get to choose
 between local and frontier.
 
-| | Embedding model (e.g. EmbeddingGemma, Qwen3-Embedding) | The LLM that answers you (local *or* frontier) |
+| | Embedding model (a small open model that runs inside the stack) | The LLM that answers you (local *or* frontier) |
 |---|---|---|
 | **Job** | Turns text into a vector of numbers | Reads text and generates new text |
 | **Output** | A list of ~hundreds of numbers — not human-readable | A conversational, human-readable answer |
-| **Size** | Small (300M-600M parameters, a few hundred MB to ~1.2 GB) | Varies — tens of GB if local, unknown/irrelevant if a cloud frontier model |
+| **Size** | Small — a fraction of an answering LLM | Varies — tens of GB if local, unknown/irrelevant if a cloud frontier model |
 | **Can it chat or reason?** | No — it has no notion of a "conversation," it only measures similarity of meaning | Yes — this is what actually writes the answer you read |
 | **Can it search millions of documents fast?** | Yes — that's its entire purpose | Not practically — far too slow/expensive to compare raw text this way |
 | **Where it runs** | Always local — inside the Docker stack (§2.2) | Your choice — see [§1.4](#14-answering-model) |
@@ -179,7 +178,7 @@ Step by step, that diagram is:
 
 The retrieval step itself (step 2: vectorize → hybrid search → return
 passages) is consistently fast — typically well under a second, since the embedding
-model is small (~300 MB) and the vector search is a local, in-memory
+model is small and the vector search is a local, in-memory
 lookup. Total round-trip time then depends on which LLM generates the
 answer — see the [Frontier Model](frontier-model.md) or
 [Local LLM](local-llm.md) guide for that half of the picture.
@@ -205,28 +204,15 @@ answering model differs:
 ### 1.5 Embedding Packages
 
 This solution is delivered as a self-contained package **per embedding
-model**. You receive **one** archive for the embedding model you choose.
-The archive name changes from build to build — use the file you were given,
-not a fixed filename. Both variants are fully self-hosted and air-gapped,
-and both install and operate **identically**; every command in this guide
-(`amd-embedded-doc-search configure`, `amd-embedded-doc-search start`, etc.)
-works the same regardless of which you were given.
+model**, named after that model, for example `embeddinggemma-*` or
+`qwen3-embedding-0.6b`. The archive name changes from build to build, so use
+the file you have, not a fixed filename. Every package installs and operates
+**identically**; only the embedding model, and the documentation snapshot
+built for it, differ. Pick one and follow the `README.md` inside it, which
+names its embedding model and lists its files and versions.
 
 The embedding model **can affect retrieval quality**, but a head-to-head
-comparison for this corpus is **not yet published** (planned for a future
-release). Until then, if you get to choose, decide on **license** or
-**download size** — otherwise use the one supplied to you.
-
-| | `embeddinggemma-300m` | `qwen3-embedding-0.6b` |
-|---|---|---|
-| Embedding model | Google EmbeddingGemma-300M (Q8_0) | Qwen3-Embedding-0.6B (f16) |
-| License | Gemma Terms of Use | Apache 2.0 |
-| Download size | ~3.1 GB | ~4.4 GB |
-
-For **setup**, the two are interchangeable — the same commands and file
-layout apply; only the archive filename and the model file under `models/`
-differ (see [§2.4](#24-file-layout) and
-[§3.1 Step 1](#31-phase-1)).
+comparison for this corpus is **not yet published**.
 
 ---
 
@@ -265,12 +251,16 @@ replaceable and independently restartable if one of them needs attention.
 
 ![Diagram: the MCP server sends searches to Weaviate; Weaviate requests query embeddings from llama.cpp and performs hybrid search. A one-time importer loads the snapshot into Weaviate on first start.](diagrams/docker-stack.svg)
 
-| Container | Image | Role |
-|-----------|-------|------|
-| **Weaviate** | `cr.weaviate.io/semitechnologies/weaviate:1.38.2` | Vector database and query orchestrator. Its `text2vec-openai` vectorizer calls llama.cpp for query embeddings, then Weaviate performs hybrid keyword/vector search over the imported corpus. |
-| **llama.cpp** | `ghcr.io/ggml-org/llama.cpp:server` | Long-running embedding service. Loads EmbeddingGemma-300M or Qwen3-Embedding-0.6B at startup and converts query text to vectors through `/v1/embeddings`. Small footprint (a few hundred MB to ~1.2 GB model, CPU-only by default). |
-| **MCP Server** | `vivado.amd.com/doc-search-mcp-server:0.9.0` | Exposes the `vivado_doc_search` tool over MCP HTTP transport (named `vivado_doc_search` for client compatibility, but it searches the entire AMD Embedded corpus, not Vivado alone). It sends search requests to Weaviate and returns its results. |
-| **Snapshot importer** *(first start only)* | snapshot image bundled in the package | One-shot job container. Waits for Weaviate, creates/configures the collection, and loads the pre-vectorized documentation snapshot. It exits after successful import. The image tag follows that package build. |
+| Container | Role |
+|-----------|------|
+| **Weaviate** | Vector database and query orchestrator. Its `text2vec-openai` vectorizer calls llama.cpp for query embeddings, then Weaviate performs hybrid keyword/vector search over the imported corpus. |
+| **llama.cpp** | Long-running embedding service. Loads the package's embedding model at startup and converts query text to vectors through `/v1/embeddings`. Small footprint, CPU-only by default. |
+| **MCP Server** | Exposes the `vivado_doc_search` tool over MCP HTTP transport (named `vivado_doc_search` for client compatibility, but it searches the entire AMD Embedded corpus, not Vivado alone). It sends search requests to Weaviate and returns its results. |
+| **Snapshot importer** *(first start only)* | One-shot job container. Waits for Weaviate, creates/configures the collection, and loads the pre-vectorized documentation snapshot. It exits after successful import. |
+
+Each package pins the version of every image (they are also the ones in
+its `images/` folder), so the stack you run is the one that package was
+built and tested with. The package's `README.md` lists them.
 
 None of these containers is an answering LLM — this stack is **retrieval
 only**. The snapshot importer is a one-shot job, not a fourth long-running
@@ -279,22 +269,19 @@ lives outside this stack entirely (see [§1.4](#14-answering-model)).
 
 ### 2.3 Components
 
-- **Embedding model**: one of two self-hosted options depending on the
-  package you were supplied (see [§1.5](#15-embedding-packages)):
-  Google EmbeddingGemma-300M, quantized to Q8_0 (GGUF),
-  `models/embeddinggemma-300M-Q8_0.gguf` (~330 MB); or Qwen3-Embedding-0.6B,
-  f16 (GGUF), `models/Qwen3-Embedding-0.6B-f16.gguf` (~1.2 GB). Either
+- **Embedding model**: the self-hosted model in the package's `models/`,
+  named in its `README.md` (see [§1.5](#15-embedding-packages)). It
   converts natural-language queries into vectors for similarity search.
   Runs via llama.cpp's built-in HTTP server — no Python, no GPU required.
 - **Documentation database**: Weaviate, loaded with a curated,
   pre-vectorized snapshot of the **full AMD Embedded documentation set**:
   Vivado, Vitis, Power Design Manager, ChipScope, System Software, example
   designs, Wiki pages, and Answer Records — shipped as a Weaviate snapshot
-  and imported automatically on first `amd-embedded-doc-search start`. During queries,
+  and imported automatically when the stack first starts. During queries,
   Weaviate calls the configured local llama.cpp embedding endpoint and then
   performs hybrid keyword/vector search.
 - **MCP server**: exposes `vivado_doc_search` at
-  `http://127.0.0.1:<port>/mcp/doc-search` over the Model Context Protocol —
+  `http://<host>:<port>/mcp/doc-search` over the Model Context Protocol —
   usable by any MCP-compatible client (VS Code Agent mode, OpenCode, etc.),
   whichever model that client is talking to. It contacts Weaviate, not the
   embedding service directly.
@@ -312,29 +299,12 @@ lives outside this stack entirely (see [§1.4](#14-answering-model)).
 
 ### 2.4 File Layout
 
-```text
-~/.config/amd-embedded-doc-search/   ← Generated by `amd-embedded-doc-search configure`
-├── docker-compose.yaml            ← Stack definition
-├── class-config.json              ← Vectorizer configuration
-└── .env                           ← Ports, API keys, model settings
+The package is a flat archive: the `amd-embedded-doc-search` command, the
+embedding model and the Docker images, with a `README.md` that lists its exact
+files and versions.
 
-Package contents (the archive is flat — no wrapping folder):
-├── amd-embedded-doc-search        ← CLI binary (Linux)
-├── amd-embedded-doc-search.exe    ← CLI binary (Windows)
-├── README.md                      ← Generic amd-embedded-doc-search CLI reference
-├── NOTICE                         ← Third-party licenses
-├── models/
-│   └── <embedding-model>.gguf     ← Embedding model (embeddinggemma-300M-Q8_0.gguf
-│                                     or Qwen3-Embedding-0.6B-f16.gguf, per §1.5)
-└── images/                        ← Pre-loaded Docker images
-    ├── weaviate.tar                ← Weaviate vector database
-    ├── llama.cpp.tar                ← llama.cpp embedding server (serves /v1/embeddings)
-    ├── doc-search-mcp-server.tar    ← MCP server (exposes the vivado_doc_search tool)
-    └── snapshot.tar                 ← Pre-vectorized documentation snapshot (a one-time job imports it into Weaviate on first start)
-```
-
-> **Note:** this guide is distributed alongside the archive, not inside it
-> — the tarball itself only contains the items listed above.
+> **Note:** this guide is distributed alongside the archive, not inside it.
+> The package's `README.md` has the commands, options and troubleshooting.
 
 ---
 
@@ -417,7 +387,7 @@ transfer/
 
 Copy the `amd-embedded-doc-search` package supplied to you into `transfer/MCP/`.
 The archive name changes between builds. It identifies the bundled embedding
-model (see [§1.5](#15-embedding-packages)); either variant works, so use the
+model (see [§1.5](#15-embedding-packages)); any variant works, so use the
 file you were given.
 
 > **Where do I get this package?**
@@ -481,20 +451,9 @@ Now move the bundle to the air-gapped machine and continue with Phase 2.
 > not on a normal connected laptop. Each is *symptom → cause → what to do*;
 > adapt the specifics to your environment.
 >
-> - **`mcp` container stuck in `Created`** → the one-time documentation import
->   is still running (~10 min) → wait; watch it with
->   `docker logs -f amd-embedded-doc-search-weaviate-docs-import-1`. It starts on its own.
-> - **Client can't reach the server (`HTTP 000`)** → `localhost` resolved to
->   IPv6 `::1`, but Docker publishes on IPv4 → use **`127.0.0.1`** in the URL.
-> - **`permission denied … mkdir …/models`** → your home is on NFS with
->   `root_squash` (check `stat -f -c '%T' "$HOME"` → `nfs`) → keep deployment
->   state on a **local disk**, not your NFS home — the quickest fix is
->   `export XDG_CONFIG_HOME=/local/path` before running any
->   `amd-embedded-doc-search` command; it redirects config/data generation
->   away from `~/.config` entirely.
-> - **`configure` fails with `could not open a new TTY`** → its interactive UI
->   needs a **real terminal** → run it in an interactive shell (or drive it
->   through a `pty` wrapper for automation).
+> Problems with the stack itself, once it's installed, are covered in the
+> package's `README.md`.
+>
 > - **Offline `.deb`/`.rpm` install fails on dependencies** → package managers
 >   don't resolve deps offline → gather each package **with its dependencies**
 >   on the connected machine, or use **self-contained builds** (tarballs/static
@@ -585,32 +544,17 @@ docker ps
 
 **Step 2 — Install the AMD Embedded Documentation MCP server (required)**
 
-Extract the package you copied into `transfer/MCP/`, then check the environment
-and bring the stack up. Unlike older drops, the archive is **flat** — it
-extracts directly into the current directory, with no wrapping folder to `cd`
-into:
+The archive is **flat**: it has no wrapping folder, so extract it into a new,
+empty directory.
 
 ```bash
-tar -xvzf transfer/MCP/<package>.tar.gz
-./amd-embedded-doc-search doctor            # verify Docker is ready
-./amd-embedded-doc-search configure --start # generate config and start the stack
+mkdir doc-search
+tar -xvzf transfer/MCP/<package>.tar.gz -C doc-search
 ```
 
-> **On Windows**
->
-> The `tar` command above is the same, but run the CLI with the `.exe` build
-> from PowerShell — e.g. `.\amd-embedded-doc-search.exe doctor` and
-> `.\amd-embedded-doc-search.exe configure --start`.
-
-The MCP port is chosen during `configure` and saved in
-`~/.config/amd-embedded-doc-search/.env` as `DOCSEARCH_MCP_PORT` (default `8080`):
-
-```text
-http://127.0.0.1:<DOCSEARCH_MCP_PORT>/mcp/doc-search
-```
-
-Full command reference, flags, validation, and troubleshooting:
-**[Operate & Troubleshoot](operate.md)**.
+Then follow **`doc-search/README.md`**, which is written for that package.
+It covers configuring and starting the stack, checking that it works,
+connecting your AI assistant, every command, upgrading and troubleshooting.
 
 **Step 3 — Connect an answering model**
 

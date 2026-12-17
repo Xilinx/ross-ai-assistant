@@ -8,7 +8,7 @@
 # Can be run standalone or called by gen_sdt.sh.
 #
 # Usage:
-#   ./validate_sdt.sh <sdt_output_dir>
+#   ./validate_sdt.sh <sdt_output_dir> [--vitis-zocl <domain.yaml>]
 #
 # Arguments:
 #   sdt_output_dir  Path to the SDT output directory
@@ -24,6 +24,7 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 SDT_DIR="${1:-}"
+ZOCL_DOMAIN_YAML=""
 ERRORS=0
 WARNINGS=0
 FLAT_DTS=""   # cpp-flattened system-top.dts, produced by the DTC check
@@ -48,9 +49,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # --- Validate arguments ---
-if [ -z "${SDT_DIR}" ]; then
-    echo "Usage: $0 <sdt_output_dir>"
+if [[ $# -ne 1 && ( $# -ne 3 || "${2:-}" != --vitis-zocl || -z "${3:-}" ) ]]; then
+    echo "Usage: $0 <sdt_output_dir> [--vitis-zocl <domain.yaml>]"
     exit 1
+fi
+if [[ $# -eq 3 ]]; then
+    if [[ ! -f "$3" ]]; then
+        log_error "ZOCL domain YAML not found: $3"
+        exit 1
+    fi
+    ZOCL_DOMAIN_YAML="$(realpath -- "$3")" || exit 1
 fi
 
 if [ ! -d "${SDT_DIR}" ]; then
@@ -100,9 +108,10 @@ else
     log_warn "No .dtsi files found in output"
 fi
 
-clk_count=$(find "${SDT_DIR}" -maxdepth 1 -name "*clk*.dtsi" 2>/dev/null | wc -l)
-if [ "$clk_count" -gt 0 ]; then
-    log_ok "Clock DTSI present ($(find "${SDT_DIR}" -maxdepth 1 -name "*clk*.dtsi" -exec basename {} \; | tr '\n' ' '))"
+clock_dtsis=$(find "${SDT_DIR}" -mindepth 1 -maxdepth 1 \( -name "*clk*.dtsi" -o -name "*scmi*.dtsi" \) \
+    -exec basename {} \; 2>/dev/null)
+if [ -n "$clock_dtsis" ]; then
+    log_ok "Clock DTSI present ($(tr '\n' ' ' <<< "$clock_dtsis"))"
 else
     log_info "No separate clock DTSI (clocks may be inlined)"
 fi
@@ -129,7 +138,7 @@ fi
 
 # --- Check 5: DTC compile ---
 log_info "--- DTC Compile Check ---"
-if command -v dtc &>/dev/null && command -v cpp &>/dev/null; then
+if command -v cpp &>/dev/null && { [[ -n "$ZOCL_DOMAIN_YAML" ]] || command -v dtc &>/dev/null; }; then
     DTC_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/sdt-validate.XXXXXX") || {
         log_error "Cannot create validation temporary directory under ${TMPDIR:-/tmp}"
         exit 1
@@ -143,8 +152,22 @@ if command -v dtc &>/dev/null && command -v cpp &>/dev/null; then
     cd "${SDT_DIR}" || exit 1
     if cpp -nostdinc -I include -undef -x assembler-with-cpp system-top.dts \
         > "${FLAT_DTS}" 2> "${dtc_output_file}"; then
-        dtc -I dts -O dtb -b 0 -@ -o "$DTC_WORKDIR/check.dtb" "${FLAT_DTS}" \
-            >> "${dtc_output_file}" 2>&1 || dtc_exit=$?
+        if [[ -n "$ZOCL_DOMAIN_YAML" ]]; then
+            if awk '
+                /{/ { zocl = 0; regions = 0 }
+                /compatible[[:space:]]*=.*"xlnx,zocl(-versal)?"/ { zocl = 1 }
+                /memory-region[[:space:]]*=/ { regions = 1 }
+                /};/ && zocl && regions { found = 1 }
+                END { exit !found }
+            ' "$FLAT_DTS"; then
+                log_ok "ZOCL node with memory-region found in the preprocessed DTS"
+            else
+                log_error "No ZOCL node with memory-region found in the preprocessed DTS"
+            fi
+        else
+            dtc -I dts -O dtb -b 0 -@ -o "$DTC_WORKDIR/check.dtb" "${FLAT_DTS}" \
+                >> "${dtc_output_file}" 2>&1 || dtc_exit=$?
+        fi
     else
         dtc_exit=1
         log_error "DTS preprocessing failed"
@@ -168,16 +191,16 @@ if command -v dtc &>/dev/null && command -v cpp &>/dev/null; then
     warning_count=$(grep -Ec 'Warning([[:space:]]+\([^)]*\))?:' "${dtc_output_file}" || true); warning_count=${warning_count:-0}
 
     if [ "$dtc_exit" -ne 0 ] || [ "$error_count" -gt 0 ]; then
-        log_error "DTC compile FAILED (${error_count} errors, ${warning_count} warnings)"
+        log_error "DTS validation FAILED (${error_count} errors, ${warning_count} warnings)"
         echo "  First 5 errors:"
         grep -Ei '(^|[[:space:]])(fatal[[:space:]]+)?error([[:space:]]+\([^)]*\))?:' "${dtc_output_file}" | head -5 | sed 's/^/    /'
+    elif [[ -n "$ZOCL_DOMAIN_YAML" ]]; then
+        log_info "Compile the merged Linux DTS after parse-sdt --domain-file defines the reserved memory"
     else
         log_ok "DTC compile PASSED (${warning_count} warnings)"
-        if [ "$warning_count" -gt 10 ]; then
-            log_warn "High DTC warning count — review compiler output below"
-            head -20 "${dtc_output_file}"
-        fi
     fi
+elif [[ -n "$ZOCL_DOMAIN_YAML" ]]; then
+    log_error "Staged ZOCL validation requires cpp"
 else
     log_warn "dtc or cpp not available — skipping compile check; both are required"
 fi

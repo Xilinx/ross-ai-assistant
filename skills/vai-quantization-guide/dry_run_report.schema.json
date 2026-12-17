@@ -1,0 +1,681 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://amd.com/vai/mixed-precision/dry_run_report.schema.json",
+  "title": "vai-quantization-guide dry-run report",
+  "description": "Machine-readable result of `/vai-quantization-guide --mode dry-run`, always written to `<cwd>/dry_run_report.json`. The guide owns the decision recorded in `recommendation`; callers read this report as evidence and never re-derive the decision themselves.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "status",
+    "model",
+    "environment",
+    "recommendation",
+    "side_effects"
+  ],
+  "allOf": [
+    {
+      "$comment": "A completed dry-run carries the full evidence. Only a blocked or failed run may leave it out, which is what distinguishes 'could not measure' from 'measured and it was bad'.",
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "required": [
+          "accuracy",
+          "baselines",
+          "calibration",
+          "evaluation",
+          "pattern_skills",
+          "device"
+        ]
+      }
+    },
+    {
+      "$comment": "Anything other than a clean run must say what stopped it, verbatim.",
+      "if": {
+        "properties": {
+          "status": {
+            "enum": ["blocked", "failed"]
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["blocker"]
+      }
+    },
+    {
+      "$comment": "MX6 is opt-in ('MX6 Is Opt-In' in SKILL.md): the guide may route to vai-mx6-quant only when the sub-skill applies and the run was started with an explicit MX6 request. A report that recommends the sub-skill without both is not a report this guide can emit.",
+      "if": {
+        "properties": {
+          "recommendation": {
+            "properties": {
+              "next_args": {
+                "type": "object",
+                "properties": {
+                  "sub_skill": {
+                    "const": "vai-mx6-quant"
+                  }
+                },
+                "required": ["sub_skill"]
+              }
+            },
+            "required": ["next_args"]
+          }
+        },
+        "required": ["recommendation"]
+      },
+      "then": {
+        "properties": {
+          "pattern_skills": {
+            "properties": {
+              "vai-mx6-quant": {
+                "properties": {
+                  "applicable": {
+                    "const": true
+                  },
+                  "user_requested": {
+                    "const": true
+                  }
+                },
+                "required": ["applicable", "user_requested"]
+              }
+            },
+            "required": ["vai-mx6-quant"]
+          }
+        },
+        "required": ["pattern_skills"]
+      }
+    }
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.4",
+      "$comment": "1.4 added the required pattern_skills.vai-mx6-quant.user_requested key and the opt-in gate rule above; a 1.3 report has no user_requested and a 1.4 report fails the 1.3 schema on that extra key."
+    },
+    "mode": {
+      "const": "dry-run"
+    },
+    "status": {
+      "enum": ["ok", "blocked", "failed"],
+      "description": "Outcome of the dry-run *as a procedure*, never an accuracy verdict. `ok` = the run completed and `recommendation` is a real decision; a baseline that merely misses its threshold is still `ok` (see `baselines.*.passes_threshold`). `blocked` = a precondition stopped the run before it could measure (unusable Quark, unreadable model, missing calibration data, or an accuracy gate that cannot be scored on this model: `--evaluate` exit 2, `blocker.kind` `metric`) -- no accuracy conclusion may be drawn. `failed` = an unexpected error while running. Only `ok` permits `recommendation.recommended_mode` to be read as advice.",
+      "$comment": "A Quark<0.13 refusal used to be reported as recommended_mode 'none', which a caller could not tell apart from 'quantization genuinely does not work on this model'."
+    },
+    "blocker": {
+      "type": "object",
+      "description": "What stopped the run. Required when `status` is `blocked` or `failed`, absent when `ok`.",
+      "additionalProperties": false,
+      "required": ["kind", "message", "command"],
+      "properties": {
+        "kind": {
+          "enum": ["environment", "model", "baseline", "metric"],
+          "description": "`environment` = the toolchain is unusable (Quark version, missing import, no writable temp dir). `model` = the input model could not be analyzed or loaded. `baseline` = a baseline could not be produced for a reason other than poor accuracy. `metric` = the baselines ran, but the accuracy gate cannot be scored on them (`--evaluate` exit 2: e.g. a detection head whose boxes cannot be decoded, a reference without detections, a budget the metric cannot express); `message` is the `ERROR:` line."
+        },
+        "exit_code": {
+          "type": ["integer", "null"],
+          "description": "Exit status of `command`. For an `--evaluate` command: 2 = the gate cannot be scored (`kind` `metric`); anything else non-zero = an error. A 1 (a metric miss) is a result and never a blocker."
+        },
+        "message": {
+          "type": "string",
+          "description": "The failure text **verbatim**, not a paraphrase: the caller uses it to tell a version refusal apart from a crash."
+        },
+        "command": {
+          "type": ["string", "null"],
+          "description": "The exact command that produced `message`, so the user can reproduce it. Null only when no command was involved."
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "quantization_state"],
+      "$comment": "Only `path` and `quantization_state` survive a blocked run; task classification may not have happened yet.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path of the input model, exactly as given to --model. Never written to."
+        },
+        "quantization_state": {
+          "enum": ["float", "qdq", "bfp", "mixed", "unknown"],
+          "description": "Result of Phase 0 model analysis. `unknown` only when `status` is not `ok`."
+        },
+        "task_type": {
+          "enum": ["classification", "detection", "regression"]
+        },
+        "task_type_evidence": {
+          "type": "string",
+          "description": "Why that task type was chosen (output shapes, head ops)."
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "description": "Provenance of the toolchain that produced the numbers. Present even when blocked -- a version refusal is exactly what the caller needs to see.",
+      "additionalProperties": false,
+      "required": ["quark_version", "required_quark_version", "adaround_used"],
+      "properties": {
+        "quark_version": {
+          "type": ["string", "null"],
+          "description": "The Quark version actually resolved, as `mixed_precision_quantize.py` reports it. Null when Quark could not be imported at all."
+        },
+        "required_quark_version": {
+          "type": "string",
+          "description": "The version this bundle requires, e.g. `0.13`. A mismatch with `quark_version` is the canonical `blocker.kind: environment`."
+        },
+        "adaround_used": {
+          "type": "boolean",
+          "description": "Whether the baselines were quantized with AdaRound. Baselines produced with and without it are not comparable."
+        },
+        "onnxruntime_version": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "calibration": {
+      "type": "object",
+      "description": "How the BF16/VINT8 baselines were calibrated.",
+      "additionalProperties": false,
+      "required": ["source", "num_samples"],
+      "properties": {
+        "source": {
+          "enum": ["user", "random"],
+          "description": "`user` = the archive passed via --calibration-data. `random` = the script's own deterministic random set, which can widen MinMax ranges and understate VINT8 accuracy."
+        },
+        "num_samples": {
+          "type": "integer",
+          "description": "Calibration samples actually used. The guide documents a minimum of 4."
+        },
+        "path": {
+          "type": ["string", "null"]
+        },
+        "seed": {
+          "type": ["integer", "null"]
+        }
+      }
+    },
+    "evaluation": {
+      "type": "object",
+      "description": "How many samples the recommendation rests on. A dry-run that decided on one sample is not evidence, and must say so here rather than looking like a verdict.",
+      "additionalProperties": false,
+      "required": ["num_samples", "min_recommended", "sufficient"],
+      "properties": {
+        "num_samples": {
+          "type": "integer",
+          "description": "Samples the baseline metrics were computed over."
+        },
+        "min_recommended": {
+          "type": "integer",
+          "description": "The guide's documented minimum for an initial dry-run (100).",
+          "default": 100
+        },
+        "sufficient": {
+          "type": "boolean",
+          "description": "`num_samples >= min_recommended`. When false the recommendation is provisional: single-sample metrics are dominated by noise (a detection model can score f1 0.0 on one sample) and a caller must not treat the run as conclusive.",
+          "$comment": "A dry-run decided on a single sample with VINT8 f1 0.0."
+        },
+        "seed": {
+          "type": ["integer", "null"]
+        }
+      }
+    },
+    "accuracy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "metric_source", "threshold", "atol", "rtol"],
+      "properties": {
+        "metric": {
+          "enum": ["pass_rate", "psnr", "map", "f1"],
+          "description": "Resolved accuracy metric; `auto` is never reported, only what it resolved to."
+        },
+        "metric_source": {
+          "enum": ["auto", "user"]
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "atol": {
+          "type": "number"
+        },
+        "rtol": {
+          "type": "number"
+        }
+      }
+    },
+    "baselines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fp32", "bf16", "vint8"],
+      "properties": {
+        "fp32": {
+          "$ref": "#/$defs/baseline"
+        },
+        "bf16": {
+          "$ref": "#/$defs/baseline"
+        },
+        "vint8": {
+          "$ref": "#/$defs/baseline"
+        }
+      }
+    },
+    "recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recommended_mode", "rationale", "next_command", "next_args"],
+      "properties": {
+        "recommended_mode": {
+          "enum": ["vint8", "full", "full-explore", "sub-skill", "none", "unknown"],
+          "description": "Which follow-up run the guide advises. `vint8` = the VINT8 baseline passes, take the fastest option. `full` = VINT8 misses but the shortfall is small and localized, so a mixed VINT8 + FP32 run without a search is expected to close it. `full-explore` = VINT8 misses by enough that the FP32 island set has to be searched for (`--explore`). `sub-skill` = the failing regions are covered by an applicable entry in `pattern_skills` (block float), so hand over to that sub-skill instead of exploring; `vai-mx6-quant` may be that target only when its `user_requested` is true -- MX6 is opt-in and the guide's own evidence never selects it. `none` = neither baseline passes; architectural change or looser tolerances are needed. `unknown` = `status` is not `ok`, so no advice is given -- read `blocker` instead.",
+          "$comment": "`full` and `sub-skill` refine the original three outcomes; `unknown` keeps a blocked run from masquerading as the `none` accuracy verdict."
+        },
+        "rationale": {
+          "type": "string",
+          "description": "Why this mode, in terms of the baselines and the surveyed regions."
+        },
+        "next_command": {
+          "type": ["string", "null"],
+          "description": "A ready-to-run command for a human. It is a convenience rendering of `next_args` and nothing more: a programmatic caller should build its own invocation from `next_args` rather than parsing or forwarding this string, because the guide cannot know which flags that caller is entitled to pass. Null when `recommended_mode` is `none` or `unknown`."
+        },
+        "next_args": {
+          "type": ["object", "null"],
+          "description": "The recommendation as structured arguments, for callers that assemble their own command line. Only the arguments the recommendation actually implies appear here; in particular the guide never puts `--adaround`, `--stage` or `--plugin` in this object, since those are the caller's decision and an orchestrator does not pass them. Null when `recommended_mode` is `none` or `unknown`.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": ["full", "vint8", "requantize"],
+              "description": "Value for `--mode`. Absent when the recommendation is to invoke a sub-skill rather than re-run the guide."
+            },
+            "explore": {
+              "type": "boolean",
+              "description": "Whether to pass `--explore`."
+            },
+            "device": {
+              "type": "string",
+              "description": "Echo of the requested device; never switched by the guide."
+            },
+            "accuracy_metric": {
+              "enum": ["pass_rate", "psnr", "map", "f1"]
+            },
+            "accuracy_threshold": {
+              "type": "number"
+            },
+            "sub_skill": {
+              "type": "string",
+              "description": "The sub-skill to invoke when `recommended_mode` is `sub-skill`, e.g. `vai-mha-quant-pattern`."
+            },
+            "sub_skill_args": {
+              "type": "object",
+              "description": "Arguments for that sub-skill, e.g. `{\"mha-width\": \"mx9\"}`."
+            }
+          }
+        },
+        "provisional": {
+          "type": "boolean",
+          "description": "True when the recommendation rests on evidence the guide itself considers too thin -- principally `evaluation.sufficient: false`. A caller should re-run with more samples before acting on it."
+        }
+      }
+    },
+    "pattern_skills": {
+      "type": "object",
+      "description": "Which specialized sub-skills apply and which regions of the model they would target. Populated from non-modifying listings only.",
+      "additionalProperties": false,
+      "required": [
+        "vai-ffn-quantization",
+        "vai-mha-quant-pattern",
+        "vai-mx6-quant"
+      ],
+      "properties": {
+        "vai-ffn-quantization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "applicable",
+            "reason",
+            "listing_command",
+            "block_count",
+            "ffn_count",
+            "blocks"
+          ],
+          "properties": {
+            "applicable": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "listing_command": {
+              "type": ["string", "null"],
+              "description": "`/vai-ffn-quantize --model <path> --list-only` -- non-modifying."
+            },
+            "block_count": {
+              "type": "integer"
+            },
+            "ffn_count": {
+              "type": "integer"
+            },
+            "blocks": {
+              "type": "array",
+              "description": "Verbatim from `extract_ffns.py --format json`.",
+              "items": {
+                "type": "object",
+                "required": ["block_type", "ffns"],
+                "properties": {
+                  "block_type": {
+                    "type": "string"
+                  },
+                  "activation": {
+                    "type": ["string", "null"]
+                  },
+                  "ffns": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "vai-mha-quant-pattern": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "applicable",
+            "reason",
+            "listing_command",
+            "block_count",
+            "width",
+            "width_source",
+            "width_confirmed",
+            "blocks"
+          ],
+          "properties": {
+            "applicable": {
+              "type": "boolean",
+              "description": "False when the model has no MHA blocks, or when `device.mha_block_float_supported` is false."
+            },
+            "reason": {
+              "type": "string"
+            },
+            "listing_command": {
+              "type": ["string", "null"],
+              "description": "`/vai-mha-quant --model <path> --list-only` -- non-modifying."
+            },
+            "block_count": {
+              "type": "integer"
+            },
+            "width": {
+              "enum": ["mx6", "mx9", null],
+              "description": "Block-float width the sub-skill would select; null when no MHA block was found."
+            },
+            "width_source": {
+              "enum": ["default", "user", "not-applicable"],
+              "description": "`default` = the sub-skill's mx9 default; `user` = pinned via --mha-width."
+            },
+            "width_confirmed": {
+              "const": false,
+              "description": "Always false: the instantiated templated-graph family can only be read from a compile log, and a dry-run never compiles."
+            },
+            "blocks": {
+              "type": "array",
+              "description": "Verbatim from `extract_mha_blocks.py --format json`.",
+              "items": {
+                "type": "object",
+                "required": ["block_index", "block_type"],
+                "properties": {
+                  "block_index": {
+                    "type": "integer"
+                  },
+                  "block_type": {
+                    "type": "string"
+                  },
+                  "num_heads": {
+                    "type": ["integer", "null"]
+                  },
+                  "seq_length": {
+                    "type": ["integer", "null"]
+                  },
+                  "head_dim": {
+                    "type": ["integer", "null"]
+                  },
+                  "emb_dim": {
+                    "type": ["integer", "null"]
+                  },
+                  "tg_compatible": {
+                    "type": ["boolean", "null"]
+                  },
+                  "is_quantized": {
+                    "type": ["boolean", "null"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "vai-mx6-quant": {
+          "type": "object",
+          "description": "MX6 is owned end to end by the vai-mx6-quant sub-skill, including its own Quark config generator. The guide never generates an MX6 config and never runs MX6 quantization itself; the dry-run only reports whether handing the model over would be possible. MX6 is opt-in: the sub-skill is recommended only when `applicable` and `user_requested` are both true.",
+          "additionalProperties": false,
+          "required": [
+            "applicable",
+            "user_requested",
+            "reason",
+            "listing_command",
+            "conv_node_count",
+            "gemm_node_count",
+            "owner_scripts"
+          ],
+          "properties": {
+            "applicable": {
+              "type": "boolean",
+              "description": "Whether a hand-over would be possible at all: the model is conv-heavy and the device is VE2. Not a recommendation -- that additionally needs `user_requested`."
+            },
+            "user_requested": {
+              "type": "boolean",
+              "description": "Whether this run was started with an explicit user request for MX6 quantization or an MX6-aware exploration. MX6 is a MAC and storage format supported by a subset of kernels and templated graphs, not a general compiler data type, so the guide never routes to vai-mx6-quant on its own evidence: without this flag the sub-skill is reported, never recommended."
+            },
+            "reason": {
+              "type": "string"
+            },
+            "listing_command": {
+              "const": null,
+              "description": "Always null: vai-mx6-quant has no non-modifying listing mode, so a dry-run does not invoke it."
+            },
+            "conv_node_count": {
+              "type": "integer",
+              "description": "Conv nodes counted on the input model in memory -- the compile-free evidence for `conv-heavy`."
+            },
+            "gemm_node_count": {
+              "type": "integer"
+            },
+            "owner_scripts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Scripts that own MX6 config generation and quantization: `scripts/quantize_mx6_quark_contrib.py` (Quark 0.14) and `scripts/gen_quark_config_mx6.py` (Quark 0.13)."
+            }
+          }
+        }
+      }
+    },
+    "quant_boundaries": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Structural quantization boundaries that would stop the model reaching the NPU, independent of accuracy. Compile-free: derived from the graph and the config's exclude list alone.",
+      "required": ["checked", "asymmetric_matmul_count", "asymmetric_matmuls"],
+      "properties": {
+        "checked": {
+          "type": "boolean",
+          "description": "True only when an exclusion plan was actually assessed. False when the model could not be parsed, or when no mixed-precision plan exists yet -- a dry-run with no `--config` has nothing to assess, and reporting 0 would read as `assessed and clean`."
+        },
+        "dynamic_matmul_count": {
+          "type": "integer",
+          "description": "Activation x activation MatMuls in the model: the sites that could become boundaries. Reported even when `checked` is false, because these are what a future mixed plan must not strand. A full-VINT8 plan quantizes them on both sides and is safe by construction."
+        },
+        "asymmetric_matmul_count": {
+          "type": "integer",
+          "description": "Of those, how many the assessed exclusion plan would leave in float while a nearest computing consumer stays INT8. Each becomes a two-node CPU island at compile time, so anything above 0 blocks NPU offload. Always 0 when `checked` is false."
+        },
+        "asymmetric_matmuls": {
+          "type": "array",
+          "description": "The offending MatMuls and the nodes that own the responsible Q.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["node", "quantized_consumers"],
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "quantized_consumers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Nearest computing consumers still in INT8 -- the nodes the float region must grow over."
+              }
+            }
+          }
+        },
+        "repair_node_count": {
+          "type": "integer",
+          "description": "How many extra nodes `--auto-exclude-attention-matmul` would move to float to clear every boundary."
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "mha_block_float_supported",
+        "mx6_supported",
+        "notes"
+      ],
+      "properties": {
+        "requested": {
+          "type": "string",
+          "description": "The device the user asked for. The dry-run reports applicability against it and never switches it."
+        },
+        "mha_block_float_supported": {
+          "type": "boolean",
+          "description": "False on STX: vai-mha-quant-pattern is not supported there."
+        },
+        "mx6_supported": {
+          "type": "boolean",
+          "description": "False on STX: vai-mx6-quant is VE2-only."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "side_effects": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_model_modified",
+        "compiled",
+        "board_run",
+        "temp_dir",
+        "temp_dir_removed",
+        "files_written"
+      ],
+      "properties": {
+        "input_model_modified": {
+          "const": false
+        },
+        "compiled": {
+          "const": false,
+          "description": "A dry-run never invokes the VAIML compiler or the VitisAI EP."
+        },
+        "board_run": {
+          "const": false
+        },
+        "temp_dir": {
+          "type": "string",
+          "description": "The single directory holding the temporary BF16/VINT8 copies and their Quark configs."
+        },
+        "temp_dir_removed": {
+          "type": "boolean",
+          "description": "True after a completed dry-run. False only when a baseline step failed and the directory was kept for inspection."
+        },
+        "files_written": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Every path that survives the dry-run: `<cwd>/dry_run_report.json` and its rendered `<cwd>/dry_run_report.md`, and on a clean run nothing else."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "executed_on",
+        "metric_value",
+        "psnr_db",
+        "pass_rate_pct",
+        "passes_threshold",
+        "notes"
+      ],
+      "properties": {
+        "status": {
+          "enum": ["ok", "failed", "skipped", "unscored"],
+          "description": "Whether the baseline was *produced*, not whether it was good. `unscored` = it was produced and ran, but `--evaluate` exited 2: the accuracy gate cannot be scored on it, so `metric_value` and `passes_threshold` are null and the top-level `status` is `blocked` with `blocker.kind` `metric`. A baseline that ran and missed its threshold is `ok` with `passes_threshold: false` -- including when `mixed_precision_quantize.py --evaluate` exits 1, which signals a metric miss and not an error. `failed` is reserved for genuine errors: the quantization or the CPU run did not complete (crash, unsupported op, OOM), so there is no number to report. `skipped` = deliberately not run, e.g. the BF16 baseline in a mode that does not need it.",
+          "$comment": "An --evaluate exit code of 1 must not be reported as a failed baseline, or a poor-but-measured result becomes indistinguishable from a broken run."
+        },
+        "executed_on": {
+          "const": "CPUExecutionProvider",
+          "description": "Baselines always run on CPU; a dry-run never uses the VitisAI EP."
+        },
+        "metric_value": {
+          "type": ["number", "null"],
+          "description": "Value of `accuracy.metric`. Null for the FP32 reference and for a failed/skipped baseline."
+        },
+        "psnr_db": {
+          "type": ["number", "null"]
+        },
+        "pass_rate_pct": {
+          "type": ["number", "null"]
+        },
+        "passes_threshold": {
+          "type": ["boolean", "null"],
+          "description": "Whether `metric_value` met `accuracy.threshold`. Null for the FP32 reference, which is the reference rather than a candidate, and for a failed or skipped baseline, where nothing was measured."
+        },
+        "detection_collapse": {
+          "type": "boolean",
+          "description": "Detection model only: the task metric fell to (or near) zero, meaning the head stopped producing usable boxes rather than merely losing precision. A collapse overrides the metric comparison -- it is the signal to search top-down instead of excluding layers one at a time -- so it is reported separately from `passes_threshold`, which a near-zero score would otherwise render as an ordinary miss.",
+          "default": false
+        },
+        "exit_code": {
+          "type": ["integer", "null"],
+          "description": "Exit status of the evaluating command, recorded so a caller can see that a `1` was read as a metric miss rather than an error."
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -10,6 +10,8 @@ Each example is a small, complete task that you give to your AI agent. Every exa
 - **`prompt.md`**: the request to paste into your agent. Some examples include this request in the README instead.
 - **`input/`**: the design or files that the request uses, when the example has them
 
+The source code for these examples is available in the [Xilinx/ross-ai-assistant](https://github.com/Xilinx/ross-ai-assistant) repository.
+
 ## Run an example
 
 1. Install the skills. See [Quick Start](../README.md#quick-start).
@@ -27,6 +29,7 @@ Each example is a small, complete task that you give to your AI agent. Every exa
 | [isp-skill-comparison](vivado-ip-configurator/isp-skill-comparison/) | Configure an ISP from a short request, with and without the skill | [vivado-ip-configurator](../skills/vivado-ip-configurator/) | Vivado 2026.1, Vivado MCP server, `amd-doc-search` MCP server |
 | [local-model-ps-wizard](vivado-ip-configurator/local-model-ps-wizard/) | Configure the Versal Gen2 PS with a model that runs on your own machine | [vivado-ip-configurator](../skills/vivado-ip-configurator/) | Vivado, a local model server, OpenCode |
 | [vivado-netlist-debug-insert](vivado-netlist-debug-insert/) | Add ILA probes to a synthesized design without editing the RTL | [vivado-netlist-debug-insert](../skills/vivado-netlist-debug-insert/) | Vivado 2026.1 or later. No board. |
+| [rtl-project](vivado-convert-flat-to-dfx/rtl-project/) | Convert a flat RTL project to DFX: one reconfigurable partition, Standard configuration and split constraints | [vivado-convert-flat-to-dfx](../skills/vivado-convert-flat-to-dfx/) | Vivado 2026.1 or later, Vivado MCP server. No board. |
 
 ## Vitis HLS
 
@@ -65,6 +68,18 @@ The edge-detection README names the first skill `/matlab-to-cpp`. Type it as `/h
 | [classic-workspace-embedded](vitis-classic-migration/classic-workspace-embedded/) | Move a Vitis Classic embedded workspace to the Unified IDE | [vitis-classic-migration](../skills/vitis-classic-migration/) | Vitis Unified 2026.2 or later, a Classic workspace |
 | [xsct-script-to-python](vitis-classic-migration/xsct-script-to-python/) | Convert an XSCT Tcl script to a `vitis -s` Python script | [vitis-classic-migration](../skills/vitis-classic-migration/) | No XSCT install. Vitis to run the result. |
 
+## Embedded Software
+
+| Example | What you do | Skill | You need |
+|---------|-------------|-------|----------|
+| [esw-yocto-source-setup](esw-yocto-source-setup/) | Initialize an EDF checkout or fetch an EDF release | [`esw-yocto-source-setup`](../skills/esw-yocto-source-setup/) | See the walkthrough prerequisites |
+| [esw-xsa-to-sdt](esw-xsa-to-sdt/) | Generate an SDT, select a board DTS, or recover from a missing XSA | [`esw-xsa-to-sdt`](../skills/esw-xsa-to-sdt/) | See the walkthrough prerequisites |
+| [esw-gen-machine-conf](esw-gen-machine-conf/) | Generate Yocto machine metadata or package flat PL firmware | [`esw-gen-machine-conf`](../skills/esw-gen-machine-conf/) | See the walkthrough prerequisites |
+| [esw-yocto-build](esw-yocto-build/) | Build an EDF rootfs or check board boot artifacts | [`esw-yocto-build`](../skills/esw-yocto-build/) | See the walkthrough prerequisites |
+| [esw-runqemu](esw-runqemu/) | Boot an EDF image or dry-run Versal SD boot | [`esw-runqemu`](../skills/esw-runqemu/) | See the walkthrough prerequisites |
+| [esw-jtag-boot](esw-jtag-boot/) | Prepare a VCK190 JTAG boot or review an XSDB log | [`esw-jtag-boot`](../skills/esw-jtag-boot/) | See the walkthrough prerequisites |
+| [esw-program-flash](esw-program-flash/) | Prepare QSPI and OSPI programming commands | [`esw-program-flash`](../skills/esw-program-flash/) | See the walkthrough prerequisites |
+
 ## Hardware Debug
 
 These examples program a board. Start `hw_server` on the board host first.
@@ -81,11 +96,39 @@ These examples program a board. Start `hw_server` on the board host first.
 | [burst-4k-crossing](hw-noc-debug/burst-4k-crossing/) | Find a write burst that crosses a 4 KB boundary | [hw-noc-debug](../skills/hw-noc-debug/) | Vivado and ChipScoPy MCP servers, a Versal board |
 | [gty-loopback-eye-scan](hw-ibert-gt-debug/gty-loopback-eye-scan/) | Make a GTY loopback link, read its BER and run a 2D eye scan | [hw-ibert-gt-debug](../skills/hw-ibert-gt-debug/) | Vivado MCP server, a VCK190 |
 | [cpm5-link-status](hw-pcie-link-debug/cpm5-link-status/) | Read the CPM5 PCIe link state and LTSSM history | [hw-pcie-link-debug](../skills/hw-pcie-link-debug/) | ChipScoPy MCP server, a VPK120 |
+| [qemu-first-debug](hw-xsdb-debug/qemu-first-debug/) | Load a program on a QEMU ZCU102, stop at `main`, read memory and registers, take a backtrace and find a data abort | [hw-xsdb-debug](../skills/hw-xsdb-debug/) | xsdb-mcp-server, Vitis 2026.1 and a Linux host with glibc 2.38 or later. No board. |
+| [crash-root-cause](hw-xsdb-debug/crash-root-cause/) | Reproduce a crash on a ZCU102 and find the function, line and bad address from the exception registers | [hw-xsdb-debug](../skills/hw-xsdb-debug/) | xsdb-mcp-server, Vitis 2026.1, a ZCU102 |
+| [hang-or-slow](hw-xsdb-debug/hang-or-slow/) | Tell a stuck loop, a peripheral wait and a slow loop apart on a ZCU102 | [hw-xsdb-debug](../skills/hw-xsdb-debug/) | xsdb-mcp-server, Vitis 2026.1, a ZCU102 |
+| [split-mode-r5](hw-xsdb-debug/split-mode-r5/) | Debug Cortex-A53 #0 and Cortex-R5 #1 of a ZynqMP system project, past the RPU lock-step errors | [hw-xsdb-debug](../skills/hw-xsdb-debug/) | xsdb-mcp-server, Vitis 2026.1, a ZCU102 |
 | [all-tools](chipscope-mcp/all-tools/) | Use every ChipScoPy MCP tool in one session | [hw-ila-debug](../skills/hw-ila-debug/), [hw-vio-debug](../skills/hw-vio-debug/) | Vivado and ChipScoPy MCP servers, a VCK190 |
+| [recorded-boot-failures](hw-boot-config-debug/recorded-boot-failures/) | Triage five Versal boot failures from evidence files, and name the failure domain, the certainty and the handoff for each | [hw-boot-config-debug](../skills/hw-boot-config-debug/) | Python 3.8 or later. No board: the evidence files are in the example. They were written by hand, not captured from a board. |
 
 ## Vitis AI
 
 | Example | What you do | Skill | You need |
 |---------|-------------|-------|----------|
 | [resnet50-quantize-vint8-bf16](vai-quantization-guide/resnet50-quantize-vint8-bf16/) | Quantize ResNet50 to VINT8 and BF16, and compare it with the BF16 design | [vai-quantization-guide](../skills/vai-quantization-guide/) | Vitis AI environment, PyTorch, CIFAR-10 |
+| [vit-encoder-full-offload](vai-quantization-guide/vit-encoder-full-offload/) | Quantize and compile a ViT encoder from a free-form prompt for full NPU offload | [vai-quantization-guide](../skills/vai-quantization-guide/) | Vitis AI environment. A VE2 board for the board steps. |
 | [multi-input-multi-node-custom-op](vai-custom-op/multi-input-multi-node-custom-op/) | Replace a nine-node ONNX subgraph with one generated AI Engine operator | [vai-custom-op](../skills/vai-custom-op/) | Vitis AI environment. A VE2 board for the board steps. |
+
+## Vitis Model Composer
+
+The examples in this section need the Simulink Agentic Toolkit (SATK) 2026.06.12 or later and MATLAB with Vitis Model Composer 2026.1 loaded. Each example folder's README lists the rest.
+
+| Example | What you do | Skill | You need |
+|---------|-------------|-------|----------|
+| [aie-fft](vmc-aie-block-library/aie-fft/) | Add a 512-point `cint16` Buffer IO FFT to an empty model that saturates instead of wrapping | [vmc-aie-block-library](../skills/vmc-aie-block-library/) | SATK, MATLAB with Vitis Model Composer |
+| [fir-chain](vmc-hdl-block-library/fir-chain/) | Build a 100 MHz FIR chain in a `DUT` subsystem and place an unconfigured Hub | [vmc-hdl-block-library](../skills/vmc-hdl-block-library/) | SATK, MATLAB with Vitis Model Composer |
+| [fir-dut](vmc-hub-configuration/fir-dut/) | Configure the Hub for an `xcvu9p` part at 100 MHz with the IP Catalog export | [vmc-hub-configuration](../skills/vmc-hub-configuration/) | SATK, MATLAB with Vitis Model Composer |
+| [cic-compiler-mask](vmc-query-block-library/cic-compiler-mask/) | Report the library path and mask parameters of the AXI-S CIC Compiler. Adds nothing to a design. | [vmc-query-block-library](../skills/vmc-query-block-library/) | SATK, MATLAB with Vitis Model Composer |
+| [report-status](vmc-setup/report-status/) | Check whether SATK and the VMC skills are set up. Report only; changes nothing. | [vmc-setup](../skills/vmc-setup/) | SATK, already installed |
+
+## Power Design Manager
+
+The examples in this section need the PDM MCP Server 2026.12.1 and PDM 2026.1 or 2026.2, with early-access devices enabled. Each example folder's README lists the rest.
+
+| Example | What you do | Skill | You need |
+|---------|-------------|-------|----------|
+| [edge-vision-power-budget](pdm-estimate-power/edge-vision-power-budget/) | Turn a product brief into a power estimate and check it against its 30 W budget | [pdm-estimate-power](../skills/pdm-estimate-power/) | PDM MCP server, PDM |
+| [edge-vision-xpe-whatif](pdm-what-if-analysis/edge-vision-xpe-whatif/) | Import a routed design's Vivado power export into PDM and see what changes with junction temperature, process, clocks and activity | [pdm-what-if-analysis](../skills/pdm-what-if-analysis/) | PDM MCP server, PDM. No Vivado. |
+| [first-steps](pdm-mcp/first-steps/) | Estimate the power of a device, import a Vivado power report, and find what lowers the total, with the PDM MCP tools alone | None | PDM MCP server, PDM. No Vivado. |

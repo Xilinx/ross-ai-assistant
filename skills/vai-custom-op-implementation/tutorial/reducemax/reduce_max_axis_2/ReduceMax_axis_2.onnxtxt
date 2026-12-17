@@ -1,3 +1,5 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 <
    ir_version: 10,
    opset_import: ["" : 22],

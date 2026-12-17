@@ -5,8 +5,18 @@ SPDX-License-Identifier: MIT
 
 # Platform API Reference
 
+**Contents**
+
+- [`create_platform_component(...)`](#create_platform_component)
+- [Platform object methods](#platform-object-methods)
+- [Domain object methods (post-create configuration)](#domain-object-methods-post-create-configuration)
+- [Client helpers](#client-helpers)
+- [Worked examples (from `$XILINX_VITIS/cli/examples/embedded`)](#worked-examples-from-xilinx_vitiscliexamplesembedded)
+- [Device family cheat-sheet](#device-family-cheat-sheet)
+- [Expected workspace layout after build](#expected-workspace-layout-after-build)
+
 Ground-truth details for `client.create_platform_component()` and the helpers the
-`vitis-embedded` skill relies on (Vitis Unified, 2026.2).
+platform step relies on (Vitis Unified, 2026.x).
 
 > **Source:** `$XILINX_VITIS/cli/api_docs/build/html/vitis.html` (the official
 > Vitis Python API reference, `vitis.html#vitis.platform_component.Platform`).
@@ -18,7 +28,7 @@ Ground-truth details for `client.create_platform_component()` and the helpers th
 >
 > ```python
 > import inspect
-> print([m for m in dir(platform) if not m.startswith('_')])   # or dir(client)
+> print([m for m in dir(platform) if not m.startswith('_') and callable(getattr(platform, m))])   # or dir(client)
 > print(inspect.signature(platform.build)); print(inspect.getdoc(platform.build))
 > ```
 >
@@ -34,7 +44,7 @@ client.create_platform_component(
     name,                 # required: platform component name
     hw_design='',         # XSA path OR board shortcut (vck190, zcu102, ...)
     desc=None,
-    os=None,              # 'standalone' (default domain), 'linux', 'freertos'
+    os=None,              # 'standalone', 'linux', 'freertos' (no default user domain: pass os + domain_name)
     cpu=None,             # e.g. psv_cortexa72_0, psu_cortexa53, ps7_cortexa9_0
     domain_name=None,
     template=None,        # baremetal domain template ("Empty" default)
@@ -59,7 +69,7 @@ Returns a platform object. Required: `name` plus one of `hw_design`,
 
 ## Platform object methods
 
-- `platform.report()` — print platform summary.
+- `platform.report()` — prints name, location, XSA path, description and domain names only (use `list_domains()` for each domain's OS and processor).
 - `platform.build()` — generate the platform (produces the `.xpfm`).
 - `platform.clean()` — clean build outputs.
 - `platform.add_domain(cpu, os='standalone', name=None, display_name=None, sd_dir=None, support_app=None, generate_dtb=True, dt_overlay=False, architecture=None, compiler=None, hw_boot_bin=None)`
@@ -73,14 +83,14 @@ Returns a platform object. Required: `name` plus one of `hw_design`,
   — update the hardware design / description.
 - `platform.import_files(from_loc, files=None, dest_dir_in_cmp=None)` / `platform.remove_files(files)`
   — manage files in the component.
-- `domain.generate_bif()` — generate a BIF for the domain's boot.
+- `domain.generate_bif()` — a **Domain** method (not on `Platform`); **Linux domains only** (a standalone domain raises).
 
 ## Domain object methods (post-create configuration)
 
 `create_platform_component(...)` has no parameter for BSP libraries or OS/processor settings and
-creates a single domain, so those are configured **post-create** on the domain object
+creates a single user domain (plus an FSBL boot domain on ZynqMP), so those are configured **post-create** on the domain object
 (`domain = platform.get_domain("<name>")`), **before `platform.build()`** — changes take effect
-when the BSP/platform is (re)generated. Signatures below are **verified on the 2026.1 release**.
+when the BSP/platform is (re)generated.
 Always **discover valid names first** and pass them verbatim.
 
 Libraries (BSP):
@@ -93,9 +103,11 @@ OS / processor / library settings:
 - `domain.list_params(option, lib_name=None)` — `option` is `"os"`, `"proc"`, or `"lib"` (`lib`
   needs `lib_name`) → `[{parameter_name, description, default_value, value, possible_options, datatype, permission}]`.
 - `domain.get_config(option, param, lib_name=None)` / `domain.set_config(option, param, value, lib_name=None)`
-  — read/set one parameter by its **full** `parameter_name` (standalone OS params are prefixed
+  — `get_config` returns a dict (read `["value"]`; it also prints a block). Read/set one parameter by its **full** `parameter_name` (standalone OS params are prefixed
   `standalone_*`, e.g. `standalone_stdout`; processor params `proc_*`, many `readonly`) — **not** a
-  short alias like `stdout`. Resolve the exact name via `list_params("os")` first.
+  short alias like `stdout`. Resolve the exact name via `list_params("os")` first. A value must be one of
+  `possible_options` (for `standalone_stdout`, a full instance name such as
+  `<cips instance>_pspmc_0_psv_sbsauart_0`; a bare `psv_sbsauart_N` raises).
 - `domain.get_os()` → current OS details; `domain.get_drivers()` → IP/driver bindings.
 
 Linux device tree:
@@ -112,8 +124,9 @@ Linux device tree:
 - `client.set_workspace(path=...)` — create/select the workspace.
 - `client.add_platform_repos(<dir>)` — register a platform repository
   (commonly `$PLATFORM_REPO_PATHS`).
-- `client.find_platform_in_repos(<name_or_regex>)` — return the first matching
-  `.xpfm` path (use after `build()`); raises if none found.
+- `client.find_platform_in_repos(<name_or_regex>)` — returns **one** `str` path even when several
+  platforms match (which one wins differs by release); raises if none matches. Match the whole name
+  (`r'(^|/)<name>(\.xpfm)?$'`; an anchored bare name misses a workspace platform) and use it after `build()`.
 - `client.get_processor_os_list(xsa=<path>|platform=<name>)` — enumerate
   processor/OS options for auto-detecting `cpu`.
 - `client.create_advanced_options_dict(sdt_repo=None, board_dtsi=None, user_dtsi=None, dt_overlay=None, dt_zocl=None, custom_dtsi=None)`
@@ -137,7 +150,7 @@ platform = client.create_platform_component(
     name='platform_test', hw_design='vck190', os='standalone',
     cpu='psv_cortexa72_0', domain_name='standalone_psv_cortexa72_0')
 platform.report(); platform.build()
-xpfm = client.find_platform_in_repos('platform_test')
+xpfm = client.find_platform_in_repos(r'(^|/)platform_test(\.xpfm)?$')
 ```
 
 Linux with device tree:
@@ -148,7 +161,7 @@ platform = client.create_platform_component(
     cpu='psv_cortexa72', domain_name='linux_psv_cortexa72', generate_dtb=True)
 ```
 
-ZynqMP Linux from a repo XSA, then add a domain and build:
+Versal (vck190) Linux from a repo XSA, then add a domain and build:
 
 ```python
 client.add_platform_repos(os.environ['PLATFORM_REPO_PATHS'])

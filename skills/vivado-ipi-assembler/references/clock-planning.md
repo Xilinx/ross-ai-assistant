@@ -158,7 +158,10 @@ Register one `clock_frequency` check per required sink after binding exact pins.
 `subject`, `driver`, `input`, and `reference` must resolve exactly. `subject` is a
 cell clock pin; `reference` can also be a top-level input port. `input` is the
 generator reference input. For a direct clock, use the reference itself as
-`input` and `reference`; there is then no generator-input edge to check.
+`input`, `reference`, and `driver`; there is then no generator-input edge to check.
+For example, a direct PS clock at 299,999,725 Hz satisfies a nominal
+300,000,000 Hz ±3,000,000 Hz contract. For a generated clock, `reference_hz`
+must still equal the achieved frequency of its reference source exactly.
 
 ```tcl
 set check {id control.clock kind clock_frequency subject /control/clock

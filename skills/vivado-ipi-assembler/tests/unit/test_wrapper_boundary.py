@@ -65,6 +65,8 @@ class WrapperBoundaryTests(unittest.TestCase):
         self.assertIn("BOUNDARY_FAIL:4 of 6 port(s)", out)
         self.assertIn("missing: BANK0_ck BANK0_dq BANK1_ck BANK1_dq", out)
         self.assertIn("renames (ipiasm::name_port): mem_c0 -> BANK0; mem_c1 -> BANK1", out)
+        # The repair leads: a summary that keeps only the start of the failure still shows it.
+        self.assertLess(out.index("renames (ipiasm::name_port)"), out.index("missing: "))
 
     def test_renaming_as_suggested_makes_the_boundary_match(self):
         out = run("""

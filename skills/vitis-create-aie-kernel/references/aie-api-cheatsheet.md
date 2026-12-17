@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
      Full reference: AIE API documentation shipped with Vitis (aietools/include/aie_api), UG1079. -->
 # AIE API Cheat Sheet
 
-Include `<aie_api/aie.hpp>` (and `<aie_api/utils.hpp>` for printing helpers). Everything is in the
+Include `<aie_api/aie.hpp>` (and `<aie_api/utils.hpp>` for printing helpers) in the `.cpp`, not in the kernel `.hpp`. Everything is in the
 `aie::` namespace. `L` = lanes, `T` = element type. Legal `T`/`L` per architecture: `device-rules.md`.
 
 ## Types and construction
@@ -39,7 +39,7 @@ Include `<aie_api/aie.hpp>` (and `<aie_api/utils.hpp>` for printing helpers). Ev
 | `readincr(s)` / `writeincr(s, x)` | scalar stream read/write | |
 | `readincr_v<L>(s)` / `writeincr(s, v)` | 128-bit vector stream access (`L*sizeof(T)=16`) | both architectures |
 | `readincr_v<L>(casc)` / `writeincr(casc, acc)` | cascade read/write of an `aie::accum` | `input_cascade<tag>*` / `output_cascade<tag>*` |
-| `alignas(aie::vector_decl_align)` | alignment for LUTs and member arrays | |
+| `alignas(aie::vector_decl_align)` | alignment for member arrays and static buffers. Not for a LUT array-reference member: it does not compile there, and `alignas` on a reference does not align the array | |
 
 ## Arithmetic
 
@@ -89,14 +89,14 @@ The same-width case `acc32 → int32` (AIE-ML) is a bit-cast: no shift, no round
 | `aie::lt/le/gt/ge/eq/neq(a, b)` | `aie::mask<L>` | `b` may be a scalar |
 | `aie::select(a, b, m)` | `m ? b : a` per lane | |
 
-## Configuration (set in the kernel constructor)
+## Configuration (set at the top of `run()`, not in the constructor: tile state)
 
 | Call | Values |
 |---|---|
 | `aie::set_rounding(aie::rounding_mode::X)` | `floor`, `ceil`, `positive_inf`, `negative_inf`, `symmetric_inf`, `symmetric_zero`, `conv_even`, `conv_odd`. AIE-ML adds `symmetric_floor`, `symmetric_ceil` |
-| `aie::set_saturation(aie::saturation_mode::X)` | `none`, `saturate`, `symmetric` |
+| `aie::set_saturation(aie::saturation_mode::X)` | `none`, `saturate`, `symmetric`. `truncate` is a deprecated enumerator: use `saturate` (it does not mean no saturation or wrap-around: that is `none`) |
 
-The power-up state is `floor` with no saturation. Always set both.
+The power-up state is `floor` with no saturation. Always set both when the kernel has fixed-point outputs. Float kernels do not need them: the float datapath has no shift-round-saturate stage.
 
 ## Chess compiler pragmas and qualifiers
 
@@ -106,7 +106,7 @@ The power-up state is `floor` with no saturation. Always set both.
 | `chess_loop_range(min, max)` | same place | trip-count bounds (max may be empty) |
 | `chess_unroll_loop(n)` / `chess_unroll_loop()` | short inner loop | unroll n times / fully |
 | `chess_flatten_loop` | tiny inner loop | fully flatten into the parent |
-| `__restrict` | pointer declarations | no-alias promise, better scheduling |
+| `__restrict` | pointer declarations, and buffer ports after the `&` | no-alias promise, better scheduling. Port form: `input_buffer<T>& __restrict in`. `input_buffer<T> __restrict & in` fails to compile |
 | `chess_storage(%chess_alignof(T))` | rarely needed | storage/alignment hint. Prefer `alignas` |
 
 ## Graph-side calls (in `*_graph.h`)
@@ -118,7 +118,7 @@ The power-up state is `floor` with no saturation. Always set both.
 | `dimensions(k.in[i]) = {N}` | samples per buffer port (not for streams) |
 | `single_buffer(k.in[i])` | turn off ping-pong for a large buffer |
 | `fifo_depth(net) = D` | stream FIFO depth in 32-bit words (`connect<> net(a, b);`) |
-| `runtime<ratio>(k) = r` | fraction of a tile's cycles. Kernels with a total ≤ 1 can share a tile |
+| `runtime<ratio>(k) = r` | fraction of a tile's cycles. Kernels with a total ≤ 1 can share a tile. `r = 1.0` keeps other kernels off the tile (it does not schedule execution) |
 | `location<kernel>(k) = tile(col, row)` | placement |
 | `write_access(k.in[i]) = tiling(...)` / `read_access(k.out[i]) = tiling(...)` | DMA address pattern (AIE-ML, limited on AIE) |
 | `stack_size(k) = bytes` | per-kernel stack |

@@ -10,8 +10,12 @@ allowed-tools: vivadoExecute vivado_doc_search read_file file_search grep_search
 argument-hint: "[RTL/project path and optional runme.log or vivado.log]"
 metadata:
   stage: beta
-  version: "1.0.0"
+  version: "1.0.1"
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 # RTL Elaboration Analysis — Oasys Synthesis
 

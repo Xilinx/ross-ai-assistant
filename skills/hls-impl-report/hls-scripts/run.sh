@@ -3,4 +3,4 @@
 #SPDX-License-Identifier: MIT
 
 cd ../../hls-scripts
-python3 -m hls_impl_report.report_info_print "$1"
+./run_python.sh -m hls_impl_report.report_info_print "$1"

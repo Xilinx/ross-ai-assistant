@@ -103,7 +103,10 @@ proc stage_resume_live::run_stage {label stage expected_status expected_attempts
     dict for {operation details} [dict get $status operations] {
         set capture [dict get $details capture]
         stage_resume_live::assert {[dict exists $capture evidence_path] && [file isfile [dict get $capture evidence_path]]} "$label/$operation missing operation capture"
-        stage_resume_live::assert {[file isfile [dict get $capture log_path]]} "$label/$operation missing native log"
+        # With a native log the capture keeps only the slice of it (native_log); otherwise it
+        # keeps the write_messages snapshot (log_path).
+        set evidence_log [expr {[dict exists $capture native_log] ? [dict get $capture native_log] : [dict get $capture log_path]}]
+        stage_resume_live::assert {[file isfile $evidence_log]} "$label/$operation missing native log"
     }
     return $status
 }

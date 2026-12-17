@@ -4,10 +4,14 @@ description: Explain how Segmented Configuration interacts with Dynamic Function
 license: MIT
 compatibility: Requires Vivado 2026.1+ and an AMD Versal Segmented Configuration design using Dynamic Function eXchange.
 metadata:
-     version: "1.0.0"
+     version: "1.0.2"
      stage: beta
 allowed-tools: Read Bash Write
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 ## Segmented Configuration + DFX overview
 Support for Segmented Configuration feature on top of DFX design flow will be available from the 2026.1 Vivado release. Both PS/PL partition and reconfigurable partitions are to be supported in the same design. For produced configuration images, each reconfigurable partition will still have one reconfigurable image; the full device configuration image of DFX flow is to be replaced by two Segmented Configuration images, such are boot and pld PDI files. The reconfigurable partitions must be within the PL partition, e.g., the PL partition includes all reconfigurable partitions, logically and physically. The PL partition image is the child of the boot partition image and it is the parent of the reconfigurable partition images. Abstract shell design is treated as pure DFX design, no additional constraint is expected.

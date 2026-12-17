@@ -11,23 +11,22 @@
 # discovery, the filters and every declaration in one call.
 #
 # Sources cited below:
-#   UG1701  Embedded Design Development Using Vitis User Guide (2026.1),
+#   UG1701  Embedded Design Development Using Vitis User Guide,
 #           "Adding Hardware Interfaces"
 #           https://docs.amd.com/r/en-US/ug1701-vitis-accelerated-embedded/Adding-Hardware-Interfaces
-#   XD101   Vitis Tutorials: Platform Creation (2026.1)
+#   XD101   Vitis Tutorials: Platform Creation
 #           "Enable AXI Interfaces for the Platform"
 #           https://docs.amd.com/r/en-US/Vitis-Tutorials-Platform-Creation-XD101/Enable-AXI-Interfaces-for-the-Platform
 #           "Add Interrupt Support"
 #           https://docs.amd.com/r/en-US/Vitis-Tutorials-Platform-Creation-XD101/Add-Interrupt-Support
-#   MPSoC_Ext_Platform, Versal_Extensible_Embedded_Platform and
-#   versal_dfx_platform: AMD example designs in the Vivado 2026.1 CED store
-#   (data/xhub/ced/XilinxCEDStore/ced/Xilinx/IPI/*/run.tcl, pfm_decls.tcl).
+#   AMD examples: MPSoC_Ext_Platform, Versal_Embedded_Extensible_Platform,
+#   and versal_dfx_platform. See the installed release's XilinxCEDStore.
 #
 # Not covered: DFX platforms. UG1701 "DFX-Based Hardware Platform" exports
 # memory from an AXI NoC inside the Vitis region block design container, which
 # reaches DDR in the static region over INI. Opened on its own, that block
-# design has no PS and no memory controller, and ::vitis::pfm returns no memory
-# or control candidates for it (checked on versal_dfx_platform 1.0, 2026.1).
+# design has no PS or DDR controller. Discovery may show an AI Engine
+# configuration path but it does not expose the DDR in the static region.
 
 namespace eval ::vitis_platform {
 
@@ -276,8 +275,11 @@ namespace eval ::vitis_platform {
   # ("Change IDs to clk_wiz pin order").
   proc clock_candidates {candidates} {
     set by_pin [dict create]
-    foreach c $candidates { dict set by_pin [dict get $c resource clock] $c }
     foreach c $candidates {
+      if {[dict get $c cell] eq ""} continue
+      dict set by_pin [dict get $c resource clock] $c
+    }
+    foreach c [dict values $by_pin] {
       set clk [dict get $c resource clock]
       if {![regexp {^(.*)_o\d+$} [get_property NAME [get_bd_pins $clk]] -> base]} continue
       set cell [get_bd_cells [dict get $c cell]]
@@ -299,6 +301,52 @@ namespace eval ::vitis_platform {
     return [lmap p $order {dict get $by_pin $p}]
   }
 
+  # Inspect the current annotation before choosing between initial defaults
+  # and a targeted update. Ports can also own PFM properties.
+  proc annotation {} {
+    set bd_file [get_files [get_property FILE_NAME [current_bd_design]]]
+    set project [current_project]
+    set keys {
+      platform.extensible platform.design_intent.embedded
+      platform.design_intent.server_managed platform.design_intent.external_host
+      platform.design_intent.datacenter platform.default_output_type
+      platform.platform_state platform.vendor platform.board_id platform.name platform.version
+    }
+    set project_props [dict create]
+    foreach p $keys {
+      dict set project_props $p [get_property -quiet $p $project]
+    }
+    set pfm {}
+    foreach obj [concat [get_bd_cells -quiet -hierarchical] [get_bd_ports -quiet] [get_bd_intf_ports -quiet]] {
+      foreach p [list_property $obj PFM.*] {
+        set value [get_property $p $obj]
+        if {$value ne ""} { lappend pfm [list $obj $p $value] }
+      }
+    }
+    return [dict create PFM_NAME [get_property PFM_NAME $bd_file] project $project_props PFM $pfm]
+  }
+
+  # For an identity-only update, initialize is false so project intent and
+  # output type are preserved unless the caller supplies a new output type.
+  proc set_identity {id {initialize 1} {output_type ""}} {
+    if {![regexp {^([^:[:space:]]+):([^:[:space:]]+):([^:[:space:]]+):([0-9]+[.][0-9]+)$} $id -> vendor board name version]} {
+      error "platform ID must have the form vendor:board:name:major.minor"
+    }
+    if {$output_type ni {{} sd_card xclbin hw_export qspi undefined}} {
+      error "invalid platform output type: $output_type"
+    }
+    set props [list platform.vendor $vendor platform.board_id $board platform.name $name platform.version $version]
+    if {$initialize} {
+      lappend props platform.extensible true platform.design_intent.embedded true \
+        platform.design_intent.server_managed false platform.design_intent.external_host false \
+        platform.design_intent.datacenter false
+      if {$output_type eq ""} { set output_type sd_card }
+    }
+    if {$output_type ne ""} { lappend props platform.default_output_type $output_type }
+    set_property -dict $props [current_project]
+    set_property PFM_NAME $id [get_files [get_property FILE_NAME [current_bd_design]]]
+  }
+
   # PFM.CLOCK status (UG1702 "--clock Options"): an MBUFGCE output cannot be
   # a reference clock for v++ clock generation, so it is fixed_non_ref; an
   # MMCM output through a BUFG is fixed.
@@ -313,18 +361,31 @@ namespace eval ::vitis_platform {
     return fixed_non_ref
   }
 
+  proc require_reference_clock {statuses} {
+    if {"fixed" ni $statuses} {
+      error "Vitis clock automation requires at least one platform clock with status fixed"
+    }
+  }
+
   # ::vitis::pfm::set_clock writes only id, is_default and proc_sys_reset.
-  # Add status to every declared PFM.CLOCK entry that has none.
+  # Add status to every declared PFM.CLOCK entry that has none. Raise an
+  # error, before writing anything, when the declared clocks have no fixed
+  # reference for v++ clock automation.
   proc set_clock_status {} {
+    set plan {}
+    set statuses {}
     foreach name [get_bd_cells -quiet -hierarchical] {
       set cell [get_bd_cells $name]
       set v [get_property -quiet PFM.CLOCK $cell]
       if {$v eq ""} continue
       foreach pin [dict keys $v] {
         if {![dict exists $v $pin status]} { dict set v $pin status [clock_status $cell/$pin] }
+        lappend statuses [dict get $v $pin status]
       }
-      set_property PFM.CLOCK $v $cell
+      lappend plan $cell $v
     }
+    if {[llength $statuses]} { require_reference_clock $statuses }
+    foreach {cell v} $plan { set_property PFM.CLOCK $v $cell }
   }
 
   # Default clock: the candidate closest to 300 MHz. v++ compiles HLS
@@ -347,14 +408,26 @@ namespace eval ::vitis_platform {
     return $best
   }
 
-  # Interrupt candidates whose pin is an input. When a PL interrupt
-  # controller qualifies, the processor's own inputs (pl_ps_irq*,
-  # pl_fpd_irq*, ...) are dropped: XD101 allows them only for simple designs,
-  # and AMD's versal_comn_platform declares only /axi_intc_0.
-  # XD101 "Add Interrupt Support": PFM.IRQ goes on the interrupt controller's
-  # intr input (set_property PFM.IRQ {intr {id 0 range 32}} [get_bd_cells
-  # /axi_intc_0]); its irq output drives the PS.
-  proc interrupt_candidates {candidates} {
+  # Inspect interrupt endpoints using the vendor's pin traversal. A spare
+  # scalar BD port can be an endpoint with no parent cell or VLNV.
+  proc interrupt_candidates {{candidates auto}} {
+    if {$candidates eq "auto"} {
+      set endpoints [concat \
+        [get_bd_pins -quiet -hierarchical -filter {TYPE==intr && INTF==false}] \
+        [get_bd_ports -quiet -filter {INTF==false}]]
+      set found [dict create]
+      foreach endpoint $endpoints {
+        foreach pin [::vitis::pfm::utils::pin_trace $endpoint] {
+          if {[get_property CLASS $pin] ne "bd_pin" || [get_property DIR $pin] ne "I"} continue
+          if {[llength [find_bd_objs -relation connected_to $pin]]} continue
+          set cell [get_bd_cells -quiet -of_objects $pin]
+          if {$cell eq ""} continue
+          set kind [lindex [split [get_property VLNV $cell] :] 2]
+          dict set found $pin [dict create cell $cell kind $kind resource $pin]
+        }
+      }
+      set candidates [dict values $found]
+    }
     set keep {}
     foreach c $candidates {
       set pin [get_bd_pins -quiet [dict get $c resource]]
@@ -417,13 +490,29 @@ namespace eval ::vitis_platform {
   # so interfaces the PS configuration disables (no pin) are declared; v++
   # enables them at link time. The same section uses M_AXI_HPM0_LPD for the
   # platform's own control (the interrupt controller) and reserves
-  # M_AXI_HPM0_FPD and M_AXI_HPM1_FPD for kernels, as MPSoC_Ext_Platform does,
+  # M_AXI_HPM0_FPD and M_AXI_HPM1_FPD for kernels,
   # so HPM0_LPD is declared only when neither FPD master is free.
+  proc check_zynq_memory_tag {ps} {
+    set types {}
+    foreach {kind count} {HPC 2 HP 4} {
+      for {set i 0} {$i < $count} {incr i} {
+        if {![connected $ps S_AXI_${kind}${i}_FPD]} {
+          lappend types $kind
+          break
+        }
+      }
+    }
+    if {[llength $types] > 1} {
+      error "a shared memory tag cannot cover both HP and HPC ports"
+    }
+  }
+
   proc declare_zynq_ps_ports {{first_memory 0} {sptag ""}} {
     set ps [get_bd_cells -hierarchical -filter {VLNV =~ *:zynq_ultra_ps_e:*}]
     if {[llength $ps] != 1} {
       error "expected one zynq_ultra_ps_e cell, found [llength $ps]"
     }
+    if {$sptag ne ""} { check_zynq_memory_tag $ps }
     set psn [get_property NAME $ps]
     set n $first_memory
     set masters {}
@@ -461,9 +550,8 @@ namespace eval ::vitis_platform {
   # range 32 on an axi_intc. Streams get sptag STREAM0, STREAM1, ... On Zynq
   # UltraScale+ the PS ports follow, tagged MEMORY<n>.
   # Options for a user who takes every resource but names tags or numbering:
-  #   -memory_sptag <tag>       one sptag for every memory port, PS ports
-  #                             included (UG1701: ports may share an sptag)
-  #   -stream_sptag <tag>       one sptag for every stream port
+  #   -memory_sptag <tag>       one sptag for equivalent memory resources
+  #   -stream_sptag <tag>       prefix for unique stream tags
   #   -clock_first_id <n>       first clock ID
   #   -default_clock <pin>      the default clock's pin path
   #   -interrupt_first_id <n>   first interrupt ID
@@ -487,14 +575,39 @@ namespace eval ::vitis_platform {
     set memory    [memory_candidates [::vitis::pfm::get_memory_candidates]]
     set control   [control_candidates [::vitis::pfm::get_control_candidates]]
     set clocks    [clock_candidates [::vitis::pfm::get_clock_candidates]]
-    set irqs      [interrupt_candidates [::vitis::pfm::get_interrupt_candidates]]
+    set irqs      [interrupt_candidates]
     set streams   [::vitis::pfm::get_stream_candidates]
+    set default_idx [default_clock $clocks]
+    if {[dict get $opt -default_clock] ne ""} {
+      set want [dict get $opt -default_clock]
+      set default_idx [lsearch -exact [lmap c $clocks {dict get $c resource clock}] $want]
+      if {$default_idx < 0} { error "apply_defaults: -default_clock $want is not a clock candidate" }
+    }
+    if {![llength $clocks]} {
+      error "apply_defaults: no eligible clock candidates"
+    }
+    require_reference_clock [lmap c $clocks {clock_status [dict get $c resource clock]}]
+    if {[llength [dict get [annotation] PFM]]} {
+      error "apply_defaults: existing PFM annotation; inspect it and apply only the requested changes"
+    }
     set last_irq [expr {[dict get $opt -interrupt_first_id] - 1}]
     foreach c $irqs { incr last_irq [irq_range $c] }
     if {[llength $irqs] && $last_irq > 127} {
       error "[llength $irqs] interrupt candidates from ID [dict get $opt -interrupt_first_id] would reach ID $last_irq; IDs are limited to 0-127, so ask the user which to declare"
     }
     set mtag [dict get $opt -memory_sptag]
+    set zynq [get_bd_cells -quiet -hierarchical -filter {VLNV =~ *:zynq_ultra_ps_e:*}]
+    if {$mtag ne ""} {
+      set groups [lsort -unique [lmap c $memory {
+        list [dict get $c kind] [lsort -unique [dict get $c resources]]
+      }]]
+      if {[llength $groups] > 1 || ([llength $groups] && [llength $zynq])} {
+        error "apply_defaults: a shared memory tag requires equivalent memory resources"
+      }
+      if {[llength $zynq] == 1} {
+        check_zynq_memory_tag $zynq
+      }
+    }
     set applied [dict create memory {} control {} clock {} interrupt {} stream {} zynq_ps {}]
 
     # Memory sptag and auto, after AMD's versal_comn_platform
@@ -549,12 +662,6 @@ namespace eval ::vitis_platform {
       dict lappend applied control [dict get $c cell]
     }
     set first [dict get $opt -clock_first_id]
-    set default_idx [default_clock $clocks]
-    if {[dict get $opt -default_clock] ne ""} {
-      set want [dict get $opt -default_clock]
-      set default_idx [lsearch -exact [lmap c $clocks {dict get $c resource clock}] $want]
-      if {$default_idx < 0} { error "apply_defaults: -default_clock $want is not a clock candidate" }
-    }
     set i 0
     foreach c $clocks {
       ::vitis::pfm::set_clock $c [dict create id [expr {$first + $i}] is_default [expr {$i == $default_idx ? "true" : "false"}]]
@@ -570,9 +677,10 @@ namespace eval ::vitis_platform {
       incr i $r
     }
     set stag [dict get $opt -stream_sptag]
+    if {$stag eq ""} { set stag STREAM }
     set i 0
     foreach c $streams {
-      ::vitis::pfm::set_stream $c [dict create sptag [expr {$stag ne "" ? $stag : "STREAM$i"}]]
+      ::vitis::pfm::set_stream $c [dict create sptag "${stag}$i"]
       dict lappend applied stream [dict get $c cell]
       incr i
     }
@@ -580,14 +688,7 @@ namespace eval ::vitis_platform {
       declare_zynq_ps_ports $n $mtag
       dict set applied zynq_ps [get_bd_cells -hierarchical -filter {VLNV =~ *:zynq_ultra_ps_e:*}]
     }
-    set pfm {}
-    foreach cell [get_bd_cells -hierarchical] {
-      foreach p [list_property $cell PFM.*] {
-        set v [get_property $p $cell]
-        if {$v ne ""} { lappend pfm [list $cell $p $v] }
-      }
-    }
-    dict set applied PFM $pfm
+    dict set applied PFM [dict get [annotation] PFM]
     dict set applied pfm_api [expr {[info exists ::vitis_platform::pfm_api] ? "bundled" : "builtin"}]
     return $applied
   }

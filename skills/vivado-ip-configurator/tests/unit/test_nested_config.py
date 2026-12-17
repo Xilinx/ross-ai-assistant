@@ -11,6 +11,18 @@ import subprocess
 
 
 class NestedTests(unittest.TestCase):
+    def test_rail_name_finds_the_slot_whose_value_carries_it(self):
+        slot = lambda n, name: dict(key='CONFIG.PS_PMC_CONFIG', subkey='SMON_MEAS' + n, label='SMON MEAS' + n,
+                                    shape='dictionary', default='{ALARM_ENABLE 0} {ENABLE 0} {NAME ' + name + '}')
+        rows = [slot('57', 'GTYP_AVCC_200'), slot('72', 'VCCO_502'),
+                dict(key='CONFIG.CPM_CONFIG', subkey='CPM_PCIE0_PF0_VC_CAP_ENABLED', label='VC CAP ENABLED'),
+                dict(key='CONFIG.PS_PMC_CONFIG', subkey='SMON_ENABLE_INT_VOLTAGE_MONITORING', label='SMON ENABLE')]
+        found = rank_fields(rows, 'system monitor measures the VCCO_502 supply, enabled', 4)
+        self.assertEqual(found[0]['subkey'], 'SMON_MEAS72')
+        self.assertNotIn('SMON_MEAS57', [r['subkey'] for r in found[:1]])
+        flat = dict(slot('9', 'X'), default='ENABLE 0 NAME VCCO_502')
+        self.assertEqual(rank_fields([flat], 'VCCO_502 alarm', 1)[0]['subkey'], 'SMON_MEAS9')
+
     def test_compound_link_requirement_keeps_each_semantic_role(self):
         names = ['MMI_PCIE0_PORT_TYPE', 'MMI_PCIE1_PORT_TYPE',
                  'PCIE0_LINK_WIDTH', 'PCIE0_OVERRIDE_MAX_LINK_WIDTH',
@@ -50,6 +62,19 @@ class NestedTests(unittest.TestCase):
         self.assertEqual(rank_fields(rows,'enable BUS-X 1 peripheral',1)[0]['subkey'],'BUS1_PERIPHERAL')
         found=[r['subkey'] for r in rank_fields(rows,'BUS-X 0 and BUS-X 2 peripheral',2)]
         self.assertEqual(found,['BUS0_PERIPHERAL','BUS2_PERIPHERAL'])
+
+    def test_index_the_source_does_not_number_keeps_the_named_fields(self):
+        # ps_wizard on xc2ve3858 numbers its PS BSCAN ports USER1..USER4; a request says "PS BSCAN0".
+        names=['PS_USE_BSCAN_USER'+str(i) for i in range(1,5)]+[
+            'PS_DTI0_ENABLE','PS_DTI1_ENABLE','PS_GEN_IPI0_ENABLE','PS_GEN_IPI1_ENABLE',
+            'PS_TTC0_PERIPHERAL_ENABLE','PS_TTC1_PERIPHERAL_ENABLE','PS_USE_PMCPL_CLK0']
+        rows=[dict(key='CONFIG.PS11_CONFIG',subkey=n,label=n.replace('_',' '),
+                   choices=[dict(value='0',label='false'),dict(value='1',label='true')]) for n in names]
+        found=[r['subkey'] for r in rank_fields(rows,'PS BSCAN0 enabled',4)]
+        self.assertEqual(found,names[:4])
+        self.assertEqual(rank_fields(rows,'PS BSCAN1 enabled',4)[0]['subkey'],'PS_USE_BSCAN_USER1')
+        self.assertEqual([r['subkey'] for r in rank_fields(rows,'PS BSCAN 2 enabled',4)][:1],['PS_USE_BSCAN_USER2'])
+        self.assertNotIn('PS_USE_BSCAN_USER1',[r['subkey'] for r in rank_fields(rows,'PS BSCAN 2 enabled',4)])
 
     def test_two_query_words_match_a_glued_field_token(self):
         rows=[dict(key='CONFIG.M',subkey=n,label=n.replace('_',' ')) for n in [

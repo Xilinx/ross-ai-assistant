@@ -39,7 +39,7 @@ FULL = {"schema_version": 1,
                                               call("check_mem_noc_sysclk")]},
             {"name": "connect", "operations": [call("check_irq_paths", []),
                                                call("check_camera_isp_format"), call("attach_noc_port_clocks"),
-                                               call("check_undriven_clocks")]},
+                                               call("check_undriven_clocks"), call("check_ps_noc_masters")]},
             {"name": "qos", "operations": [call("check_noc_pre_address"), call("check_memory_subsystem", 1),
                                            call("check_required_reachability", [])]},
         ]}
@@ -127,6 +127,26 @@ class BoardStage(unittest.TestCase):
 
     def test_a_board_design_without_a_processing_system_is_not_asked_for_a_preset_check(self):
         compiler.check_stage_gates(SPEC, self.plan(self.MEMORY, []))
+
+    def test_a_processing_system_beside_a_noc_needs_its_coherent_ports_checked_in_connect(self):
+        plan = self.plan(self.PS + self.MEMORY, [])
+        with self.assertRaisesRegex(compiler.PlanError,
+                                    r"connect lacks ipiasm::check_ps_noc_masters \(.*coherent NoC ports"):
+            compiler.check_stage_gates(SPEC, without(plan, "connect", "check_ps_noc_masters"))
+
+    def test_the_coherent_port_check_may_also_run_again_in_qos(self):
+        plan = self.plan(self.PS + self.MEMORY, [])
+        plan["stages"][4]["operations"].append(call("check_ps_noc_masters"))
+        compiler.check_stage_gates(SPEC, plan)
+
+    def test_a_processing_system_without_a_noc_is_not_asked_for_the_coherent_port_check(self):
+        plan = {"schema_version": 1, "stages": [
+            {"name": "cells", "operations": [create("zynq_ultra_ps_e", "ps"), call("gate_inventory", {})]},
+            {"name": "clocks", "operations": [call("check_undriven_clocks")]},
+            {"name": "connect", "operations": [call("check_undriven_clocks")]},
+            {"name": "qos", "operations": []},
+        ]}
+        compiler.check_stage_gates({"functional_contracts": {}}, plan)
 
     def test_a_readback_before_its_create_is_refused(self):
         stages = [{"name": "cells", "operations": [call("check_cell_config", "noc", {"CONFIG.NUM_SI": "1"}),
@@ -277,6 +297,89 @@ class ReachabilityCoverage(unittest.TestCase):
     def test_a_target_outside_the_design_is_not_this_plans_to_check(self):
         # host.buffers has no cell in the plan; only ddr.low and uart are checked.
         compiler.check_reachability_coverage(self.SPEC, self.plan(("ps/*", "uart/S_AXI/Reg"), ("ps/*", "DRAM")))
+
+
+class WindowReachability(unittest.TestCase):
+    """A window checked after addressing gets its exact reachability check before addressing."""
+
+    def stages(self, *address):
+        return [{"name": "qos", "operations": [call("check_noc_pre_address")]},
+                {"name": "address", "operations": list(address)}]
+
+    def test_the_derived_check_ends_the_stage_before_the_first_window_check(self):
+        written = self.stages(call("check_window_scope", "uart/S_AXI/Reg", ["ps/cpu0", "ps/cpu1"], "0x1000", "0x1000"),
+                              call("check_window_scope", "isp/TILE0/Reg", "ps/cpu*", "0x2000", "0x1000"))
+        before = copy.deepcopy(written)
+        derived = compiler.with_window_reachability(written)
+        self.assertEqual(written, before)
+        last = derived[0]["operations"][-1]
+        self.assertEqual(last["proc"], "ipiasm::check_window_reachability")
+        self.assertEqual(last["args"], [["uart/S_AXI/Reg", ["ps/cpu0", "ps/cpu1"], "isp/TILE0/Reg", "ps/cpu*"]])
+        self.assertEqual(last["expect"], ["REACH:OK"])
+        self.assertEqual(derived[1]["operations"], written[1]["operations"])
+
+    def test_a_window_check_in_the_first_stage_gets_it_just_before(self):
+        written = [{"name": "address", "operations": [call("auto_address"),
+                                                      call("check_window_scope", "uart/S_AXI/Reg", ["ps/cpu0"], 0, 4096)]}]
+        procs = [op["proc"] for op in compiler.with_window_reachability(written)[0]["operations"]]
+        self.assertEqual(procs, ["ipiasm::auto_address", "ipiasm::check_window_reachability", "ipiasm::check_window_scope"])
+
+    def test_a_plan_without_window_checks_or_with_its_own_check_is_unchanged(self):
+        plain = self.stages(call("auto_address"))
+        self.assertIs(compiler.with_window_reachability(plain), plain)
+        own = self.stages(call("check_window_reachability", ["uart/S_AXI/Reg", ["ps/cpu0"]]),
+                          call("check_window_scope", "uart/S_AXI/Reg", ["ps/cpu0"], 0, 4096))
+        self.assertIs(compiler.with_window_reachability(own), own)
+
+    def test_the_compiled_plan_runs_the_derived_check_and_keeps_its_digest(self):
+        plan = {"schema_version": 1, "stages": self.stages(
+            call("check_window_scope", "uart/S_AXI/Reg", ["ps/cpu0"], "0x1000", "0x1000"))}
+        tcl = compiler.compile_plan(plan)
+        self.assertIn("ipiasm::check_window_reachability", tcl)
+        self.assertEqual(len(plan["stages"][0]["operations"]), 1)
+        with_own = copy.deepcopy(plan)
+        with_own["stages"][0]["operations"].append(call("check_window_reachability", ["uart/S_AXI/Reg", ["ps/cpu0"]]))
+        self.assertEqual(compiler.compile_plan(with_own).count("ipiasm::check_window_reachability "), 1)
+
+
+class OvermapLimit(unittest.TestCase):
+    """check_overmap fails without a limit, so a plan that gives none is refused before any build."""
+
+    def test_a_missing_or_malformed_limit_is_refused_and_names_the_operation(self):
+        for args in ([], [None], [""], [-1], [True], ["many"]):
+            op = dict(call("check_overmap", *args), id="overmap")
+            with self.assertRaisesRegex(compiler.PlanError, r"OVERMAP_LIMIT_FAIL:overmap: .*needs one argument"):
+                compiler.check_overmap_limits([{"name": "address", "operations": [op]}])
+
+    def test_an_integer_limit_passes_as_a_number_or_as_text(self):
+        for limit in (0, 12, "0", "0x10"):
+            compiler.check_overmap_limits([{"name": "address", "operations": [call("check_overmap", limit)]}])
+        compiler.check_overmap_limits([{"name": "address", "operations": [call("auto_address")]}])
+
+    def test_a_bundle_without_the_limit_is_refused_when_the_design_has_a_processing_system(self):
+        # The bundle runs check_overmap with its fifth argument; three of six Sonnet Stage 2
+        # plans kept a four-argument bundle and could only fail in the validate stage.
+        address = {"name": "address", "operations": [call("check_overmap", 0)]}
+        for args in ([4, "ps", 24, 1], [4, "ps", 24, 1, ""], [4, "ps"], []):
+            bundle = dict(call("validate_bundle", *args), id="bundle")
+            with self.assertRaisesRegex(compiler.PlanError, r"OVERMAP_LIMIT_FAIL:bundle: .*fifth argument"):
+                compiler.check_overmap_limits([address, {"name": "validate", "operations": [bundle]}])
+        # Naming a processing system is enough, without a check_overmap operation in the plan.
+        with self.assertRaisesRegex(compiler.PlanError, r"OVERMAP_LIMIT_FAIL:bundle: "):
+            compiler.check_overmap_limits([{"name": "validate", "operations": [dict(call("validate_bundle", 4, "ps", 24, 1), id="bundle")]}])
+
+    def test_a_bundle_with_the_limit_or_with_no_processing_system_passes(self):
+        address = {"name": "address", "operations": [call("check_overmap", 0)]}
+        for limit in (0, 3, "0"):
+            compiler.check_overmap_limits([address, {"name": "validate", "operations": [call("validate_bundle", 4, "ps", 24, 1, limit)]}])
+        # A soft-processor design: no processing system named, no check_overmap, nothing to bound.
+        for args in ([], [0, "", 0, 0]):
+            compiler.check_overmap_limits([{"name": "validate", "operations": [call("validate_bundle", *args)]}])
+
+    def test_the_compiler_applies_it(self):
+        plan = {"schema_version": 1, "stages": [{"name": "address", "operations": [call("check_overmap")]}]}
+        with self.assertRaisesRegex(compiler.PlanError, "OVERMAP_LIMIT_FAIL"):
+            compiler.compile_plan(plan)
 
 
 class BoundaryCoverage(unittest.TestCase):

@@ -15,6 +15,7 @@ from hls_common.vitis_comp_getter import (
     find_hls_cfg_file,
     get_component_name,
     get_vitis_comp,
+    is_hls_component,
 )
 from hls_common.file_util import read_file, path_exists
 from hls_common.cfg_parser import (
@@ -28,8 +29,14 @@ from hls_common.cfg_parser import (
 
 
 def get_component_basic_info(component_location: str) -> Optional[ComponentBasicInfo]:
+    # Only a folder with its own vitis-comp.json of componentType HLS, or with
+    # its own hls_config.cfg (no vitis-comp.json), is accepted.
+    if not path_exists(
+        join_and_normalize(component_location, "vitis-comp.json")
+    ) and not path_exists(join_and_normalize(component_location, "hls_config.cfg")):
+        return None
     vitis_comp = get_vitis_comp(component_location)
-    if not vitis_comp:
+    if not vitis_comp or not is_hls_component(vitis_comp):
         return None
     hls_cfg_file = find_hls_cfg_file(component_location, vitis_comp)
     cfg_dict = get_cfg_dict(read_file(hls_cfg_file)) if hls_cfg_file else None

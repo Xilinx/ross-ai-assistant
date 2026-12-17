@@ -23,12 +23,12 @@ relevant** page for the question.
 
 | ID | Title | Use for |
 |----|-------|---------|
-| **UG1076** | *Versal Adaptive SoC AIE-ML and AIE Architecture and Programming* | **Authoritative** AIE profiling counters, event trace, metric syntax, routing, troubleshooting |
-| **UG1702** | *Vitis Accelerated Flow Reference* | **`xrt.ini`** keys (`aie_profile`, `aie_trace`, `[AIE_profile_settings]`, `[AIE_trace_settings]`) |
+| **UG1076** | *AI Engine Tools and Flows* | **Authoritative** AIE profiling counters, event trace, metric syntax, routing, troubleshooting |
+| **UG1702** | *Vitis Reference Guide* | **`xrt.ini`** keys (`aie_profile`, `aie_trace`, `[AIE_profile_settings]`, `[AIE_trace_settings]`) |
 | **UG1700** | *Data Center Acceleration using Vitis* | End-to-end profiling flow, profile summary, Analyzer overview |
 | **UG1701** | *Embedded Design Development Using Vitis* | **Edge / embedded** AIE profiling and trace |
 | **XRT docs** | [XRT documentation](https://xilinx.github.io/XRT/master/html/index.html) | Runtime profiling plugins, `xrt.ini` mirror |
-| **UG1315** | *Vitis Guidance Messaging* | Documented **resolution** for each AIE stall type ([AIE_STALL](https://docs.amd.com/r/en-US/Vitis-Guidance-Messaging-UG1315/AIE_STALL), [AIE_MEMORY_STALLS](https://docs.amd.com/r/en-US/Vitis-Guidance-Messaging-UG1315/AIE_MEMORY_STALLS)) — cite when the user asks how to fix a stall |
+| **UG1315** | [*Vitis Guidance Messaging*](https://docs.amd.com/r/en-US/ug1315-vitis-guidance/) | Documented **resolution** for each AIE stall type (`AIE_STALL`, `AIE_MEMORY_STALLS` sections) — cite when the user asks how to fix a stall |
 | **UG1079** / **UG1603** | *AI Engine (AIE-ML) Kernel and Graph Programming Guide* | Kernel-code optimization (vectorization, software pipelining, loop pragmas) when cycles are compute-bound |
 
 ---
@@ -43,9 +43,10 @@ relevant** page for the question.
 | Trace compile / link **fails** (routing, NMU) | **UG1076** — Troubleshooting Event Trace + `references/compile_failure_recovery.md` | Bounding boxes, stream reduction, partial routing |
 | **What is the latency** of my AIE kernel? | **UG1076** + `references/methodologies.md` | `interface_tile_latency` profile metrics |
 | **Where / when** are transfers stalling? | **UG1076** stall/DMA metrics + trace timeline sections | Profile `stalls` / `conflicts`; trace `all_stalls` for timing |
+| Hardware **hang** — which AI Engine tiles are stuck? | This skill — `references/methodologies.md` (Hang / deadlock) | `aie_status=true`, `xrt-smi examine -r aie`, or XSDB `aiestatus examine`. No event-trace rebuild |
 | Tile **throughput** / utilization heat map | **UG1076** profile metrics | `heat_map`, `*_throughputs`, `stream_put_get` |
-| Open **`xrt.run_summary`** / AIE Analyzer views | [UG1700 — Generating and Opening the Profile Summary Report](https://docs.amd.com/r/en-US/ug1700-vitis-accelerated-data-center/Generating-and-Opening-the-Profile-Summary-Report) + [UG1702 — Working with the Analysis View (Vitis Analyzer)](https://docs.amd.com/r/en-US/ug1702-vitis-accelerated-reference/Working-with-the-Analysis-View-Vitis-Analyzer) | Set AI Engine Compile Directory to `Work/*.aiecompile_summary` |
-| **Unified host + PL + AIE** timeline | **UG1076** System Level Trace + **UG1702** `enable_system_timeline` + **`vitis-host-profile`** + **`vitis-pl-profile`** | Host trace ini, PL `device_trace` xclbin, AIE `aie_trace` + runtime alignment |
+| Open **`xrt.run_summary`** / AIE Analyzer views | [UG1700 — Generating and Opening the Profile Summary Report](https://docs.amd.com/r/en-US/ug1700-vitis-accelerated-data-center/Generating-and-Opening-the-Profile-Summary-Report) + [UG1702 — Working with the Analysis View (Vitis Analyzer)](https://docs.amd.com/r/en-US/ug1702-vitis-accelerated-reference/Working-with-the-Analysis-View-Vitis-Analyzer) | Set AI Engine Compile Directory to `Work/<graph-source-file>.aiecompile_summary` |
+| **Unified host + PL + AIE** timeline | **UG1702** Using System Trace + **UG1702** `enable_system_timeline` + **`vitis-host-profile`** + **`vitis-pl-profile`** | Host trace ini, PL `device_trace` xclbin, AIE `aie_trace` + runtime alignment |
 | Missing **PL** activity on unified timeline | **`vitis-pl-profile`** + [UG1700 — Enabling Profile and Debug when Linking](https://docs.amd.com/r/en-US/ug1700-vitis-accelerated-data-center/Enabling-Profile-and-Debug-when-Linking) | PL monitors must exist in xclbin |
 | Missing **host** trace on unified timeline | **`vitis-host-profile`** + UG1702 *xrt.ini* | `native_xrt_trace` / `opencl_trace` as appropriate |
 | Edge / embedded AIE profiling | [UG1701 — Enabling Profiling in Your Application](https://docs.amd.com/r/en-US/ug1701-vitis-accelerated-embedded/Enabling-Profiling-in-Your-Application) | Platform limits; **`sw_emu`** not supported for new builds |
@@ -56,7 +57,7 @@ relevant** page for the question.
 
 ## Key pages (direct links)
 
-### UG1702 — Vitis Accelerated Flow Reference
+### UG1702 — Vitis Reference Guide
 
 - [xrt.ini File](https://docs.amd.com/r/en-US/ug1702-vitis-accelerated-reference/xrt.ini-File) — **`aie_profile`**, **`aie_trace`**, `[AIE_profile_settings]`, `[AIE_trace_settings]`, **`enable_system_timeline`**
 - [Working with the Analysis View (Vitis Analyzer)](https://docs.amd.com/r/en-US/ug1702-vitis-accelerated-reference/Working-with-the-Analysis-View-Vitis-Analyzer) — AIE trace and profile views
@@ -74,7 +75,11 @@ relevant** page for the question.
 - [Linking with the Vitis Integrated Flow](https://docs.amd.com/r/en-US/ug1701-vitis-accelerated-embedded/Linking-with-the-Vitis-Integrated-Flow) — Versal link output is `.xsa`; Zynq link output is `.xclbin`
 - [Packaging with Vitis and EDF](https://docs.amd.com/r/en-US/ug1701-vitis-accelerated-embedded/Packaging-with-Vitis-and-EDF) — `v++ -p` writes the xclbin from the fixed `.xsa` and `libadf.a`
 
-### UG1076 — AIE architecture and programming
+### UG1315 — Vitis Guidance Messaging
+
+- [UG1315 (guidance messages)](https://docs.amd.com/r/en-US/ug1315-vitis-guidance/) — the `AIE_STALL` and `AIE_MEMORY_STALLS` sections give the documented resolution for each AIE stall type
+
+### UG1076 — AI Engine Tools and Flows
 
 - Primary reference for **profile metric sets**, **event trace metrics**, **XRT flow**,
   **event trace routing**, and **troubleshooting** — obtain the current UG1076 PDF/HTML from
@@ -85,12 +90,3 @@ relevant** page for the question.
 - [XRT xrt.ini (in-tree pointer)](https://xilinx.github.io/XRT/master/html/xrt_ini.html) — defers to UG1702 for the full key list
 - [XRT profiling overview](https://xilinx.github.io/XRT/master/html/profiling.html) — XDP capture model
 
----
-
-## Companion skills (not user guides)
-
-| Topic | Skill |
-|-------|-------|
-| AIE counters / event trace (compile + runtime) | This skill — Workflow + `references/parameter_outline.md` |
-| PL `device_trace`, `debug_ip_layout`, `--profile.*` at link | **`vitis-pl-profile`** |
-| Host trace, H2D/D2H, host↔device pipelining | **`vitis-host-profile`** |

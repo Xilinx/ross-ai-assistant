@@ -1,0 +1,7 @@
+{
+	"mydomain.concat4": {
+		"inputs": 4,
+		"outputs": 1,
+		"custom_ops_patterns": {"post_frontend_mlir": ["custom_op_concat4/custom_concat4_match.pdll"]}
+	}
+}

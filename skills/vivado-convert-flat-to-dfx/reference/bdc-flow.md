@@ -24,122 +24,176 @@ automatically, and that conversion cannot be undone in place (UG909/UG947).
 
 ## Step-by-Step Conversion
 
-### 1. Group the target IP blocks into a hierarchy
+Commands below were checked on Vivado 2026.1 unless a message number from a
+later release is quoted.
 
-In the top-level block design, select the IP blocks that should be
-reconfigurable, then create a hierarchy:
+### 1. Make sure the RP is a BD hierarchy
+
+Only a hierarchical BD cell can become a container. Classify the selected cell
+first:
+
+| Selected cell | `TYPE` | `CONFIG.ACTIVE_SYNTH_BD` | Action |
+|---|---|---|---|
+| Plain hierarchy | `hier` | empty | Convert (section 2) |
+| Existing container | `hier` (2026.1) | non-empty | Do **not** convert again; go to section 3 |
+| Leaf IP or module reference (`xilinx.com:module_ref:*`) | `ip` | — | Group it first (below); converting it directly fails with `BD 41-1746 ... is not a hierarchical cell` |
+
+To group a leaf cell, or several cells, into a hierarchy, on the output copy
+and with the user's approval:
 
 ```tcl
-group_bd_cells <hierarchy_name> [get_bd_cells <cell1> <cell2> ...]
+group_bd_cells <hier_name> [get_bd_cells <cell1> <cell2> ...]
 ```
+
+If the user wants the RP path to stay the same as the original leaf cell,
+rename the leaf inside the new hierarchy first and give the hierarchy the
+original name. Report the final RP path. UG909 requires custom RTL inside a
+BDC RM to be a module reference or packaged IP, so module references are
+valid inside the new hierarchy.
 
 ### 2. Convert the hierarchy into a Block Design Container
 
-The top BD must be validated before `create_bd_design -cell` (otherwise
-`BD 41-1747`). On Versal, if the hierarchy has a NoC INI on its boundary, set
-the INI strategy first (see step 5) — with `auto`, `create_bd_design -cell`
-fails with `BD 41-2560` because the strategy cannot propagate into the child
-BD.
+Before `create_bd_design -cell`:
+
+- the top BD must be validated (`BD 41-1747 Current design is not validated`);
+  with several RPs, run `validate_bd_design` again before **each** conversion;
+- on Versal, if the hierarchy has a NoC INI on its boundary, set the INI
+  strategy first ([noc-conversion.md](noc-conversion.md) section 2); with
+  `auto`, `create_bd_design -cell` fails with `BD 41-2560`;
+- no BD named `<bdc_name>` may exist yet (`BD 5-874 A design with the name
+  ... already exists`).
+
+The container must be created in the **parent** of the hierarchy. For a
+hierarchy at the root, `<parent>` is `/`. For a nested hierarchy such as
+`/periph/slaves`, it is `/periph`; with the root instead,
+`replace_bd_cell` fails with `BD 41-83 objects are not on same level of
+design`.
 
 ```tcl
-validate_bd_design
-save_bd_design
-create_bd_design -cell [get_bd_cells <hierarchy_path>] <bdc_name>
-current_bd_design <top_bd>
+current_bd_design <top_bd>; current_bd_instance /; validate_bd_design; save_bd_design
+create_bd_design -cell [get_bd_cells <hier_path>] <bdc_name>
+current_bd_design <top_bd>; current_bd_instance <parent>
 set new_cell [create_bd_cell -type container -reference <bdc_name> <bdc_name>_temp]
-replace_bd_cell [get_bd_cells <hierarchy_path>] $new_cell
-delete_bd_objs [get_bd_cells <hierarchy_path>]
-set_property name <bdc_name> $new_cell
+replace_bd_cell [get_bd_cells <hier_path>] $new_cell
+delete_bd_objs [get_bd_cells <hier_path>]
+set_property name <hier_name> $new_cell
+current_bd_instance /
 ```
 
-Chain these as one semicolon-separated `vivado_execute` call for MCP
-execution. Vivado creates a new child `.bd` source (e.g. `<bdc_name>.bd`) and
-replaces the flat hierarchy in the top canvas with a BDC cell instance.
+Chain these as one semicolon-separated `vivado_execute` call. Vivado creates a
+child source `<bdc_name>.bd` and replaces the hierarchy in the top BD with a
+container cell. Finish with `current_bd_instance /`: if the BD is left scoped
+to a sub-instance, `validate_bd_design` fails with `BD 5-275 ... cannot be run
+directly on a scoped block diagram`.
+
+**After a failed conversion**, `create_bd_design -cell` may already have
+created `<bdc_name>.bd` (and temporary `bd_<hash>` designs) and made it the
+current BD. A retry with the same name then fails with `BD 5-874`. Clean up
+before fixing the cause and retrying once:
+
+```tcl
+set f [get_files -quiet <bdc_name>.bd]
+if {[llength [get_bd_designs -quiet <bdc_name>]]} { close_bd_design [get_bd_designs <bdc_name>] }
+if {[llength $f]} { remove_files $f; file delete -force [file dirname $f] }
+current_bd_design <top_bd>; current_bd_instance /
+```
+
+Check that `<hier_path>` still exists unchanged in the top BD before
+retrying. This applies to `BD 41-83`, `BD 41-2560`, `BD 41-2614` and any other
+failure after `create_bd_design -cell`.
 
 ### 3. Enable DFX on the container
 
-In the BDC's configuration, enable **Freeze the boundary of this container**
-as well as DFX. The frozen boundary keeps ports, interfaces, widths, and
-parameters consistent across variants. Validate and save the block design
-after conversion. Do not guess a Tcl property name for the freeze setting;
-use the BDC configuration UI or a release-verified API.
-
 ```tcl
-set_property CONFIG.ENABLE_DFX {true} [get_bd_cells <bdc_name>]
+set_property -dict [list CONFIG.ENABLE_DFX {true} CONFIG.LOCK_PROPAGATE {true}] [get_bd_cells <rp_path>]
 ```
 
-This must run **after** `PR_FLOW` is enabled on the project, as described in
-the skill's input-preservation/conversion step.
-The tool now recognizes the BDC as a reconfigurable partition and will
-generate the appropriate images/constraints for it during implementation.
+`CONFIG.LOCK_PROPAGATE` is the GUI option **Freeze the boundary of this
+container** (UG947 `enable_dfx_bdc.tcl`). UG909: it locks the RP boundary and
+reduces the chance of RM out-of-context runs becoming out of date. Both
+properties must be set **after** `PR_FLOW` is set on the project.
 
-In Vivado 2026.1 a container cell reports `TYPE hier`, like a plain
-hierarchy. Identify containers by a non-empty `CONFIG.ACTIVE_SYNTH_BD`.
+Recognize a container by a non-empty `CONFIG.ACTIVE_SYNTH_BD`; its `TYPE` is
+`hier`, like a plain hierarchy.
 
-The partition definition and RM for a DFX-enabled BDC are created by Vivado
-only when the top BD's output products are generated
-(`generate_target all [get_files <top_bd>.bd]`; INFO `Project 1-1718`/
-`1-1719`). Run that before `create_pr_configuration`, and use the generated
-names (e.g. partition `design_1_<bdc_cell>`, RM `<bdc_name>_inst_0`) with the
-RP cell path under the wrapper instance (e.g. `design_1_i/<bdc_cell>`).
-Generating output products does not launch runs.
+Expected messages after `CONFIG.ENABLE_DFX`:
 
-**Versal hierarchy constraint:** if NoC or SmartConnect IP is to be
-dynamically reconfigured, use IP Integrator and BDCs. Do not put a block
-design inside an RTL-instantiated partition definition; UG909 documents that
-combination as unsupported.
+| Message | Meaning | Action |
+|---|---|---|
+| `INFO BD 41-2642` apertures inferred automatically | Vivado chose coarse apertures | Set manual apertures (section 4) |
+| `WARNING BD 41-2914` no manual apertures set | — | Set manual apertures (section 4) |
+| `WARNING BD 41-4000` segment size differs from the assigned range | An aperture or assignment does not match a segment of the flat map | Compare with the segments recorded in section 4; correct the aperture to cover the whole segment, or report the difference |
+| `BD 41-2180` memory initialization reset | BRAM initialization in the container was reset when it was created | Report it; the user must restore the initialization file in the RM if needed |
+| `BD 41-4023` Versal CIPS without an EOS signal | No end-of-startup signal reaches the DFX logic | Report it; connecting EOS is a design decision for the user (UG909 "Access to End of Startup") |
 
-### 4. Preserve boundary apertures and validate BD connectivity
+### 4. Preserve the address map on the boundary
 
-Before converting the flat hierarchy, record the address base/range of every
-static-to-RP interface. Preserve those values on the corresponding BDC
-boundary; define an aperture for each boundary interface with the interface
-pin property `APERTURES` (`CONFIG.APERTURES` is read-only on a BDC pin,
-`BD 41-737`, and leaves `BD 41-2914` reported).
-Ensure each RM variant exposes compatible interfaces, then validate:
+The address window of each boundary interface is not stored on the hierarchy
+pins. It is in the **address segments of the masters** that reach the
+interface. Before conversion, record every segment whose slave is inside the
+hierarchy:
 
 ```tcl
-set_property APERTURES {{<base> <range>}} [get_bd_intf_pins /<bdc>/<intf>]
+foreach sp [get_bd_addr_spaces] { foreach s [get_bd_addr_segs -quiet -of_objects $sp] {
+  set slv [get_bd_addr_segs -quiet -of_objects $s]
+  if {[string match "<hier_path>/*" $slv]} { puts "$s OFFSET=[get_property OFFSET $s] RANGE=[get_property RANGE $s] SLAVE=$slv" } } }
+```
+
+Map each slave to the boundary interface that leads to it (follow the
+interface net from the slave interface up to the hierarchy pin). For each
+boundary interface, the aperture is every recorded segment behind it, as
+`{<offset> <range>}` pairs. After `CONFIG.ENABLE_DFX`:
+
+```tcl
+set_property APERTURES {{0x4000_0000 64K}} [get_bd_intf_pins <rp_path>/S_AXI]
 validate_bd_design
 ```
 
-Require no address-aperture overlap and no unintended address-map changes.
-Report any required but unsupported address/interface conversion rather than
-silently changing the flat design's map.
+Use the pin property `APERTURES`: `CONFIG.APERTURES` is read-only on a
+container pin (`BD 41-737`) and leaves `BD 41-2914`. Then read the segments
+again and compare. Require identical offsets and ranges and no overlap. Report
+any interface whose window cannot be preserved; do not change the flat
+design's map to make validation pass.
 
-### 5. NoC-connected RMs (Versal)
+### 5. Generate, wrapper and configuration
 
-For every NoC path from a static NMU to an NSU in an RP:
+Vivado creates the partition definition and the RM of a DFX container only
+when the top BD's output products are generated (`Project 1-1718`/`1-1719`;
+no run is launched). It also creates the run objects
+`<rm>_synth_1`/`<rm>_impl_1`; do not launch them.
 
-1. Split the path at the RP boundary with a NoC INI. For the single-load
-	strategy, keep the static NMU as the sole owner of the path. In Vivado
-	2026.1 this is `CONFIG.INI_STRATEGY load` (UG909 "INI Ownership
-	Concept": static NMU => Single Load, driver owns the path), set on both
-	ends of the boundary INI **before** the BDC conversion:
+```tcl
+generate_target all [get_files <top_bd>.bd]
+get_partition_defs; get_reconfig_modules
+```
 
-	```tcl
-	set_property CONFIG.INI_STRATEGY load [get_bd_intf_pins {<static_noc>/M00_INI <hier>/<rp_noc>/S00_INI}]
-	```
-2. Export each boundary endpoint once and expose matching virtual NoC
-	interface names in static and RM designs.
-3. Rewrite the NoC connection XDC to terminate at the virtual interface, and
-	place RM-side NoC constraints in the RM XDC with `USED_IN synthesis_pre`
-	and RM scoping.
-4. For multiple RPs, preserve static ownership and avoid duplicate endpoint
-	export/path ownership.
-5. Run `validate_noc` and `report_noc`; inspect the ownership table and check
-	that BD 41-2477, 41-2479, 41-2480, and 41-2577 are absent. `validate_noc`
-	needs generated output products and `report_noc` needs an open design;
-	before that, `validate_bd_design` runs the NoC compiler and reports these
-	DRCs. Also resolve `BD 41-2914` (no manual aperture on a DFX container
-	interface) by setting apertures equal to the flat design's address
-	base/range.
+Generated names (2026.1): partition `<top_bd>_<rp_path with / as __>` (for
+example `design_1_rp1`, or `top_bd_periph__slaves` for `/periph/slaves`), and
+RM `<bdc_name>_inst_0`.
 
-NoC interface and strategy properties vary by Vivado release. Use the
-installed release's IP Integrator API/UI and inspect the actual interfaces;
-do not guess property names. If validation cannot establish a single owner,
-matching static/RM interface names, or clean DRCs, stop and document the
-remaining work.
+`create_pr_configuration` needs a top module that instantiates the BD. If
+`sources_1` has no top (for example a project rebuilt from BD Tcl), it fails
+with `filemgmt 20-730` and `Vivado 12-4899 Partition Cell ... is not instance
+of ...`. Create and set the wrapper first:
+
+```tcl
+make_wrapper -files [get_files <top_bd>.bd] -top -import
+set_property top <top_bd>_wrapper [current_fileset]
+create_pr_configuration -name config_1 -partitions [list <top_bd>_i/<rp_path_without_leading_slash>:<bdc_name>_inst_0]
+```
+
+The partition cell path is under the wrapper instance (`<top_bd>_i/...`).
+
+**Versal hierarchy constraint:** if NoC or SmartConnect IP is to be
+dynamically reconfigured, use IP Integrator and BDCs. Do not put a block
+design inside an RTL partition definition; UG909 documents that combination
+as unsupported.
+
+### 6. NoC-connected RMs (Versal)
+
+See [noc-conversion.md](noc-conversion.md): INI strategy per path, apertures
+and validation.
+
 
 ## Common Failure: Referencing an Instance That Doesn't Exist
 

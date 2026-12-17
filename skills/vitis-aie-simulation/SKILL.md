@@ -1,23 +1,25 @@
 ---
 name: vitis-aie-simulation
 description: >
-  Runs aiesimulator on an already-compiled AIE (AI Engine) hw build (Work
-  directory): gathers and checks inputs, launches aiesimulator, compares
-  against golden files, and reports the outcome.
-  Simulation only; it does not compile the graph.
-  Use when the user wants to simulate a compiled AIE graph in a Vitis/Versal flow.
+  Runs the AI Engine simulator (aiesimulator) on an already-compiled AIE (AI Engine)
+  hw build (Work directory); it does not compile the graph. Use when the user wants
+  to run aiesimulator on a compiled AIE graph, or compare its outputs against golden
+  files. Not for x86simulator, hardware emulation (use vitis-hardware-emulation) or
+  VSS simulation (use vitis-vss-simulation).
 license: MIT
 metadata:
   stage: beta
-  version: "1.2.0"
+  version: "1.2.3"
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 # vitis-aie-simulation
 
-You are the **top-level coordinator** for running aiesimulation on an
-**already-compiled** AIE design (an existing `hw`-target `Work` directory). You
-orchestrate the bundled stages under `references/` in the order of the flow table
-below; you do not re-implement the input-check or launch logic yourself.
+This skill runs `aiesimulator` only, on an existing `hw`-target `Work` directory; it never
+compiles. Follow the bundled stages under `references/` in the order of the Flow table.
 
 > ## 📌 READ FIRST — always in effect
 > **Before doing anything, read [references/rules.md](references/rules.md).** Its

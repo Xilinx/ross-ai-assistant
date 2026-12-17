@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "SKILL.md"
 EVALS = ROOT / "evals" / "evals.json"
 CROSS_MODEL_RESULTS = ROOT / "evals" / "cross-model-results.json"
+HEADLESS_REFERENCE = ROOT / "references" / "headless-waveform.md"
+VALUE_QUERY_HEADING = "Value queries also work without a viewer:"
 NAME_RE = re.compile(r"^[a-z0-9-]{1,64}$")
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 REQUIRED_IDS = {
@@ -185,6 +187,38 @@ def validate_backend_ids(errors: list[str]) -> None:
         error(errors, "references: missing canonical simulator IDs: " + ", ".join(missing))
 
 
+def validate_headless_value_queries(errors: list[str]) -> None:
+    # xsim report_objects lists names and types only, so the value-query
+    # example must use report_values and must never use report_objects.
+    if not HEADLESS_REFERENCE.is_file():
+        error(errors, "references/headless-waveform.md: file is missing")
+        return
+    text = HEADLESS_REFERENCE.read_text(encoding="utf-8")
+    _, marker, section = text.partition(VALUE_QUERY_HEADING)
+    if not marker:
+        error(errors, "references/headless-waveform.md: value-query section is missing")
+        return
+    section = section.split("\n## ", 1)[0]
+    blocks = re.findall(r"```tcl\n(.*?)```", section, re.DOTALL)
+    commands = {
+        words[0]
+        for block in blocks
+        for words in (line.split() for line in block.splitlines())
+        if words
+    }
+    if "report_values" not in commands:
+        error(
+            errors,
+            "references/headless-waveform.md: value-query example must use 'report_values <scope>/*'",
+        )
+    if "report_objects" in commands:
+        error(
+            errors,
+            "references/headless-waveform.md: 'report_objects' is not a value query; "
+            "use 'report_values <scope>/*'",
+        )
+
+
 def validate_cross_model_results(errors: list[str]) -> None:
     try:
         data = json.loads(CROSS_MODEL_RESULTS.read_text(encoding="utf-8"))
@@ -234,6 +268,7 @@ def main() -> int:
     errors: list[str] = []
     validate_skill(errors)
     validate_backend_ids(errors)
+    validate_headless_value_queries(errors)
     # The evals/ folder is development-only and not part of the distributed skill.
     has_evals = EVALS.parent.is_dir()
     if has_evals:

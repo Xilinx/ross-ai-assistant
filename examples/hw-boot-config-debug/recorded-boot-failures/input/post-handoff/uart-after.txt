@@ -1,0 +1,2 @@
+UART capture on the same console port after the last PLM line, for 5 minutes.
+No further characters arrived. No ARM Trusted Firmware, U-Boot or Linux output.

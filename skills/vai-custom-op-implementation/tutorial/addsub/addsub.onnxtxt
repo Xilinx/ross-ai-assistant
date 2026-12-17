@@ -1,0 +1,10 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+<
+    ir_version: 7,
+    opset_import: ["" : 13]
+>
+test(float[2, 64] x, float[2, 64] y) => (float[2, 64] sum, float[2, 64] diff) {
+    sum = Add(x, y)
+    diff = Sub(x, y)
+}

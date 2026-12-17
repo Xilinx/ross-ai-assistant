@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT
 
 The Vitis embedded software lifecycle in one skill — create an embedded
 hardware platform from an XSA, create a standalone/FreeRTOS/Linux application on it, and
-package a bootable image (BOOT.BIN / PDI via Bootgen). In-IDE via the Vitis Python API
-(`runVitisPython`) or headless via `vitis -s`; create-only by default, build/package on request.
+package a bootable image (BOOT.BIN / PDI via Bootgen). Headless by default: the Vitis Python API runs
+through `vitis -s` from any shell, agent or CI job, on Linux or Windows. The Vitis IDE is optional.
+Create-only by default, build/package on request.
 
 ## Tested clients and models
 

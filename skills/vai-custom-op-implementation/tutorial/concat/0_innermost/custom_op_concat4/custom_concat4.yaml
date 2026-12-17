@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 ---
 # Config for the concat4 (mydomain.concat4) custom op.
 # 4 inputs A,B,C,D that share the same [ROWS_OUT, INNER] shape -> 1 output that

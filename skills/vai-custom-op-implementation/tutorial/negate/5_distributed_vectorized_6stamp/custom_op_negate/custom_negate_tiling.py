@@ -1,151 +1,173 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import math
 from pathlib import Path
 
 import tensor_expr
 
-NUM_STAMPS = 6
 
-
-# The flat input [N] is split into NUM_STAMPS contiguous DDR slices, one per
-# stamp. Each core processes a fixed [tileSize] segment, so one pass over a
-# stamp's array consumes COLS*ROWS*tileSize elements; a stamp slice larger than
-# that is streamed through in ITERS temporal iterations rather than being staged
-# whole in L2.
+# DDR is viewed as [stamp, rotation, core_col, core_row, tile]; each L2 rotation is broadcast down the core columns.
 def getTiling(
     opInterface: tensor_expr.OperatorInfo, tiling: tensor_expr.AieConfig
 ) -> None:
-    assert len(tiling) >= NUM_STAMPS, f"Expected {NUM_STAMPS} stamps"
-
-    # Unpack the op interface: negate is a unary op (one input, one output).
     ifm, ofm = opInterface
 
+    assert ifm.getPaddedShape() == ofm.getPaddedShape(), "Operand/result mismatch"
+
+    # Overlay geometry: all stamps have the same core grid.
+    n_stamps = len(tiling)
+    n_rows = tiling[0][0].aie_core_rows
+    n_cols = tiling[0][0].aie_core_cols
+    n_cores = n_rows * n_cols
     assert (
-        ifm.getPaddedShape() == ofm.getPaddedShape()
-    ), "ifm/ofm padded shape inconsistent"
+        n_rows & (n_rows - 1) == 0
+    ), "The kernel finds its row tile with & (n_rows - 1)"
 
-    # IMPORTANT: the tile size must be a multiple of the vector size used in the
-    # kernel implementation, so that each core's starting address is aligned.
-    # Here the kernel uses a vector size of 16 (see negate_vec_size).
-    tileSize = 0x0800
-
-    num_elements = math.prod(ifm.getPaddedShape())
+    elem_bytes = tensor_expr.getOperandTypeSize(ifm.getDType())
+    assert elem_bytes == 2, "The kernel negates bfloat16 vectors"
     assert (
-        num_elements % NUM_STAMPS == 0
-    ), f"Number of elements must be divisible by {NUM_STAMPS}"
-    num_elements_per_stamp = num_elements // NUM_STAMPS
+        tensor_expr.getOperandTypeSize(ofm.getDType()) == elem_bytes
+    ), "IFM/OFM type mismatch"
 
-    dtype = ifm.getDType()
+    # Every core of every stamp gets the same share of the elements.
+    size = math.prod(ifm.getPaddedShape())
+    per_stamp = size // n_stamps
+    per_core = per_stamp // n_cores
+    assert (
+        per_core * n_cores * n_stamps == size
+    ), f"{size} elements do not divide over {n_stamps} stamps x {n_cores} cores"
 
-    # Each stamp reads/writes its own contiguous DDR slice.
-    ifm_stamp_tiled = (
-        ifm.getTensorVar()
-        .Reshape([NUM_STAMPS, num_elements_per_stamp])
-        .TileTo(index=0, numTiles=NUM_STAMPS)
-    )
-    ofm_stamp_tiled = (
-        ofm.getTensorVar()
-        .Reshape([NUM_STAMPS, num_elements_per_stamp])
-        .TileTo(index=0, numTiles=NUM_STAMPS)
-    )
+    # Tiles are whole 32-lane (64 B) vectors, at least 8 of them (the kernel loop is declared to run >= 8 times).
+    VEC = 32
+    MIN_TILE = 8 * VEC
+    L1_BANK_BYTES = 0x4000
+    L2_BUDGET_BYTES = 0x40000  # per L2 buffer, ping + pong
+    # The op is DDR bound: ~16 small L2 rotations per stamp keep the DMA pipeline fill and drain short (measured).
+    TARGET_ROTATIONS = 16
+    ALIGN = 64  # AIE2PS buffer address alignment (77-6653)
 
-    for stamp_idx in range(NUM_STAMPS):
-        stamp = tiling[stamp_idx][0]
-        ROWS = stamp.aie_core_rows
-        COLS = stamp.aie_core_cols
+    def align_up(nbytes: int) -> int:
+        return -(-nbytes // ALIGN) * ALIGN
 
-        # One pass over this stamp's array consumes a full
-        # [COLS, ROWS, tileSize] tile; its slice is streamed through in ITERS
-        # such tiles.
-        L2_full_tile_size = tileSize * ROWS * COLS
-        assert num_elements_per_stamp % L2_full_tile_size == 0, (
-            f"Per-stamp size {num_elements_per_stamp} must be a multiple of "
-            f"{L2_full_tile_size}"
+    def fits(tile_size: int) -> bool:
+        tile_bytes = tile_size * elem_bytes
+        return (
+            2 * align_up(n_rows * tile_bytes) <= L1_BANK_BYTES
+            and 2 * align_up(tile_bytes) <= L1_BANK_BYTES
+            and 2 * align_up(n_cores * tile_bytes) <= L2_BUDGET_BYTES
         )
-        ITERS = num_elements_per_stamp // L2_full_tile_size
 
-        # Byte size of one L2 tile, i.e. the gap between ping and pong slots.
-        L2_tile_bytes = L2_full_tile_size * tensor_expr.getOperandTypeSize(dtype)
+    # Largest tile up to per_core / TARGET_ROTATIONS that divides the per-core share and fits L1/L2.
+    upper = max(MIN_TILE, per_core // TARGET_ROTATIONS)
+    candidates = [
+        t
+        for t in range(MIN_TILE, min(upper, per_core) + 1, VEC)
+        if per_core % t == 0 and fits(t)
+    ]
+    assert candidates, f"No tile size for {per_core} elements per core"
+    tile_size = max(candidates)
+    rotations = per_core // tile_size
+    tile_bytes = tile_size * elem_bytes
+    l2_bytes = align_up(n_cores * tile_bytes)  # ping-to-pong stride
 
-        # Channels for each memory-hierarchy hop.
-        l3_l2 = stamp.get_l3_to_l2_channels()
-        l2_l1 = stamp.get_l2_to_l1_channels(broadcast=tensor_expr.broadcast_on.COLUMNS)
-        l1_l2 = stamp.get_l1_to_l2_channels()
-        l2_l3 = stamp.get_l2_to_l3_channels()
+    # L2 memtiles (stamp-relative): IFM at the column broadcast (1), OFM next to its L2->DDR channels (2).
+    ifm_memtile, ofm_memtile = 1, 2
 
-        # L2 buffers: one [COLS, ROWS, tileSize] tile each, in its own
-        # memtile. Two Locations per buffer means the memtile ping-pongs
-        # between them across the ITERS rotations.
-        ifm_mem_var = tensor_expr.TensorVar.make(
+    # A memtile DMA channel reaches its own memtile and its neighbours (tile_col is stamp-relative).
+    def reaching(channels, memtile: int) -> list:
+        reach = [ch for ch in channels if abs(ch.mem_tile_port.tile_col - memtile) <= 1]
+        return sorted(reach, key=lambda ch: abs(ch.mem_tile_port.tile_col - memtile))
+
+    # DDR views: this stamp's slice as [rotation, core_col, core_row, tile].
+    def stamp_slice(operand, stamp_idx: int) -> tensor_expr.TensorExpr:
+        ddr = operand.getTensorVar().Reshape(
+            [n_stamps, rotations, n_cols, n_rows, tile_size]
+        )
+        return ddr[stamp_idx]
+
+    # Ping/pong buffers: L2 back to back in a memtile, L1 back to back from the start of a bank; pongs 64 B aligned.
+    def l2_buffer(memtile: int, operand) -> tensor_expr.TensorVar:
+        buf = tensor_expr.TensorVar.make(
             locations=[
-                tensor_expr.Location(0, 0, 0x0),
-                tensor_expr.Location(0, 0, L2_tile_bytes),  # in bytes
+                tensor_expr.Location(memtile, 0, 0),
+                tensor_expr.Location(memtile, 0, l2_bytes),
             ],
-            shape=[COLS, ROWS, tileSize],
-            type=dtype,
+            shape=[n_cols, n_rows, tile_size],
+            type=operand.getDType(),
         )
-        ofm_mem_var = tensor_expr.TensorVar.make(
-            locations=[
-                tensor_expr.Location(1, 0, 0x0),
-                tensor_expr.Location(1, 0, L2_tile_bytes),  # in bytes
+        buf.setTemporalIterations(rotations)
+        return buf
+
+    def l1_buffer(bank: int, nb_tiles: int, operand) -> tensor_expr.TensorVar:
+        base = bank * L1_BANK_BYTES
+        return tensor_expr.TensorVar.make(
+            [
+                tensor_expr.Location(base),
+                tensor_expr.Location(base + align_up(nb_tiles * tile_bytes)),
             ],
-            shape=[COLS, ROWS, tileSize],
-            type=ofm.getDType(),
+            [nb_tiles * tile_size],
+            operand.getDType(),
         )
 
-        # Both L2 buffers are refilled/drained once per iteration. This
-        # rotation count MUST match the kernel-call count below, otherwise the
-        # DMA dependency graph deadlocks.
-        ifm_mem_var.setTemporalIterations(ITERS)
-        ofm_mem_var.setTemporalIterations(ITERS)
+    for stamp_idx in range(n_stamps):
+        phase = tiling[stamp_idx][0]
 
-        # L3 -> L2: cut this stamp's DDR slice into full-array tiles; each
-        # temporal iteration transfers one tile into the memtile
-        stamp.set_l3_to_l2_transfer(
-            l3_l2[0],
-            ifm_stamp_tiled[stamp_idx].TileBy(index=1, tileLen=L2_full_tile_size),
-            ifm_mem_var.Reshape([L2_full_tile_size]),
-        )
+        ifm_l2 = l2_buffer(ifm_memtile, ifm)
+        ofm_l2 = l2_buffer(ofm_memtile, ofm)
 
-        # L2 -> L1: each column reads its [ROWS, tileSize] chunk,
-        # broadcast to its ROWS cores. The kernel offsets internally by
-        # row*tileSize, so each core gets the full column chunk.
-        ifm_mk_var = tensor_expr.TensorVar.make(
-            [ROWS, tileSize], dtype, tensor_expr.BufferingStrategy.DoubleBuffered
-        )
-        ifm_per_col = ifm_mem_var.TileTo(index=0, numTiles=COLS)
-        for col, channel in enumerate(l2_l1):
-            stamp.set_l2_to_l1_transfer(channel, ifm_per_col[col], [ifm_mk_var] * ROWS)
+        # L1: the column's n_rows IFM tiles (bank A, each core uses its row's), the core's OFM tile (bank B).
+        ifm_l1 = l1_buffer(0, n_rows, ifm)
+        ofm_l1 = l1_buffer(1, 1, ofm)
 
-        # kernel: negate this core's [tileSize] segment into a [tileSize]
-        # tile, once per temporal iteration.
-        ofm_mk_var = tensor_expr.TensorVar.make(
-            [tileSize], ofm.getDType(), tensor_expr.BufferingStrategy.DoubleBuffered
-        )
-        stamp.set_kernel_arguments([ifm_mk_var, ofm_mk_var])
-        stamp.set_kernel_function_name("negate_kernel")
-        stamp.set_kernel_impl(Path("custom_negate.cpp"))
-        stamp.set_kernel_params([tileSize])
-        stamp.set_kernel_nb_calls(ITERS)
+        # DDR -> L2: one channel per core column, each moving its column block (6 channels measured slower).
+        ifm_ddr = stamp_slice(ifm, stamp_idx)
+        in_channels = reaching(phase.get_l3_to_l2_channels(), ifm_memtile)[:n_cols]
+        assert (
+            len(in_channels) == n_cols
+        ), f"{n_cols} DDR->L2 channels must reach memtile {ifm_memtile}"
+        for col, channel in enumerate(in_channels):
+            phase.set_l3_to_l2_transfer(
+                channel, ifm_ddr.Slice(1, col, 1), ifm_l2.Slice(0, col, 1)
+            )
 
-        # L1 -> L2 gather: each core drains its [tileSize] result into its
-        # own (col, row) slot of the L2 tile.
-        ofm_per_core = ofm_mem_var.Reshape([COLS * ROWS, tileSize]).TileTo(
-            index=0, numTiles=COLS * ROWS
-        )
-        for col, col_channel in enumerate(l1_l2):
-            l1_src: list[tensor_expr.TensorExpr] = []
-            l2_dst: list[tensor_expr.TensorExpr] = []
-            for row in range(ROWS):
-                l1_src += [ofm_mk_var]
-                l2_dst.append(ofm_per_core[col * ROWS + row])
-            stamp.set_l1_to_l2_transfer(col_channel, l1_src, l2_dst)
+        # L2 -> L1: column c gets block c, broadcast to the cores of the column.
+        for channel in phase.get_l2_to_l1_channels(
+            broadcast=tensor_expr.broadcast_on.COLUMNS
+        ):
+            col = channel.core_tile_ports[0].tile_col
+            phase.set_l2_to_l1_transfer(channel, ifm_l2[col], ifm_l1)
 
-        # L2 -> L3: send the full L2 tile and store it into this stamp's
-        # DDR slice, tiled the same way: one tile per temporal iteration.
-        stamp.set_l2_to_l3_transfer(
-            l2_l3[0],
-            ofm_mem_var.Reshape([L2_full_tile_size]),
-            ofm_stamp_tiled[stamp_idx].TileBy(index=1, tileLen=L2_full_tile_size),
+        # Kernel: tile size, then how many row tiles share the IFM L1 buffer.
+        phase.set_kernel_arguments([ifm_l1, ofm_l1])
+        phase.set_kernel_function_name("custom_negate_kernel")
+        phase.set_kernel_impl(Path("custom_negate.cpp"))
+        phase.set_kernel_params([tile_size, n_rows])
+        phase.set_kernel_nb_calls(rotations)
+
+        # L1 -> L2: core (col, row) writes its tile into L2 [col, row].
+        ofm_per_core = ofm_l2.SpatialDistribute2D(
+            dimA=0, dimB=1, tileACount=n_cols, tileBCount=n_rows
         )
+        for channel in phase.get_l1_to_l2_channels():
+            ports = channel.core_tile_ports
+            phase.set_l1_to_l2_transfer(
+                channel,
+                [ofm_l1] * len(ports),
+                [ofm_per_core[p.tile_col][p.tile_row] for p in ports],
+            )
+
+        # L2 -> DDR: every channel reaching the OFM memtile drains an equal run of core columns.
+        ofm_ddr = stamp_slice(ofm, stamp_idx)
+        out_channels = reaching(phase.get_l2_to_l3_channels(), ofm_memtile)
+        cols_per_channel = n_cols // len(out_channels)
+        assert (
+            cols_per_channel * len(out_channels) == n_cols
+        ), "Core columns do not divide over the L2->DDR channels"
+        for i, channel in enumerate(out_channels):
+            first = i * cols_per_channel
+            phase.set_l2_to_l3_transfer(
+                channel,
+                ofm_l2.Slice(0, first, cols_per_channel),
+                ofm_ddr.Slice(1, first, cols_per_channel),
+            )

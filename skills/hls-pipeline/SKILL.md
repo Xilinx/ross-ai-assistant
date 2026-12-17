@@ -2,10 +2,11 @@
 name: hls-pipeline
 description: 'Guide users on how to apply pipeline pragma in C/C++ regions, analyze region validity for pipelining, and configure II, rewind, and style options'
 license: MIT
+compatibility: Requires Vitis 2026.1+.
 metadata:
   stage: beta
   author: "Sheng Wang"
-  version: "1.0.1"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -56,28 +57,28 @@ Strictly follow our rules and provide clear, practical guidance.
 
 **1. Function Pipeline Feasibility**
    Function pipeline is valid when ALL of the following conditions are met:
-   - **1.1** The function is called more than once in one parallel region.
+   - **1.1** (Recommendation) The function is called more than once in one parallel region. Pipelining a once-called function gives no overlap benefit.
    - **1.2** All loops under the current pipelined function must be fully unrollable.
-     - **Note**: For detailed analysis of whether a loop can be fully unrolled, refer to the `hls-loop-unrollable` skill.
+     - **Note**: A loop is *unrollable* (can be fully unrolled) when its trip count is a constant at compile time, including a value that becomes constant after compiler optimization (constant propagation, inlining). For example, `for (i = 0; i < 8; i++)`, `int n = 8; for (i = 0; i < n; i++)`, and a loop bounded by a function argument that every call passes as a constant are all unrollable. A trip count that depends on a run-time value (a top-level port or argument, or data read at run time) is not.
+     - **Note**: A `loop_flatten` pragma on a sub-loop is redundant: HLS fully unrolls the sub-loop and removes the pragma.
    - **1.3** There must be NO conflicting pragmas under the function:
      - No function dataflow pragma
      - No loop dataflow pragma
-     - No loop flatten pragma
-     - No partial unroll loop pragma
      - No loop unroll off pragma
-     - No loop pipeline pragma
+     - No partial unroll loop pragma (HLS converts it to a complete unroll with a warning)
+     - No loop pipeline pragma (HLS ignores it with a warning)
 
 **2. Loop Pipeline Feasibility**
    Loop pipeline is valid when ALL of the following conditions are met:
    - **2.1** All sub-loops under the pipelined loop must be fully unrollable.
-     - **Note**: For detailed analysis of whether a loop can be fully unrolled, refer to the `hls-loop-unrollable` skill.
+     - **Note**: *Unrollable* has the same meaning as in rule 1.2: the loop trip count is a constant at compile time, after compiler optimization.
+     - **Note**: A `loop_flatten` pragma on a sub-loop is redundant: HLS fully unrolls the sub-loop and removes the pragma.
    - **2.2** There must be NO conflicting pragmas under the pipelined loop:
      - No function dataflow pragma
      - No loop dataflow pragma
-     - No loop flatten pragma
-     - No partial loop unroll pragma
      - No loop unroll off pragma
-     - No nested loop pipeline pragma
+     - No partial loop unroll pragma (HLS converts it to a complete unroll with a warning)
+     - No nested loop pipeline pragma (HLS ignores it with a warning)
 
 ---
 
@@ -141,17 +142,17 @@ Only use `rewind=true` or `rewind=false` when you have verified that the forced 
 
 **Validity Rules:**
 - **ONLY valid for loop pipeline** (NOT for function pipeline)
-- Creates error if applied to function pipeline
+- If applied to a function pipeline, HLS warns and ignores the option
 
 **When Rewind Helps (background — this is what auto rewind detects for you):**
 
-Rewind is beneficial when the pipelined loop runs more than once consecutively. This occurs when ANY of these structural signatures holds:
+Rewind is beneficial only when successive executions of the loop can overlap: the loop is the outermost construct of the top function, or of a dataflow region that runs repeatedly. Back-to-back runs that execute sequentially (e.g. a non-dataflow top calling the same function twice, or a plain outer loop around the pipelined loop) do not overlap, so rewind gives no benefit there. This occurs when ANY of these structural signatures holds:
 
-- **R1 — Loop inside a function called multiple times in one parallel region.** The loop's enclosing function is called more than once in the same parallel region (e.g. two `func()` calls, or a function called inside an outer loop). Each call re-runs the loop, so consecutive executions occur.
-- **R2 — Loop nested under an outer repeating loop.** The pipelined loop (directly, or indirectly through function calls) sits under an outer `for`/`while` loop that iterates more than once — including an outer loop carrying `#pragma HLS dataflow`.
+- **R1 — Loop is the outermost construct of the top function** (one loop or a perfect loop nest). Successive kernel calls overlap.
+- **R2 — Loop under an outer repeating loop that carries `#pragma HLS dataflow`.** The pipelined loop (directly, or indirectly through function calls) is part of the dataflow region inside an outer `for`/`while` loop that iterates more than once.
 - **R3 — Loop under a dataflow region that is itself entered repeatedly.** The loop is part of a dataflow region that re-executes (e.g. the dataflow region is inside a repeating outer loop, or the top function is called repeatedly).
 
-If NONE of R1–R3 hold, the loop runs exactly once per kernel invocation and rewind has no benefit. In all of these cases — whether rewind would help or not — auto rewind makes the right call, so you still simply omit the option.
+If none of R1–R3 hold, rewind has no benefit. In all of these cases — whether rewind would help or not — auto rewind makes the right call, so you still simply omit the option.
 
 Worked example:
 ```cpp
@@ -164,7 +165,7 @@ void top(...) {
     }
 }
 ```
-Loops A and B both benefit from rewind, but you should still write `#pragma HLS pipeline II=1` (no `rewind`) and let auto rewind apply it — the tool detects the consecutive execution for you.
+Loops A and B both benefit from rewind, but you should still write `#pragma HLS pipeline II=1` (no `rewind`) and let auto rewind apply it — the tool detects the overlapping executions for you.
 
 **Benefits (of rewinding, whether auto or explicit):**
 - Improves overall throughput and latency when the loop is executed repeatedly in immediate succession
@@ -178,15 +179,32 @@ Loops A and B both benefit from rewind, but you should still write `#pragma HLS 
 
 **Example - Recommended (auto rewind):**
 ```cpp
-void process_frames(data_t input[FRAMES][SIZE], int thresholds[FRAMES]) {
+// Dataflow process 1: scale one frame into a local buffer.
+static void scale_frame(data_t in[SIZE], int threshold, data_t buf[SIZE]) {
+    for (int i = 0; i < SIZE; i++) {
+        #pragma HLS pipeline II=1
+        buf[i] = process(in[i], threshold);
+    }
+}
+
+// Dataflow process 2: write one frame out. Its loop runs SIZE iterations per
+// call, and the call is repeated once per frame (FRAMES x SIZE in total), so
+// consecutive executions can overlap (R2/R3). No 'rewind' option needed — auto
+// rewind lets the tool reduce the delay between executions.
+static void store_frame(data_t buf[SIZE], data_t out[SIZE]) {
+    for (int i = 0; i < SIZE; i++) {
+        #pragma HLS pipeline II=1
+        out[i] = buf[i] < 0 ? (data_t)-buf[i] : buf[i];
+    }
+}
+
+void process_frames(data_t input[FRAMES][SIZE], data_t output[FRAMES][SIZE], int thresholds[FRAMES]) {
     for (int frame = 0; frame < FRAMES; frame++) {
+        // Canonical dataflow region: only variable declarations and function calls.
         #pragma HLS dataflow
-        // Inner loop runs FRAMES times consecutively. No 'rewind' option needed —
-        // auto rewind lets the tool reduce the delay between executions.
-        for (int i = 0; i < SIZE; i++) {
-            #pragma HLS pipeline II=1
-            output[i] = process(input[frame][i], threshold);
-        }
+        data_t buf[SIZE];
+        scale_frame(input[frame], thresholds[frame], buf);
+        store_frame(buf, output[frame]);
     }
 }
 ```
@@ -202,6 +220,8 @@ The style parameter controls how the pipeline handles stalls, and comes in three
 #pragma HLS pipeline style=<stp|flp|frp>
 ```
 
+**Blocking I/O.** An I/O access that can wait at runtime: an `hls::stream` read/write, an `ap_hs` or `ap_fifo` port, or an `m_axi` access that waits on the bus. All other I/O is non-blocking: local BRAM/`ap_memory`, registers, and `ap_none`/`ap_ack`/`ap_vld` ports. Whether a pipeline can stall, and so which style is safe or allowed, depends on this distinction.
+
 **The Three Styles:**
 
 **3a. style=stp (Stalled Pipeline)** — non-flushable style.
@@ -210,7 +230,7 @@ The style parameter controls how the pipeline handles stalls, and comes in three
 ```
 All stages are controlled by a single global stall signal. When any stage encounters a stall condition (e.g., waiting on a stream read, memory access, or backpressure), the entire pipeline freezes.
 
-**When `stp` is safe inside a dataflow region.** Being non-flushable, `stp` can deadlock a dataflow region — but only when a stage can actually stall at runtime. A stall only arises from a **blocking I/O access** (an `hls::stream` read/write, an `ap_hs`/`ap_fifo` port, or an `m_axi` access that can wait on the bus). If the pipelined region contains **NO blocking I/O access** — all its I/O is to non-blocking interfaces such as local BRAM/`ap_memory`, registers, or `ap_none`/`ap_ack`/`ap_vld` ports — then no stage can stall waiting on data, so `stp` cannot cause a dataflow deadlock and is a valid, preferred choice (lowest resource usage). Only when a blocking I/O access is present inside a dataflow region should you switch to `flp`/`frp` to keep the pipeline flushable.
+**When `stp` is safe inside a dataflow region.** Being non-flushable, `stp` can deadlock a dataflow region — but only when a stage can actually stall at runtime. A stall only arises from a **blocking I/O access**. If the pipelined region contains **NO blocking I/O access** — all its I/O is non-blocking — then no stage can stall waiting on data, so `stp` cannot cause a dataflow deadlock and is a valid, preferred choice (lowest resource usage). Only when a blocking I/O access is present inside a dataflow region should you switch to `flp`/`frp` to keep the pipeline flushable.
 
 **3b. style=flp (Flushable Pipeline)** — flushable; drains in-flight data while stalled.
 ```cpp
@@ -226,10 +246,8 @@ void filter(int in[N], hls::stream<int> &out) {
         // pipeline stalls waiting on the next 'in' read, avoiding deadlock
         // when downstream blocks on the stream in a dataflow region.
         #pragma HLS pipeline II=1 style=flp
-        int v = in[i]; // 'in' can be any port whose access may block at runtime,
-                       // e.g. an hls::stream read, an ap_fifo / ap_hs interface,
-                       // or an m_axi access waiting on the bus. When the data is
-                       // not yet available, the read stalls and holds up the pipeline.
+        int v = in[i]; // 'in' is a blocking I/O access: when the data is not yet
+                       // available, the read stalls and holds up the pipeline.
         .... // some other code before send data to 'out' stream
         out.write(v * 2);
     }
@@ -237,23 +255,24 @@ void filter(int in[N], hls::stream<int> &out) {
 ```
 With the default stalled pipeline (stp), a stall on the `in` read freezes all stages, so results already produced cannot be written to `out`. If the downstream consumer is blocked waiting on `out`, the dataflow region deadlocks. Using `style=flp` allows the in-flight stages to keep flushing data to `out`, breaking the deadlock.
 
-**3c. style=frp (Free Running Pipeline)** — flushable; never stalls, requires blocking I/O.
+**3c. style=frp (Free Running Pipeline)** — flushable; never stalls, intended for pipelines with blocking I/O.
 ```cpp
 #pragma HLS pipeline style=frp
 ```
-A free-running pipeline never stalls — it runs continuously on every clock cycle regardless of whether input data is available. If input data is not available, a bubble is generated, and the pipeline continues to run. It is similar to a flushable pipeline and can be used to avoid deadlock. It requires at least one blocking I/O (`hls::stream` or `ap_hs`).
+A free-running pipeline never stalls — it runs continuously on every clock cycle regardless of whether input data is available. If input data is not available, a bubble is generated, and the pipeline continues to run. It is similar to a flushable pipeline and can be used to avoid deadlock. It is intended for pipelines with blocking I/O. frp is a request, not a guarantee: the tool may ignore it, sometimes with only a warning and sometimes silently, and the loop is then pipelined without frp. For example, a loop that writes an `hls::stream` loses frp when that stream is a top-level port; the stream it writes must be an internal channel between DATAFLOW processes.
 
-**Prefer `frp` for loops with complicated control flow.** When the loop body contains complicated control flow — a conditional `continue` or a conditional `break` in the loop — the branch conditions typically cannot be simplified or combined. Under `stp`, this control logic fans out to the stall/enable signals of every stage register, creating a long, high-fanout control path with a large timing delay. Choose `style=frp` in this case: removing the global stall simplifies the pipeline control logic and reduces fanout, improving timing. (This requires at least one blocking I/O, `hls::stream` or `ap_hs`.)
+**Prefer `frp` for loops with complicated control flow.** When the loop body contains complicated control flow — a conditional `continue` or a conditional `break` in the loop — the branch conditions typically cannot be simplified or combined. Under `stp`, this control logic fans out to the stall/enable signals of every stage register, creating a long, high-fanout control path with a large timing delay. Choose `style=frp` in this case: removing the global stall simplifies the pipeline control logic and reduces fanout, improving timing. (frp is meant for pipelines with blocking I/O; see 3c. It is a request, not a guarantee: the tool may still ignore it, so check the C synthesis report (`<work_dir>/hls/syn/report/csynth.rpt`) after csynth: the loop's `Pipelined` column shows `yes(frp)` when frp is applied.)
 
 *Example — better timing with frp:*
 When the loop contains complicated control flow whose branch conditions cannot be simplified or combined, the pipeline control logic fans out to the enable signals of every stage register. This long control path generates a large timing delay. `style=frp` removes the global stall, so the pipeline control logic is simpler and has less fanout, improving timing.
 ```cpp
-void process(hls::stream<int> &in, hls::stream<int> &out) {
+void process(hls::stream<int> &in, int out[N]) {
+    #pragma HLS interface mode=bram port=out
     for (int i = 0; i < N; i++) {
         // This loop hits both stp weaknesses at once:
-        //   1. Complicated, deeply nested control flow with early break/continue
-        //      whose branch conditions cannot be simplified or combined.
-        //   2. Blocking port access (stream read/write) inside those branches.
+        //   1. Complicated control flow with a conditional continue whose
+        //      branch condition cannot be simplified or combined.
+        //   2. A blocking port access (stream read) feeding that branch.
         // Under stp, both feed the single global stall/enable signal, producing a
         // high-fanout control path with a large timing delay.
         // 'frp' removes the global stall, so the control logic is simpler, has
@@ -261,15 +280,12 @@ void process(hls::stream<int> &in, hls::stream<int> &out) {
         #pragma HLS pipeline II=1 style=frp
         int a = in.read();          // blocking input read
         if (a > THRESHOLD) {
-            int x = compute(a);     // result feeds a non-simplifiable branch
-            if (x < 0) {
-                break;              // early exit on data-dependent condition
-            }
+            int x = compute(a);     // multi-stage logic; result feeds the branch
             inputOutputAccess(...);
             if (x & 1) {
-                continue;           // skip the write on another condition
+                continue;           // skip the write on a data-dependent condition
             }
-            out.write(x);           // blocking output write
+            out[i] = x;             // BRAM write
         }
     }
 }
@@ -286,22 +302,22 @@ Only specify `style` explicitly when you have a concrete reason to override the 
 
 | Style | Choose when | Advantage | Disadvantage |
 |-------|-------------|-----------|--------------|
-| **stp** | No timing issue from high control fanout, and flushing is not needed. Inside a dataflow region, `stp` is only safe when the pipelined region has **NO blocking I/O access** (no `hls::stream`/`ap_hs`/`ap_fifo`/`m_axi` access that can stall); if there is any such access, use `flp`/`frp` instead. Outside a dataflow region, `stp` has no such restriction. | Default. No usage constraints. Typically the lowest resource usage. | Not flushable — can cause deadlocks in a dataflow region when a blocking I/O access stalls, can block already-computed outputs when the next iteration's inputs are missing, and can hit timing issues from high fanout on pipeline controls. |
+| **stp** | No timing issue from high control fanout, and flushing is not needed. Inside a dataflow region, `stp` is only safe when the pipelined region has **NO blocking I/O access**; if there is any, use `flp`/`frp` instead. Outside a dataflow region, `stp` has no such restriction. | Default. No usage constraints. Typically the lowest resource usage. | Not flushable — can cause deadlocks in a dataflow region when a blocking I/O access stalls, can block already-computed outputs when the next iteration's inputs are missing, and can hit timing issues from high fanout on pipeline controls. |
 | **flp** | Flushing is required for better performance or to avoid deadlock (e.g. inside a dataflow region or with `hls::task`). | Flushable — avoids deadlock and can deliver partial results. | Can have a larger II. Greater resource usage due to less sharing when II > 1. |
-| **frp** | Better timing is needed (less fanout to register enables from pipeline control) — especially when the loop has complicated control flow (a conditional `continue` or conditional `break` in the loop) — flushing is required, and the loop is one dataflow process with blocking I/O. | Better timing (less fanout), simpler pipeline control logic, flushable. | Moderate resource increase (FIFOs added on outputs). Requires at least one blocking I/O (`hls::stream` or `ap_hs`). Not all pipelining scenarios and I/O types are supported. |
+| **frp** | Better timing is needed (less fanout to register enables from pipeline control) — especially when the loop has complicated control flow (a conditional `continue` or conditional `break` in the loop) — flushing is required, and the loop has blocking I/O. | Better timing (less fanout), simpler pipeline control logic, flushable. | Moderate resource increase (FIFOs added on outputs). Meant for pipelines with blocking I/O (see 3c); the tool may still ignore it, so verify in the C synthesis report that the loop shows `yes(frp)` (see the "Prefer frp" paragraph). Not all pipelining scenarios and I/O types are supported. |
 
 ---
 
 **3. Rewind Option Rules (Validation)**
    If the `rewind` option is present:
-   - **3.1** The rewind option is ONLY valid for loop pipeline (not function pipeline).
-   - **3.2** The rewind option is beneficial when the pipelined loop runs more than once consecutively.
+   - **3.1** The rewind option is ONLY valid for loop pipeline (not function pipeline); on a function pipeline HLS warns and ignores the option.
+   - **3.2** The rewind option is beneficial only when successive executions of the loop can overlap: the loop is the outermost construct of the top function, or of a dataflow region that runs repeatedly.
    - **3.3** The rewind option reduces the delay between consecutive loop executions.
 
 **4. Style Option Validation**
    If the `style` parameter is specified, validate:
    - **4.1** Style value must be one of: `stp`, `flp`, or `frp`
-   - **4.2** For `style=frp`: Verify at least one blocking I/O interface (hls::stream or ap_hs) exists
+   - **4.2** For `style=frp`: Verify at least one blocking I/O access exists, and that any `hls::stream` the loop writes is an internal channel between DATAFLOW processes, not a top-level port. frp is a request that the tool may ignore, so after csynth check the C synthesis report shows `yes(frp)` for the loop; plain `yes` means the tool dropped frp, so report the style the loop actually has
    - **4.3** For `style=flp` or `style=stp`: No specific interface requirements
 
 **5. II Parameter Validation**

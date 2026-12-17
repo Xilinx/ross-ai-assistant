@@ -1,4 +1,5 @@
 {
+  "preset": "VINT8",
   "global_config": {
     "input_tensors": {
       "spec": "XInt8Spec"
@@ -65,9 +66,6 @@
     ]
   },
   "extra_options": {
-    "IgnoreWarnings": false,
-    "UseRandomData": false,
-    "MatMulToGemm": true,
-    "DedicatedQDQPair": true
+    "IgnoreWarnings": false
   }
 }

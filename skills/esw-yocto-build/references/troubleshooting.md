@@ -19,14 +19,16 @@ SPDX-License-Identifier: MIT
 shell, so it did not survive into this one. Source the initializer and run the build in the
 *same* shell invocation. See `$esw-yocto-source-setup`.
 
-**Build fails in native tasks with odd `PATH`, `LD_LIBRARY_PATH` or Python errors.** A
+**Build fails in native tasks with unexpected `PATH` or Python errors.** Check whether
 Vitis/Vivado `settings64.sh` was sourced in the build shell. The wrapper hard-fails on
 `XILINX_VITIS`/`XILINX_VIVADO` for this reason. Use a separate shell for `sdtgen`
 (`$esw-xsa-to-sdt`) and a clean one for BitBake.
 
-**The build dies the moment the calling tool call returns.** A plain `&` background job is
-killed with its process group when the shell exits. Use `--detach` (which uses `setsid`) and
-poll the log file.
+**A background build stops after the calling tool returns.** A plain `&` job can be killed
+if the calling tool terminates its process group or session. Launch builds through the
+wrapper as described in "Launch builds with the wrapper" in [SKILL.md](../SKILL.md).
+It detaches the build and prints the tmux session
+or PID and the log path to poll.
 
 ## Host toolchain faults
 
@@ -40,10 +42,6 @@ printf '#include <float.h>\ndouble f(void){return DBL_MAX;}\n' > /tmp/t.c
 <suspect-gcc> -O2 -c /tmp/t.c -o /tmp/t.o     # ICE here proves the compiler, not the recipe
 ```
 
-`DBL_MAX` is a good probe because constant folding of large doubles reaches optimizer paths
-that expose this class of fault; such a compiler can still build thousands of other files
-successfully, which makes the failure look recipe-specific when it is not.
-
 Query the effective `TMPDIR` and `HOSTTOOLS_DIR` for the main configuration and each
 enabled multiconfig. Set `yocto_hosttools` to the evaluated directory for the configuration
 being checked; do not substitute the shell's `TMPDIR` or assume `$BUILDDIR/tmp`.
@@ -55,27 +53,23 @@ main tree is repaired:
 ```bash
 for h in "<main HOSTTOOLS_DIR>" "<multiconfig HOSTTOOLS_DIR>"; do
     test -d "$h" || continue
-    ls -l "$h"/{gcc,g++,cpp,gcc-ar}
+    ls -l "$h"/{gcc,g++,cpp}
+    if [[ -e "$h/gcc-ar" || -L "$h/gcc-ar" ]]; then
+        ls -l "$h/gcc-ar"
+    fi
     printf '#include <float.h>\ndouble f(void){return DBL_MAX;}\n' |
         "$h/gcc" -x c - -O2 -c -o /tmp/gcc-probe.o
 done
 ```
 
-**Fixing `PATH` does not fix the build.** This is the critical, non-obvious part. OE does not
-invoke the compiler from `PATH`; it resolves host tools through `${yocto_hosttools}/`,
-a directory of symlinks that OE creates **only when an entry is missing**. An entry created by
-the first build therefore survives every later `PATH` change, so the build keeps using the
-broken compiler while `which gcc` reports the good one. Inspect the real target:
-
-```bash
-ls -l "${yocto_hosttools}"/{gcc,g++,cpp,gcc-ar}
-```
+OpenEmbedded reuses existing host-tool symlinks after `PATH` changes. Compare the
+links above with `command -v gcc` to identify a stale compiler.
 
 Repoint the stale entries, then verify with the single failing recipe before restarting the
 whole build:
 
 ```bash
-ln -sf /usr/bin/gcc "${yocto_hosttools}/gcc"      # also g++, cpp, gcc-ar
+ln -sf /usr/bin/gcc "${yocto_hosttools}/gcc"      # also g++ and cpp, plus gcc-ar if its entry exists
 # Repeat for each affected evaluated HOSTTOOLS_DIR.
 bitbake -c compile <failing-native-recipe>
 ```
@@ -85,29 +79,21 @@ unrelated and swapping them wholesale risks new mismatches. Note these symlinks 
 regenerated from `PATH` if `tmp/` is ever removed, so a wipe reintroduces the fault unless
 `PATH` is corrected first.
 
-Do this check up front whenever a build is starting on an unfamiliar host, rather than waiting
-for a `-native` recipe to fail hours in: resolve `${yocto_hosttools}/gcc`, compare it with
-`command -v gcc`, and run the probe against whichever one `hosttools` actually points at.
-
-**`relocation R_X86_64_32 ... can not be used when making a PIE object` right after fixing the
-compiler.** This is the follow-on failure, not a new fault. The recipe's build tree still holds
-object files produced by the previous compiler, and the two disagree on PIE defaults (a
-distribution GCC usually defaults to PIE, a hand-built one often does not). `make` recompiles
-only the file that failed, then links new PIE objects against the old non-PIE ones.
-
-Clearing the one recipe (`bitbake -c cleansstate <recipe>`) fixes that recipe, but every other
-`-native` recipe already built by the bad compiler carries the same mismatch and can fail later
-at link time. When the affected build is young — the first native recipes only, no target
-packages — it is cheaper and more predictable to correct the compiler first, then discard
-`tmp/` and `sstate-cache/` and rebuild than to clean recipes one at a time. Confirm the elapsed
-work first, and treat this as approval-worthy whenever hours of cached output exist.
+**`relocation R_X86_64_32 ... can not be used when making a PIE object` after a compiler fix.**
+Objects from the previous compiler can have different PIE defaults (`--enable-default-pie`).
+After approval, `bitbake -c cleansstate <recipe>` clears the affected recipe. Other
+`-native` recipes built with the old compiler can fail the same way. If only the first
+native recipes have run and no target packages exist, fix the compiler and consider
+rebuilding with fresh `tmp/` and `sstate-cache/`. Report the elapsed build time and get
+approval before discarding them. See [Guardrails](../SKILL.md#guardrails).
 
 Order matters when wiping: fix `PATH` **before** deleting `tmp/`, because OE regenerates
 `tmp/hosttools` from `PATH` on the next build and will otherwise re-link the broken compiler.
 Verify through the link itself afterwards, not through `PATH`:
 
 ```bash
-"${yocto_hosttools}/g++" -O2 -x c++ -c /tmp/probe.c -o /tmp/probe.o
+printf '#include <float.h>\ndouble f(void){return DBL_MAX;}\n' |
+    "${yocto_hosttools}/g++" -O2 -x c++ -c -o /dev/null -
 ```
 
 ## Configuration faults
@@ -115,20 +101,22 @@ Verify through the link itself afterwards, not through `PATH`:
 **`ERROR: Nothing PROVIDES '<target>'`.** Either the recipe is not in a configured layer, or
 the target is being built against the wrong machine class. Check the two-machine split in
 [targets.md](targets.md): `xilinx-bootbin` against a common machine, or
-`edf-linux-disk-image` against a board machine, both misfire. Confirm the target exists with
-`--list-targets`.
+`edf-linux-disk-image` against a board machine, both misfire. Check recipe availability in the initialized build shell with
+`bitbake-layers show-recipes <target>`.
 
-**`ERROR: Machine <name> not found`.** No `conf/machine/<name>.conf` in `$BUILDDIR/conf` or
-any layer. Generate it with `$esw-gen-machine-conf`, or choose one from `conf-notes.txt`.
+**`MACHINE=<name> is invalid` (OpenEmbedded) or `no conf/machine/<name>.conf found` (wrapper).**
+Check the machine name and look for `conf/machine/<name>.conf` under `$BUILDDIR` and in the
+configured layers. Generate a custom machine with `$esw-gen-machine-conf`, or select a machine
+available in the configured layers.
 
 **A machine name resolves to the wrong file.** `$BUILDDIR/conf/machine` precedes layers in
 `BBPATH`, so a generated machine shadows a BSP machine of the same name. This is usually
 intended when building from your own SDT, but confirm which file is in play — the wrapper
-prints the resolved `machine conf` path on every run.
+prints the first matching `machine conf` it finds, checking `$BUILDDIR/conf/machine` first.
+Use `bitbake-layers show-layers` to verify that a matching layer is configured.
 
-**Image builds but omits boot files.** Expected on a common machine: they set
-`HW_BOOT_MODE = ""` and `IMAGE_BOOT_FILES = ""`. Build the boot artifacts separately against
-the board machine.
+**Image builds but omits `boot.bin`.** Check whether it was built for a common machine.
+See [The two-machine model](targets.md#the-two-machine-model) for the board build.
 
 **`COMPATIBLE_MACHINE` errors.** The recipe is restricted to a SoC family or architecture the
 current machine does not match. Check the recipe's `COMPATIBLE_MACHINE:<override>` lines
@@ -136,18 +124,33 @@ against the machine's `SOC_FAMILY`/`MACHINEOVERRIDES`.
 
 ## Fetch and mirror faults
 
-EDF `local.conf` normally sets `SOURCE_MIRROR_URL` and `SSTATE_MIRRORS` to a shared
-path, plus `INHERIT += "own-mirrors"`.
+The EDF `local.conf` template enables `own-mirrors` and points `SOURCE_MIRROR_URL`
+and `SSTATE_MIRRORS` to HTTPS download and sstate locations under
+`https://edf.amd.com/sswreleases/amd-edf/`. A site can configure shared paths instead.
 
-**Every fetch is slow, or sstate is never reused.** Verify the mirror paths in `local.conf`
-actually exist and are readable from this host. A missing mount degrades silently into
-building everything from source — slow, but not an error.
+**Every fetch is slow, or sstate is never reused.** Verify that the mirror URLs are
+reachable from the build host. For `file://` mirrors, check that the path is mounted
+and readable.
 
-**Upstream fetch failures with mirrors present.** `own-mirrors` restricts fetching; a recipe
-whose source is absent from the mirror fails rather than falling through to upstream. Report
-the missing artifact instead of disabling the mirror configuration unilaterally.
+**Upstream fetch failures with mirrors present.** `own-mirrors` adds the source mirror to
+`PREMIRRORS`. On a premirror miss, BitBake normally tries the recipe's `SRC_URI`.
+Check `log.do_fetch` and report the upstream error. If `BB_FETCH_PREMIRRORONLY` is set,
+report the missing premirror artifact instead. Keep the mirror configuration in place.
 
 ## Resource faults
+
+Use the [Yocto Project system requirements](https://docs.yoctoproject.org/ref-manual/system-requirements.html)
+for the checkout's Yocto release as general host sizing guidance. EDF resource use varies by
+target, layers, and cache state. Size CPU and RAM together with `BB_NUMBER_THREADS` and
+`PARALLEL_MAKE`. Reduce parallelism if the host or scheduler allocation has limited memory.
+
+A cold full image build can take hours and needs space for downloads, sstate, and work files.
+A warm build can reuse matching shared-state objects and avoid much of the compilation. The
+first `gen-machine-conf` run may also build native tools before generating the machine config.
+Use timings from the same target, release, host allocation, and cache state when estimating
+a build. Before starting, check that the build host can reach any configured source and
+sstate mirrors. A source-mirror miss can require upstream network access, and missing sstate
+can turn a warm build into a rebuild. See [Fetch and mirror faults](#fetch-and-mirror-faults).
 
 **`No space left on device`, or `BB_DISKMON_DIRS` halts the build.** EDF `local.conf` installs
 `HALT` monitors at 100M on `TMPDIR`, `DL_DIR`, `SSTATE_DIR` and 10M on `/tmp`. A full image
@@ -164,34 +167,11 @@ BB_NUMBER_THREADS=8 PARALLEL_MAKE="-j8" MACHINE=<machine> bitbake <target>
 
 ## WIC modification faults
 
-**`wic.WicError: Can't find executable 'mdir'`.** The native sysroot supplying `wic` does not
-necessarily include mtools. In the clean Yocto shell, run `bitbake mtools-native`, locate
-`<evaluated COMPONENTS_DIR>/*/mtools-native/usr/bin`, and prepend that directory along
-with the selected native sysroot's `usr/bin` for every `wic` FAT operation. Keep using the
-selected native sysroot in `--native-sysroot`; do not substitute a host-installed `wic`.
-
-**An AMD Account `.wic.xz` URL hangs at zero bytes or returns HTML.** The
-`xef.html?filename=` endpoint is an authenticated/export-control form, not always a direct
-anonymous artifact URL. Stop bounded zero-byte transfers, ignore partial output, and request
-the path to a browser-authenticated download. Confirm candidates with `file`, `xz -t`, and
-`xz --robot -l` before decompression.
-
-**The image has two FAT partitions and `boot.bin` placement is unclear.** Inspect both labels
-and the release's WKS. Standard EDF disk images use partition 1 (`esp`/`/efi`) for `boot.bin`;
-partition 2 (`storage`) is user data. Copy the inserted file back out and compare its checksum
-with the source before recompressing.
-
-**The rootfs and boot artifacts have different timestamps or build IDs.** Compare the WIC's
-`edf-version.txt` with the deploy directory's `bootbin-version.txt` and
-`boot.bin.manifest.json`. Confirm the same EDF/Xilinx release, compatible common-machine SoC
-family and board machine, and intended hardware boot mode. Timestamp differences are not proof
-of incompatibility, but disclose them and distinguish integrity validation from an actual board
-boot test.
-
-**Decompression or recompression runs out of space.** Use `xz --robot -l` before extraction to
-obtain the uncompressed byte count. Allow roughly twice that amount for a conservative workflow
-that retains the working WIC while creating a replacement compressed image. Keep the original
-source immutable and do not remove the uncompressed working copy without the user's request.
+- **`wic.WicError: Can't find executable 'mdir'`.** See the native mtools setup in [Inspect or modify WIC images](../SKILL.md#inspect-or-modify-wic-images).
+- **An AMD Account `.wic.xz` URL hangs at zero bytes or returns HTML.** See the download checks in [Inspect or modify WIC images](../SKILL.md#inspect-or-modify-wic-images).
+- **The image has two FAT partitions and `boot.bin` placement is unclear.** See the partition and copy-back checks in [Inspect or modify WIC images](../SKILL.md#inspect-or-modify-wic-images).
+- **The rootfs and boot artifacts have different timestamps or build IDs.** See the artifact checks in [Inspect or modify WIC images](../SKILL.md#inspect-or-modify-wic-images).
+- **Decompression or recompression runs out of space.** See the free-space checks in [Inspect or modify WIC images](../SKILL.md#inspect-or-modify-wic-images).
 
 ## Reading a failure
 
@@ -214,11 +194,9 @@ bitbake-layers show-recipes <target>                             # which layer p
 bitbake -g <target>                                              # dependency graph
 ```
 
-Never patch files under `tmp/work` to make a failed task pass. Those files are generated and
-the change is neither durable nor reviewable. If a source change is genuinely needed, stop,
-report the diagnosis, and propose an explicitly approved patch or `.bbappend` in a persistent
-layer. Re-run the least destructive task necessary; do not use `cleansstate`, `cleanall`, or
-delete `tmp/` without approval.
+Follow the [Guardrails](../SKILL.md#guardrails) for `tmp/work`, layer patches, and approval
+before running `cleansstate` or `cleanall` or deleting `tmp/`. Re-run the least destructive
+task necessary.
 
 ## TMPDIR on NFS
 

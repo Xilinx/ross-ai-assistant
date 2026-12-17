@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
+<!--
+  pdm-what-if-analysis dashboard template.
+
+  Produce the deliverable with scripts/render_dashboard.py, which replaces the single
+  sentinel below with the contents of power_data.json. Change nothing else.
+
+  The sentinel must appear exactly once - do not repeat it in comments.
+
+  Everything is inline on purpose: fetch() is blocked on file://, and a CDN reference
+  renders blank panels in an offline room without raising.
+
+  This file contains NO device, block, family or part name. Panels, colours and labels
+  are built from the data's own names, so one template serves every device. A validator
+  greps this file for device tokens and fails the run if any appear.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Power what-if</title>
+<style>
+  :root{
+    --bg:#151719; --panel:#1e2124; --panel2:#22262a; --line:#2e3338;
+    --tx:#d7dce1; --dim:#8b949e;
+    --ok:#3fb950; --bad:#f85149; --warn:#d29922; --acc:#4ec9b0; --acc2:#569cd6;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);
+       font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+  header{padding:18px 22px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+  h1{font-size:1.15rem;margin:0 0 2px;font-weight:600}
+  h3{font-size:.8rem;margin:14px 0 6px;color:var(--dim);font-weight:600}
+  h2{font-size:.82rem;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);
+     margin:0 0 12px;font-weight:600;display:flex;justify-content:space-between;
+     align-items:center;gap:10px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+         padding:18px;margin-bottom:16px}
+  #wrap{padding:18px 22px;max-width:1500px;display:grid;
+        grid-template-columns:minmax(320px,380px) minmax(0,1fr);gap:18px;align-items:start}
+  /* Grid items default to min-width:auto, so one wide table or long line would widen the
+     whole page. Let each column shrink, wrap long text, and scroll a wide table inside its
+     own panel instead of sliding the page sideways. */
+  #wrap > *{min-width:0}
+  .panel{overflow-x:auto}
+  li,p,.note,.warnbox,td{overflow-wrap:anywhere}
+  @media(max-width:1000px){#wrap{grid-template-columns:1fr}}
+  /* A rail taller than the viewport pins its own lower half out of reach. Clamp it
+     and let it scroll itself; stickiness survives overflow on the element. */
+  #rail{position:sticky;top:18px;max-height:calc(100vh - 36px);overflow:auto}
+  @media(max-width:1000px){#rail{position:static;max-height:none;overflow:visible}}
+
+  .big{font-size:3.2rem;font-weight:650;color:var(--acc);line-height:1;
+       font-variant-numeric:tabular-nums}
+  .big u{font-size:1.1rem;color:var(--dim);font-weight:500;margin-left:5px;
+         text-decoration:none}
+  .sub{color:var(--dim);font-size:.86rem}
+  .kvs{display:flex;gap:24px;flex-wrap:wrap;font-variant-numeric:tabular-nums;margin-top:14px}
+  .kvs div{font-size:.78rem;color:var(--dim)}
+  .kvs b{display:block;font-size:1.05rem;color:var(--tx);font-weight:600;margin-top:2px}
+  .badge{display:inline-block;padding:3px 11px;border-radius:99px;font-size:.76rem;
+         font-weight:600;letter-spacing:.03em}
+  .b-ok{background:rgba(63,185,80,.15);color:var(--ok);border:1px solid rgba(63,185,80,.4)}
+  .b-bad{background:rgba(248,81,73,.15);color:var(--bad);border:1px solid rgba(248,81,73,.4)}
+  .b-warn{background:rgba(210,153,34,.15);color:var(--warn);border:1px solid rgba(210,153,34,.4)}
+  .b-info{background:rgba(86,156,214,.15);color:var(--acc2);border:1px solid rgba(86,156,214,.4)}
+  .up{color:var(--bad)} .down{color:var(--ok)}
+
+  table{width:100%;border-collapse:collapse;font-size:.87rem}
+  th{text-align:left;color:var(--dim);font-weight:600;font-size:.76rem;
+     text-transform:uppercase;letter-spacing:.05em;padding:6px 8px;
+     border-bottom:1px solid var(--line)}
+  th.num,td.num{text-align:right;font-variant-numeric:tabular-nums}
+  td{padding:6px 8px;border-bottom:1px solid rgba(46,51,56,.55)}
+  .bar{height:15px;border-radius:3px;min-width:2px}
+  .sw{width:9px;height:9px;border-radius:2px;display:inline-block;flex:0 0 auto}
+
+  input[type=range]{width:100%;accent-color:var(--acc)}
+  .ctl{padding:10px 0;border-bottom:1px solid rgba(46,51,56,.55)}
+  .ctl:last-child{border-bottom:0}
+  .ctl .lab{display:block;font-size:.9rem;font-weight:600;color:var(--tx);margin-bottom:3px}
+  .ctl .vals{display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+             font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ctl .val{color:var(--acc);font-weight:600}
+  .ctl .rng{color:var(--dim);font-size:.76rem;margin-top:3px}
+  /* Equal-width cells in a grid, so a set of options wraps into aligned rows; the script sets
+     the column count from the number of options. The cells draw their own dividers, so an
+     unfilled cell in the last row blends into the box. */
+  .seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));
+       background:var(--panel2);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .seg button{background:var(--panel2);color:var(--dim);border:0;box-shadow:0 0 0 1px var(--line);
+              padding:6px 12px;font:inherit;cursor:pointer;text-align:center}
+  .seg button.on{background:var(--acc);color:#08201b;font-weight:650}
+  .btn{background:var(--acc);color:#08201b;border:0;border-radius:6px;padding:8px 16px;
+       font:inherit;font-weight:650;cursor:pointer;width:100%}
+  .btn:active{transform:translateY(1px)}
+  .note{color:var(--dim);font-size:.79rem;margin-top:10px;font-style:italic}
+  .gap{color:var(--dim)}
+  code{background:#101315;padding:1px 5px;border-radius:3px;font-size:.83em}
+  .warnbox{background:rgba(210,153,34,.08);border:1px solid rgba(210,153,34,.35);
+           border-radius:6px;padding:10px 12px;margin-bottom:12px;font-size:.82rem}
+  .warnbox b{color:var(--warn)}
+  details summary{cursor:pointer;color:var(--dim);font-size:.82rem}
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">Power what-if</h1>
+  <div class="sub" id="hdr"></div>
+</header>
+
+<div id="wrap">
+
+  <div id="rail">
+    <div class="panel">
+      <h2>Controls</h2>
+      <button id="reset" class="btn">Reset to imported baseline</button>
+      <div class="note" id="explain"></div>
+    </div>
+    <div id="panels"></div>
+  </div>
+
+  <div>
+    <div class="panel" id="verdictPanel" style="display:none"></div>
+
+    <div class="panel">
+      <h2>Live total <span id="kind" class="badge b-info"></span></h2>
+      <div class="big"><span id="total"></span><u id="totalUnit"></u></div>
+      <div class="sub" id="delta"></div>
+      <div class="kvs">
+        <div>Static<b id="stat"></b></div>
+        <div>Dynamic<b id="dyn"></b></div>
+        <div><span id="baseLabel">Imported baseline</span><b id="base"></b></div>
+        <div id="scopeWrap">Total covers<b id="scope"></b></div>
+      </div>
+      <div class="note" id="baseNote"></div>
+    </div>
+
+    <div class="panel" id="importPanel">
+      <h2 id="assumedHead">What the import assumed</h2>
+      <div id="importWarnings"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Where the power goes <span class="sub" id="bkNote"></span></h2>
+      <table id="bk"><thead><tr><th>Block</th><th class="num">Watts</th>
+        <th class="num">% dyn</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="panel" id="skuPanel" style="display:none">
+      <h2>Device</h2>
+      <table id="sku"><thead><tr><th>Device</th><th>Value</th>
+        <th>Source</th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="panel" id="reqPanel" style="display:none">
+      <h2>Requirements this model was built to meet</h2>
+      <table id="req"><thead><tr><th>Id</th><th>Requirement</th><th>Source</th>
+        <th>Block</th><th>Value</th><th>Status</th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="panel" id="railPanel" style="display:none">
+      <h2>Power rails <span class="sub" id="railNote"></span></h2>
+      <div id="rails"></div>
+    </div>
+
+    <div class="panel" id="gapsPanel">
+      <h2>Not represented</h2>
+      <table id="gaps"><thead><tr><th>What</th><th>Why</th>
+        <th class="num">W at baseline</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+</div>
+
+<script id="d" type="application/json">{{POWER_DATA_JSON}}</script>
+<script>
+const D = JSON.parse(document.getElementById('d').textContent);
+const $ = s => document.querySelector(s);
+
+/* A missing value is NOT zero. Number(null) is 0 in JavaScript, so a bare
+   Number(n).toFixed(2) renders an unmeasured figure as "0.00" - a gap reading as a
+   measurement. Anything not a finite number renders as an em dash. */
+const num = n => (n == null || !isFinite(n)) ? null : Number(n);
+const f2  = n => (num(n) == null) ? '—' : num(n).toFixed(2);
+const f3  = n => (num(n) == null) ? '—' : num(n).toFixed(3);
+const sgn = n => (num(n) == null) ? '—' : ((n >= 0 ? '+' : '') + f2(n));
+const watts = n => (num(n) == null) ? '<span class="gap">—</span>' : f2(n) + ' W';
+
+const SPLIT = D.device.split_available;
+
+/* One page serves two questions. A what-if asks "how does this imported design respond";
+   an estimate asks "what does this cost, and what did that rest on". Only the wording
+   and the assumptions panel differ - the controls, grid and totals are the same. */
+const EST = D.variant === 'estimate';
+const REOPEN = !EST && D.source && D.source.kind === 'pdm_reopen';
+const W = EST
+  ? { title: 'Power estimate', reset: 'Reset to estimate', base: 'Estimate',
+      kind: 'estimate', vs: 'vs estimate', bk: 'as estimated',
+      assumed: 'What this estimate assumes',
+      baseNote: 'Baseline is the estimate as built.' }
+  : REOPEN
+  ? { title: 'Power what-if', reset: 'Reset to starting model', base: 'Starting model',
+      kind: 'starting model', vs: 'vs starting model', bk: 'as saved',
+      assumed: 'What the starting model rests on',
+      baseNote: 'Baseline is the saved model as reopened.' }
+  : { title: 'Power what-if', reset: 'Reset to imported baseline', base: 'Imported baseline',
+      kind: 'imported baseline', vs: 'vs imported baseline', bk: 'as imported',
+      assumed: 'What the import assumed',
+      baseNote: 'Baseline is the imported operating point.' };
+document.title = W.title;
+$('#reset').textContent = W.reset;
+$('#baseLabel').textContent = W.base;
+$('#assumedHead').textContent = W.assumed;
+const PALETTE = ['#569cd6','#4ec9b0','#c586c0','#d7ba7d','#9cdcfe','#ce9178',
+                 '#6a9955','#dcdcaa','#f28b82','#80cbc4','#b39ddb','#ffab91'];
+/* Colours are assigned in breakdown order. Block names come from the data - this file
+   knows none of them. */
+const colour = {};
+(D.breakdown || []).forEach((b, i) => { colour[b.block] = PALETTE[i % PALETTE.length]; });
+
+/* ---------- header ---------- */
+if (EST && D.source && !D.source.design && D.source.part_requested)
+  $('#title').textContent = W.title + ' — ' + D.source.part_requested;
+if (D.source && D.source.design) $('#title').textContent = W.title + ' — ' + D.source.design;
+$('#hdr').textContent = [D.device.part, D.device.family,
+  'process ' + (D.baseline.process || '—'),
+  D.tool.name + ' ' + D.tool.engine_version,
+  'generated ' + String(D.generated).replace('T', ' ')].join(' · ');
+
+
+$('#scope').textContent = D.device.total_scope === 'board'
+  ? 'the board' : 'the die';
+if (D.device.total_scope === 'board') {
+  $('#scopeWrap').innerHTML += '<div class="sub" style="margin-top:4px">includes memory, '
+    + 'regulators and board losses — not comparable with a device thermal budget</div>';
+}
+
+/* ---------- import warnings: the assumptions the import made ---------- */
+(function () {
+  if (EST || REOPEN) { estimateAssumptions(); return; }
+  const w = (D.source && D.source.import_warnings) || [];
+  if (!w.length) {
+    $('#importPanel').innerHTML = '<h2>What the import assumed</h2>'
+      + '<div class="sub">The import reported no assumptions.</div>';
+    return;
+  }
+  const notable = w.filter(x => x.affects_confidence);
+  $('#importWarnings').innerHTML =
+    '<div class="warnbox"><b>' + w.length + ' note' + (w.length > 1 ? 's' : '')
+    + ' from the import</b>' + (notable.length
+        ? ' — ' + notable.length + ' of them describe an assumption PDM made on the '
+          + 'design’s behalf, so the model is not purely what the export stated.'
+        : '.')
+    + '</div><details><summary>Show all</summary><ul>'
+    + w.map(x => '<li>' + (x.category ? '<code>' + x.category + '</code> ' : '')
+        + String(x.text).replace(/</g, '&lt;') + '</li>').join('')
+    + '</ul></details>';
+})();
+
+/* ---------- estimate: what the number rests on ---------- */
+function estimateAssumptions() {
+  const mi = D.model_inputs || {};
+  let h = '';
+  if (mi.static_only) {
+    const s = D.baseline.static_w, t = D.baseline.total_w;
+    h += '<div class="warnbox"><b>Leakage only.</b> No clocks or utilisation were '
+      + 'supplied, so this is the floor for the device with nothing running on it'
+      + (s != null && t ? ' (' + f2(100 * s / t) + '% of the total is static)' : '')
+      + '. A real design will be higher.</div>';
+  }
+  const own = (D.controls || []).filter(c => c.provenance && c.provenance !== 'user');
+  const rows = own.map(c => '<li><code>' + esc(c.provenance) + '</code> '
+      + esc(c.label) + (c.provenance_note ? ' — ' + esc(c.provenance_note) : '') + '</li>')
+    .concat((D.assumptions || []).map(a => '<li><code>' + esc(a.tag) + '</code> '
+      + esc(a.text) + ' — ' + esc(a.effect) + '</li>'));
+  h += rows.length
+    ? '<div class="sub">Everything below was not supplied by you.</div><ul>'
+      + rows.join('') + '</ul>'
+    : '<div class="sub">Every input was supplied.</div>';
+  $('#importWarnings').innerHTML = h;
+}
+
+/* ---------- control state ---------- */
+const state = (D.controls || []).map((c, i) => ({
+  id: c.id, label: c.label, block: c.block, kind: c.kind, unit: c.unit || '',
+  stops: c.stops, bx: (c.baseline_index == null ? 0 : c.baseline_index),
+  x: (c.baseline_index == null ? 0 : c.baseline_index),
+  mixed: c.baseline_index == null, clean: c.clean !== false, dom: 'c' + i
+}));
+const byId = {}; state.forEach(c => byId[c.id] = c);
+const CL = (D.combination && D.combination.clusters) || null;
+
+function moved() { return state.filter(c => c.x !== c.bx); }
+
+/* Combined values come from the measured grid, never from adding separate deltas.
+   Adding is only valid when settings do not influence each other, and whether they do
+   is a measured property of the design. */
+function clusterValue(cl, atBaseline) {
+  const axes = cl.axes;
+  if (axes.length === 1) {
+    const c = byId[axes[0]];
+    if (!c) return null;
+    const p = c.stops[atBaseline ? c.bx : c.x];
+    return p ? { w: p.total_w, s: p.static_w } : null;
+  }
+  const key = axes.map(a => (atBaseline ? byId[a].bx : byId[a].x)).join('-');
+  const v = (cl.grid || {})[key];
+  return v ? { w: v.total_w, s: v.static_w } : null;
+}
+
+function combine() {
+  if (!CL) return { total: null, stat: null, kind: 'not calculated' };
+  let t = D.baseline.total_w, s = D.baseline.static_w, sOK = (s != null);
+  for (const cl of CL) {
+    const cur = clusterValue(cl, false), bas = clusterValue(cl, true);
+    if (!cur || !bas || cur.w == null || bas.w == null)
+      return { total: null, stat: null, kind: 'not calculated' };
+    t += cur.w - bas.w;
+    if (cur.s != null && bas.s != null && sOK) s += cur.s - bas.s; else sOK = false;
+  }
+  return { total: t, stat: sOK ? s : null,
+           kind: moved().length ? 'PDM-calculated — ' + moved().length
+                 + ' control' + (moved().length > 1 ? 's' : '') : W.kind };
+}
+
+function refresh() {
+  const c = combine();
+  $('#kind').textContent = c.kind;
+  if (c.total == null) {
+    $('#total').textContent = '—'; $('#totalUnit').textContent = '';
+    $('#delta').textContent = 'this combination was not calculated';
+    $('#stat').textContent = '—'; $('#dyn').textContent = '—';
+  } else {
+    $('#total').textContent = f2(c.total); $('#totalUnit').textContent = 'W';
+    $('#delta').innerHTML = sgn(c.total - D.baseline.total_w) + ' W ' + W.vs;
+    $('#stat').textContent = (c.stat != null) ? f2(c.stat) + ' W' : '—';
+    $('#dyn').textContent  = (c.stat != null) ? f2(c.total - c.stat) + ' W' : '—';
+  }
+  state.forEach(c2 => {
+    const p = c2.stops[c2.x];
+    const el = document.getElementById('v_' + c2.dom);
+    if (el) el.innerHTML = p ? watts(p.total_w) : '<span class="gap">—</span>';
+    const de = document.getElementById('d_' + c2.dom);
+    if (de) {
+      const b = c2.stops[c2.bx];
+      const d = (p && b && p.total_w != null && b.total_w != null) ? p.total_w - b.total_w : null;
+      de.innerHTML = (d == null) ? '' :
+        (Math.abs(d) < 0.005 ? '±0 W'
+         : '<span class="' + (d > 0 ? 'up' : 'down') + '">' + sgn(d) + ' W</span>');
+    }
+    const lb = document.getElementById('s_' + c2.dom);
+    if (lb) lb.textContent = c2.stops[c2.x] ? c2.stops[c2.x].label : '';
+    if (c2.kind === 'segmented') {
+      const box = document.getElementById('g_' + c2.dom);
+      if (box) Array.from(box.children).forEach((b, i) =>
+        b.className = (i === c2.x ? 'on' : ''));
+    }
+  });
+}
+
+/* ---------- panels, grouped by the block each control belongs to ---------- */
+(function () {
+  const order = (D.breakdown || []).map(b => b.block);
+  const groups = {};
+  state.forEach(c => { (groups[c.block] = groups[c.block] || []).push(c); });
+  const names = Object.keys(groups).sort(
+    (a, b) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
+  const pct = {};
+  (D.breakdown || []).forEach(b => pct[b.block] = b.pct_dynamic);
+
+  $('#panels').innerHTML = names.map(nm => {
+    const p = pct[nm];
+    const chip = (p == null) ? '' : '<span class="badge b-info">' + f2(p) + '% of dynamic</span>';
+    return '<div class="panel"><h2><span><span class="sw" style="background:'
+      + (colour[nm] || '#64748b') + '"></span> ' + esc(nm) + '</span>' + chip + '</h2>'
+      + groups[nm].map(ctlHtml).join('') + '</div>';
+  }).join('');
+
+  state.forEach(c => {
+    if (c.kind === 'segmented') {
+      const box = document.getElementById('g_' + c.dom);
+      Array.from(box.children).forEach((b, i) =>
+        b.onclick = () => { c.x = i; refresh(); });
+    } else {
+      const r = document.getElementById('r_' + c.dom);
+      r.value = String(c.bx);           // set from JS too: a browser restores form state
+      r.addEventListener('input', () => { c.x = +r.value; refresh(); });
+    }
+  });
+})();
+
+function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+function ctlHtml(c) {
+  const drift = c.clean ? '' :
+    ' <span class="badge b-warn" title="the baseline did not return to its starting value after this setting '
+    + 'was varied, so values derived from it are indicative only">baseline changed</span>';
+  const head = '<div class="ctl"><span class="lab">' + esc(c.label) + drift + '</span>'
+    + '<div class="vals"><span id="s_' + c.dom + '"></span>'
+    + '<span><span class="val" id="v_' + c.dom + '"></span> '
+    + '<span id="d_' + c.dom + '"></span></span></div>';
+  if (c.kind === 'segmented') {
+    const n = c.stops.length, cols = n <= 3 ? n : (n === 4 ? 2 : 3);
+    return head + '<div class="seg" id="g_' + c.dom + '" style="grid-template-columns:repeat('
+      + cols + ',1fr)">'
+      + c.stops.map(s => '<button>' + esc(s.label) + '</button>').join('')
+      + '</div></div>';
+  }
+  return head + '<input type="range" autocomplete="off" id="r_' + c.dom
+    + '" min="0" max="' + (c.stops.length - 1) + '" step="1" value="' + c.bx + '">'
+    + '<div class="rng">' + esc(c.stops[0].label) + ' — '
+    + esc(c.stops[c.stops.length - 1].label) + ' · '
+    + c.stops.length + ' calculated points</div></div>';
+}
+
+/* ---------- breakdown ---------- */
+(function () {
+  const bk = D.breakdown || [];
+  const max = Math.max.apply(null, bk.map(b => b.watts).concat([1]));
+  $('#bk tbody').innerHTML = bk.length ? bk.map(b =>
+    '<tr><td><span class="sw" style="background:' + (colour[b.block] || '#64748b')
+    + '"></span> ' + esc(b.block) + '</td><td class="num">' + f3(b.watts)
+    + '</td><td class="num">' + (b.pct_dynamic == null ? '—' : f2(b.pct_dynamic) + '%')
+    + '</td><td><div class="bar" style="width:' + (b.watts / max * 100).toFixed(1)
+    + '%;background:' + (colour[b.block] || '#64748b') + '"></div></td></tr>').join('')
+    : '<tr><td colspan="4" class="sub">No breakdown in this run.</td></tr>';
+  $('#bkNote').textContent = W.bk + (SPLIT ? '' : ' · no static/dynamic split on this device');
+})();
+
+/* ---------- gaps ---------- */
+(function () {
+  const g = D.gaps || [];
+  if (!g.length) { $('#gapsPanel').style.display = 'none'; return; }
+  $('#gaps tbody').innerHTML = g.map(x =>
+    '<tr><td>' + esc(x.what) + '</td><td class="sub">' + esc(x.reason)
+    + '</td><td class="num">' + watts(x.watts_at_baseline) + '</td></tr>').join('');
+})();
+
+/* ---------- estimate: verdict, SKU, requirements, rails ---------- */
+/* Column names and rows come from the engine through the data; this file knows none. */
+function tableHtml(tbl) {
+  if (!tbl || !tbl.rows || !tbl.rows.length) return '';
+  return '<table><thead><tr>' + tbl.columns.map(c => '<th>' + esc(c) + '</th>').join('')
+    + '</tr></thead><tbody>' + tbl.rows.map(r => '<tr>' + r.map(v =>
+      '<td' + (typeof v === 'number' ? ' class="num"' : '') + '>'
+      + (v == null ? '<span class="gap">—</span>' : esc(typeof v === 'number' ? f3(v) : v))
+      + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+}
+(function () {
+  const VERDICT = { OK: ['b-ok', 'Within budget'], AT_RISK: ['b-warn', 'At risk'],
+                    OVER: ['b-bad', 'Over budget'], NO_BUDGET: ['b-info', 'No budget stated'] };
+  if (D.verdict) {
+    const v = D.verdict, m = VERDICT[v.status] || ['b-info', v.status];
+    $('#verdictPanel').style.display = '';
+    $('#verdictPanel').innerHTML = '<h2>Verdict <span class="badge ' + m[0] + '">' + m[1]
+      + '</span></h2><div class="sub">' + esc(v.basis) + '</div>'
+      + (v.status === 'NO_BUDGET'
+          ? '<div class="note">No power budget was given, so nothing here says whether this '
+            + 'fits. State a budget in watts to get a verdict.</div>' : '');
+  }
+  const sku = D.device && D.device.sku_lock;
+  if (sku) {
+    const names = { base_device: 'Base device', package: 'Package',
+                    speed_grade: 'Speed grade', temp_grade: 'Temperature grade' };
+    $('#skuPanel').style.display = '';
+    $('#sku tbody').innerHTML = Object.keys(names).map(k =>
+      '<tr><td>' + names[k] + '</td><td>' + esc(sku[k].value) + '</td><td class="sub">'
+      + (sku[k].source === 'user' ? 'stated by you' : 'confirmed by you')
+      + '</td></tr>').join('');
+  }
+  const rq = D.requirements || [];
+  if (rq.length) {
+    $('#reqPanel').style.display = '';
+    $('#req tbody').innerHTML = rq.map(r =>
+      '<tr><td>' + esc(r.rid) + '</td><td>' + esc(r.claim) + '</td><td class="sub">'
+      + esc(r.source || '') + ' <code>' + esc(r.source_type) + '</code></td><td>'
+      + esc(r.target_block || '—') + '</td><td>'
+      + (r.expected_value == null ? '—' : esc(r.expected_value)) + '</td><td>'
+      + '<span class="badge ' + (r.status === 'modelled' ? 'b-ok' : 'b-warn') + '">'
+      + esc(r.status) + '</span></td></tr>').join('');
+  }
+  const rl = D.rails;
+  if (rl) {
+    $('#railPanel').style.display = '';
+    $('#railNote').textContent = rl.consolidation ? 'rail consolidation: ' + rl.consolidation : '';
+    $('#rails').innerHTML = rl.available
+      ? '<h3>Rail characteristics</h3>' + tableHtml(rl.characteristics)
+        + '<h3>Power delivery</h3>' + tableHtml(rl.delivery)
+      : '<div class="sub">' + esc(rl.note || 'This part has no power design.') + '</div>';
+  }
+})();
+
+/* ---------- baseline readouts and the explanatory note ---------- */
+$('#base').textContent = f2(D.baseline.total_w) + ' W';
+$('#baseNote').textContent = W.baseNote + ' Restore tolerance '
+  + f3(D.baseline.drift_tolerance_w) + ' W.';
+$('#explain').textContent = 'Every position on every control is a PDM-calculated point — '
+  + 'nothing between them is interpolated. Combined values come from the measured grid, so '
+  + 'moving several controls together still reads a calculated total.'
+  + (SPLIT ? '' : ' This device reports no static/dynamic split, so those fields stay blank.');
+
+$('#reset').onclick = () => { state.forEach(c => c.x = c.bx);
+  state.forEach(c => { const r = document.getElementById('r_' + c.dom); if (r) r.value = String(c.bx); });
+  refresh(); };
+
+refresh();
+</script>
+</body>
+</html>

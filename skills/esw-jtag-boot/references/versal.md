@@ -36,50 +36,16 @@ The helper never writes these registers or changes board boot mode.
 
 ## Commands
 
-Arguments are positional. Invoke XSDB after artifact validation:
+After artifact validation, use the [Versal command in SKILL.md](../SKILL.md).
+Enumerate `targets -target-properties` and refine the filter until it matches
+exactly one intended device. For example:
 
-```bash
-xsdb <skill-dir>/scripts/versal_jtag_boot.tcl versal /deploy/boot.bin tcp:board-host:3121 'name =~ "Versal*"'
+```text
+name == "Versal <device>" && jtag_cable_ctx == "<observed-cable-context>"
 ```
 
-For Versal Net, pass `versal-net` as the first argument with its board-matched image
-and observed target filter.
-
-The broad filter is suitable only when it matches exactly one intended device. Enumerate
-`targets -target-properties` first. Refine the filter with the observed device name and
-`jtag_cable_ctx` when needed. `local` uses XSDB's default local connection.
-
-The loading sequence is:
-
-```tcl
-connect -url tcp:board-host:3121
-targets -set -filter {name == "Versal <device>" && jtag_cable_ctx == "<observed-cable-context>"}
-rst -system
-after 1000
-targets -set -filter {name == "Versal <device>" && jtag_cable_ctx == "<observed-cable-context>"}
-device program /deploy/boot.bin
-disconnect
-```
-
-The helper checks that exactly one Versal device matches before each selection. It prints
-the commands with Tcl-safe argument quoting, reports `IMAGE_DOWNLOADED` after successful
-programming and disconnects its own session. Keep the XSDB log and display the exact shell
-invocation and `device program` command in the response. A programming success does not establish U-Boot readiness.
-
-## Validation status
-
-The reset, reselect and `device program` sequence completed on VEK280
-(`Versal xcve2802`) and on VEK385 (`Versal Gen 2 xc2ve3858`) through a remote hw_server,
-using XSDB 2026.2 and EDF 2026.2 images. On Versal Gen 2 the CRP boot-mode registers
-confirmed JTAG mode. Reset, reselection and `device program` returned `IMAGE_DOWNLOADED`.
-Versal Net support uses the same flow and register definitions, confirmed against
-Vitis 2026.2 `xilplmi_v2_5/src/versal_net/server/xplmi_hw.h`. Its successful load
-sequence and failure handling have been checked with mocked XSDB commands; it has
-not been validated on Versal Net hardware.
-
-These runs validate image programming only; U-Boot prompt arrival and Linux boot were
-not checked. They predate the current helper revision, which has passed offline mocked
-tests only.
+The helper prints the Tcl commands it runs. Follow step 5 in [SKILL.md](../SKILL.md)
+when reporting the result.
 
 ## Failure interpretation
 

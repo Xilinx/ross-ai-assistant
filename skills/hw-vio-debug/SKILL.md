@@ -9,7 +9,7 @@ description: >-
 license: MIT
 compatibility: Requires Vivado 2026.1+, hardware with a VIO core, and access to either vivado-mcp or chipscope-mcp.
 metadata:
-  version: "1.2.4"
+  version: "1.2.5"
   stage: beta
 ---
 
@@ -17,9 +17,9 @@ metadata:
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 SPDX-License-Identifier: MIT
 -->
-# VIO Debug (EA)
+# VIO Debug
 
-> **Early Access** — this skill may change before general availability.
+> **Beta** — this skill may change before general availability.
 
 Interacts with VIO debug cores on live hardware: discover → read inputs → drive outputs → monitor activity.
 

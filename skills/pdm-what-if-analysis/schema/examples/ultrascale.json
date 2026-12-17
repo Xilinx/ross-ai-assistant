@@ -1,0 +1,445 @@
+{
+  "schema_version": 1,
+  "generated": "2026-09-28T14:00:00+04:00",
+  "tool": {
+    "name": "PDM",
+    "engine_version": "2026.2.0",
+    "requested_engine_version": null,
+    "version_match": true
+  },
+  "source": {
+    "kind": "xpe_import",
+    "path": "/x/real_design_example.xpe",
+    "design": "ultrascale_plus_example_top",
+    "design_state": "placed",
+    "activity_level": "vectorless",
+    "data_version": "2022.1",
+    "reported_total_w": 44.531,
+    "import_warnings": [
+      {
+        "text": "clocks implicitly created for unclocked logic",
+        "category": "clock_invented",
+        "affects_confidence": true
+      }
+    ],
+    "origin": "xpe"
+  },
+  "cost_model": {
+    "seconds_per_point": 2.638,
+    "points_per_call": 110,
+    "execution_limit_s": 600.0,
+    "grid_points": 24,
+    "measured_pass_seconds": 63.3
+  },
+  "scenarios": [],
+  "advisor": [
+    {
+      "control_id": "voltage.vccint",
+      "change": "0.85 V -> 0.80 V",
+      "delta_w": -2.648,
+      "new_total_w": 41.483,
+      "rebuild": false,
+      "note": "operating-point change"
+    },
+    {
+      "control_id": "clock.freq",
+      "change": "300 MHz -> 200 MHz",
+      "delta_w": -1.765,
+      "new_total_w": 42.366,
+      "rebuild": true
+    }
+  ],
+  "gaps": [
+    {
+      "what": "cpm5_config",
+      "reason": "populated but exposes no writable fields",
+      "watts_at_baseline": null
+    }
+  ],
+  "assumptions": [],
+  "device": {
+    "part": "XCZU19EG-FFVC1760-2-I",
+    "family": "Zynq UltraScale+ MPSoC",
+    "architecture": "UltraScale+",
+    "capability_signature": "bram/bram_config+clock/clock_config+logic/logic_config+uram/uram_config",
+    "power_read_path": "scalar",
+    "total_scope": "die",
+    "split_available": true,
+    "tj_min_c": 0.0,
+    "tj_max_c": 100.0
+  },
+  "baseline": {
+    "total_w": 44.131,
+    "static_w": 1.347,
+    "dynamic_w": 42.784,
+    "tj_c": 100.0,
+    "process": "Typical",
+    "drift_tolerance_w": 0.002,
+    "fingerprint": {
+      "blocks_w": {
+        "logic": 12.5,
+        "io": 9.1
+      },
+      "record_counts": {
+        "logic/logic_config": 379,
+        "io/io_config": 72
+      }
+    }
+  },
+  "breakdown": [
+    {
+      "block": "logic",
+      "watts": 12.5,
+      "pct_dynamic": 24.6
+    },
+    {
+      "block": "io",
+      "watts": 9.1,
+      "pct_dynamic": 17.9
+    }
+  ],
+  "controls": [
+    {
+      "id": "thermal.tj",
+      "label": "Junction temperature",
+      "block": "Environment",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 2,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 6.62,
+      "stops": [
+        {
+          "x": 25,
+          "label": "25 C",
+          "total_w": 37.511,
+          "static_w": 0.673,
+          "dynamic_w": 36.838
+        },
+        {
+          "x": 60,
+          "label": "60 C",
+          "total_w": 41.042,
+          "static_w": 1.01,
+          "dynamic_w": 40.032
+        },
+        {
+          "x": 100,
+          "label": "100 C",
+          "total_w": 44.131,
+          "static_w": 1.347,
+          "dynamic_w": 42.784
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "process.corner",
+      "label": "Process corner",
+      "block": "Environment",
+      "kind": "segmented",
+      "field_type": "string",
+      "range_source": "valid_values",
+      "baseline_index": 0,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 1.5,
+      "stops": [
+        {
+          "x": "Typical",
+          "label": "Typical",
+          "total_w": 44.131,
+          "static_w": 1.347,
+          "dynamic_w": 42.784
+        },
+        {
+          "x": "Maximum",
+          "label": "Maximum",
+          "total_w": 45.631,
+          "static_w": 1.482,
+          "dynamic_w": 44.149
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "voltage.vccint",
+      "label": "VCCINT voltage level",
+      "block": "Environment",
+      "kind": "segmented",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 1,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 4.855,
+      "stops": [
+        {
+          "x": 0.8,
+          "label": "0.80 V",
+          "total_w": 41.483,
+          "static_w": 1.347,
+          "dynamic_w": 40.136
+        },
+        {
+          "x": 0.85,
+          "label": "0.85 V",
+          "total_w": 44.131,
+          "static_w": 1.347,
+          "dynamic_w": 42.784
+        },
+        {
+          "x": 0.88,
+          "label": "0.88 V",
+          "total_w": 46.338,
+          "static_w": 1.347,
+          "dynamic_w": 44.991
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "clock.freq",
+      "label": "Clock frequency",
+      "block": "logic",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 1,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 3.53,
+      "stops": [
+        {
+          "x": 200,
+          "label": "200 MHz",
+          "total_w": 42.366,
+          "static_w": 1.347,
+          "dynamic_w": 41.019
+        },
+        {
+          "x": 300,
+          "label": "300 MHz",
+          "total_w": 44.131,
+          "static_w": 1.347,
+          "dynamic_w": 42.784
+        },
+        {
+          "x": 400,
+          "label": "400 MHz",
+          "total_w": 45.896,
+          "static_w": 1.347,
+          "dynamic_w": 44.549
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "logic.toggle_rate",
+      "label": "Logic toggle rate",
+      "block": "logic",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 0,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 2.207,
+      "stops": [
+        {
+          "x": 0.1,
+          "label": "0.1",
+          "total_w": 44.131,
+          "static_w": 1.347,
+          "dynamic_w": 42.784
+        },
+        {
+          "x": 0.25,
+          "label": "0.25",
+          "total_w": 45.014,
+          "static_w": 1.347,
+          "dynamic_w": 43.667
+        },
+        {
+          "x": 0.5,
+          "label": "0.5",
+          "total_w": 46.338,
+          "static_w": 1.347,
+          "dynamic_w": 44.991
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    },
+    {
+      "id": "io.output_load",
+      "label": "IO output load",
+      "block": "io",
+      "kind": "slider",
+      "field_type": "float",
+      "range_source": "valid_values",
+      "baseline_index": 0,
+      "clean": true,
+      "drift_w": 0.0,
+      "span_w": 1.324,
+      "stops": [
+        {
+          "x": 5,
+          "label": "5 pF",
+          "total_w": 44.131,
+          "static_w": 1.347,
+          "dynamic_w": 42.784
+        },
+        {
+          "x": 10,
+          "label": "10 pF",
+          "total_w": 44.572,
+          "static_w": 1.347,
+          "dynamic_w": 43.225
+        },
+        {
+          "x": 20,
+          "label": "20 pF",
+          "total_w": 45.455,
+          "static_w": 1.347,
+          "dynamic_w": 44.108
+        }
+      ],
+      "provenance": "default",
+      "provenance_note": "no value supplied"
+    }
+  ],
+  "combination": {
+    "threshold_w": 0.1,
+    "spot_checks": [
+      {
+        "pair": "logic.toggle_rate x io.output_load",
+        "measured_w": 47.662,
+        "additive_w": 47.662,
+        "interaction_w": 0.0
+      }
+    ],
+    "clusters": [
+      {
+        "id": "pl",
+        "axes": [
+          "logic.toggle_rate",
+          "io.output_load"
+        ],
+        "grid": {
+          "0-0": {
+            "total_w": 44.131,
+            "static_w": 1.347,
+            "dynamic_w": 42.784
+          },
+          "0-1": {
+            "total_w": 44.572,
+            "static_w": 1.347,
+            "dynamic_w": 43.225
+          },
+          "0-2": {
+            "total_w": 45.455,
+            "static_w": 1.347,
+            "dynamic_w": 44.108
+          },
+          "1-0": {
+            "total_w": 45.014,
+            "static_w": 1.347,
+            "dynamic_w": 43.667
+          },
+          "1-1": {
+            "total_w": 45.455,
+            "static_w": 1.347,
+            "dynamic_w": 44.108
+          },
+          "1-2": {
+            "total_w": 46.338,
+            "static_w": 1.347,
+            "dynamic_w": 44.991
+          },
+          "2-0": {
+            "total_w": 46.338,
+            "static_w": 1.347,
+            "dynamic_w": 44.991
+          },
+          "2-1": {
+            "total_w": 46.779,
+            "static_w": 1.347,
+            "dynamic_w": 45.432
+          },
+          "2-2": {
+            "total_w": 47.662,
+            "static_w": 1.347,
+            "dynamic_w": 46.315
+          }
+        }
+      },
+      {
+        "id": "env_tj",
+        "axes": [
+          "thermal.tj"
+        ]
+      },
+      {
+        "id": "env_process",
+        "axes": [
+          "process.corner"
+        ]
+      },
+      {
+        "id": "env_vccint",
+        "axes": [
+          "voltage.vccint"
+        ]
+      },
+      {
+        "id": "env_clock",
+        "axes": [
+          "clock.freq"
+        ]
+      }
+    ]
+  },
+  "audit": [
+    {
+      "id": "XPE_REPRO",
+      "status": "REVIEW",
+      "claim": "the model reproduces the export's total within 1%",
+      "value": {
+        "kind": "pair",
+        "a_label": "export",
+        "a_w": 44.531,
+        "b_label": "model",
+        "b_w": 44.131
+      }
+    },
+    {
+      "id": "logic.toggle_rate",
+      "status": "OK",
+      "claim": "sweep restored baseline",
+      "value": {
+        "kind": "pair",
+        "a_label": "span",
+        "a_w": 2.348,
+        "b_label": "drift",
+        "b_w": 0.0
+      }
+    },
+    {
+      "id": "IMP",
+      "status": "OK",
+      "claim": "model still matches the import",
+      "value": {
+        "kind": "watts",
+        "w": 44.131
+      }
+    }
+  ],
+  "variant": "whatif"
+}

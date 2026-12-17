@@ -1,0 +1,56 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// Match the model's stock ONNX Gemm, C = W . A + B, and replace it with the
+// custom op (custom_gemm_bias.yaml), packing its constant operands into the
+// layout the kernel reads. The model carries the LOGICAL tensors; this pattern
+// builds the tutorial's host-packed weights:
+//
+//   W [N, K] f32, B [N, 1] f32  ->  W_aug [N, K + BLK_K] bf16 = [ W | B | 0 ]
+//
+// i.e. the bias folded in as one extra reduction tile (column K = bias, the
+// other BLK_K - 1 columns zero). The 8x8 blocking of W_aug is done by the
+// tiling's DMA access patterns, not here. The kernel reads bf16, so the
+// pattern also casts W_aug to bf16 (round-to-nearest-even).
+//
+// The chain only uses constants, so the frontend folds it into one constant:
+// no op is added to the graph and the kernel/tiling are unchanged.
+// The activation A is untouched.
+//
+// All hardcoded values are at the top of the pattern; the packing code derives
+// every shape from them and from the matched operand types.
+#include "shared/custom_ops.pdll"
+
+Pattern match_gemm_bias with benefit(0) {
+    // ======== hardcoded: the layer this kernel/tiling is built for ========
+    // Only fire on a plain C = W . A + B (no scaling, no transposes) with the
+    // logical weights and bias of that layer. Any other Gemm is left to the
+    // regular VAIML lowering.
+    let wtsType = type<"tensor<128x64xf32>">;
+    let biasType = type<"tensor<128x1xf32>">;
+
+    let gemm = op<onnx.Gemm>(wts: Value<wtsType>, a: Value<aType: Type>, bias: Value<biasType>) {alpha = attr<"1.0 : f32">, beta = attr<"1.0 : f32">, transA = attr<"0 : si64">, transB = attr<"0 : si64">} -> (outType: Type);
+    isTopLevel(gemm);
+
+    rewrite gemm with {
+        // ======== hardcoded: kernel/tiling geometry (custom_gemm_bias_tiling.py) ========
+        let BLK_K = 8 : i64;      // mmul reduction edge: W_aug has K + BLK_K columns
+        let ZERO_COLS = 7 : i64;  // BLK_K - 1: zero columns after the bias column
+
+        // ======== everything below is derived ========
+        let fT = type<"f32">;
+        let bfT = type<"bf16">;
+        let N = getElementFromTensorTypeShape(0 : i32, wtsType);
+        let K = getElementFromTensorTypeShape(1 : i32, wtsType);
+
+        // numpy: W_aug = bf16(np.concatenate([W, B, np.zeros((N, BLK_K - 1))], axis=1))
+        let zShape = [N, ZERO_COLS];
+        let zero = op<onnx.Constant>() {value = attr<"dense<0.0> : tensor<1xf32>">} -> (type<"tensor<1xf32>">);
+        let zeros: Value = op<onnx.Expand>(zero, createOnnxI64ConstantFromArrayAttr(zShape, gemm)) -> (getTensorTypeFromArray(zShape, fT));
+        let wAugF32: Value = op<onnx.Concat>(wts, bias, zeros) {axis = 1 : si64} -> (getTensorTypeFromArray([N, K + BLK_K], fT));
+        let wAug: Value = op<onnx.Cast>(wAugF32) {saturate = 1 : si64, to = attr<"bf16">} -> (getTensorTypeFromArray([N, K + BLK_K], bfT));
+
+        // ---- the custom op takes the activation first, then the packed weights
+        replace gemm with createPythonCustomOp(gemm, (a, wAug), "mydomain.mygemm_bias", "custom_gemm_bias.yaml");
+    };
+}

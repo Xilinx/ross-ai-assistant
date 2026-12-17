@@ -5,7 +5,7 @@ description: >
   script in batch mode, validates the block design, and creates the wrapper.
   Consumes PART and VSS. Produces PRJ_NAME and VSS_IMPORT.
 metadata:
-  version: "1.1.0"
+  version: "1.1.1"
 ---
 
 # VSS Import
@@ -34,7 +34,9 @@ It is parameterized via `-tclargs`, so pass the run's values instead of editing 
 - `PRJ_NAME` — Vivado project name (default: `vss_prj`).
 - `PART` — the target part.
 - `VSS_IMPORT` — the basename of the `.vss`, derived from `VSS` (e.g. for
-  `/path/vss/vss_ss.vss`, `VSS_IMPORT=vss_ss`).
+  `/path/vss/vss_ss.vss`, `VSS_IMPORT=vss_ss`). It must equal the VSS `"name"` that the
+  link wrote: the block design and `<VSS_IMPORT>_wrapper` are named after it, so a renamed
+  `.vss` fails the import.
 - `VSS_DIR` — the absolute directory holding the `.vss`, derived from `VSS`
   (e.g. `/path/vss`).
 
@@ -43,7 +45,7 @@ Run it in Vivado batch mode **from `COMPILED_OUT_DIRECTORY`**:
 ```bash
 cd <COMPILED_OUT_DIRECTORY>
 vivado -mode batch -source <skill-dir>/scripts/import_vss.tcl \
-       -tclargs vss_prj <PART> <VSS_IMPORT> <VSS_DIR>
+       -tclargs <PRJ_NAME> <PART> <VSS_IMPORT> <VSS_DIR>
 ```
 
 The script creates the project, runs `vitis::import_vss`, validates the BD, and

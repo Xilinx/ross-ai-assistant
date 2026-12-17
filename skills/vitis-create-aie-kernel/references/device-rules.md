@@ -22,7 +22,8 @@ Check every rule in this file **before** writing any file. If a rule blocks the 
 
 Kernel code can branch on the architecture at compile time with `#if __AIE_ARCH__ >= 20` (AIE-ML) /
 `#else` (AIE). The macro is defined in both x86sim and hw compiles **[C]**. If the user names another
-part, find its architecture in the part datasheet. If you cannot, ask the user. Do not guess.
+part (for example VEK385, AIE-MLv2), this skill has no verified rules for it: do not infer them from a datasheet,
+a platform file or directory names. Refuse as described in [Refusal procedure](#refusal-procedure) and offer VCK190 or VEK280.
 
 ## 2. Data types
 
@@ -82,8 +83,10 @@ Keep at most 2 to 4 accumulators live in a hot loop on AIE and up to 8 on AIE-ML
 | cint16 lanes | 8 **[C]** | 8 or 16 **[C]** (8 used) |
 | Stream access (`readincr_v`) | 128 b per vector read **[C]** | 128 b per vector read **[C]** |
 
-Any `aie::vector<T, N>` whose size is 128/256/512/1024 bits is legal on both. Larger vectors are split
-by the API **[D]**. On AIE, `vector<int16, 8>` (128 b) is legal but `vector<int16, 4>` (64 b) is not.
+Any `aie::vector<T, N>` whose size is 128/256/512/1024 bits is legal on both. A vector wider than 1024 bits
+(for example `vector<int16, 128>`) is documented as split by the API, but it does not compile for AIE
+(`implicit instantiation of undefined template 'aie::detail::native_vector_type<...>'`), so on AIE split the data into
+vectors of at most 1024 bits yourself. Larger vectors do compile on AIE-ML. On AIE, `vector<int16, 8>` (128 b) is legal but `vector<int16, 4>` (64 b) is not.
 Pick LANES so that the per-iteration sample count divides by it.
 
 ## 5. Matrix multiply (`aie::mmul<M, K, N, TA, TB>`) shapes
@@ -173,6 +176,7 @@ When a rule above blocks the request as stated:
 | float16 on VCK190/VEK280 | bfloat16 (VEK280) or float |
 | buffer > one memory module | fewer samples per `run()`, split across kernels (`multi-kernel-graph.md`), or a memory tile (AIE-ML) |
 | DMA tiling of large matrices on VCK190 | in-kernel tiling or a tiler kernel (`multi-kernel-graph.md` §GEMM) |
+| any request for VEK385 (AIE-MLv2) or another part not in §1 | VCK190 (AIE) or VEK280 (AIE-ML), or `vitis-aie` to build it by hand |
 | cfloat on VEK280 | allowed (emulated): proceed, but warn about throughput and suggest float or cint32 if speed matters |
 
 Example reply:
@@ -181,6 +185,10 @@ Example reply:
 > and the compiler crashes on it. Nearest legal options: (a) the same kernel in `float` on VCK190, which
 > doubles the buffer memory to 2 KB per port, or (b) keep bfloat16 and target VEK280 (xcve2802). Which one
 > do you want?
+
+> VEK385 (AIE-MLv2) is not supported by this skill: it has verified rules only for VCK190 (AIE) and VEK280 (AIE-ML), and
+> I do not guess types, accumulators or limits for another architecture. Options: (a) build the same kernel for VEK280, or
+> (b) use the `vitis-aie` skill to build a project you write yourself for VEK385. Which one do you want?
 
 > acc80 is not supported on VEK280 (xcve2802, AIE-ML): AIE-ML has no 80-bit accumulator, and `aie::mul`
 > with an `acc80` tag fails with "no matching function for call to 'mul'". Nearest legal options: (a) keep

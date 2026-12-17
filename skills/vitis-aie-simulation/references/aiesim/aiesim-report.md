@@ -6,7 +6,7 @@ description: >
   the sim console output, and AIESimulator.log (neither of the last two when the
   flow stopped before the launch).
 metadata:
-  version: "1.3.0"
+  version: "1.3.1"
 ---
 
 # AIE Simulation Report Agent
@@ -97,7 +97,7 @@ for further inspection:
   Wallclock: <wall clock time, e.g. 21.2 s>
   Throughput: <per-PLIO MBps, e.g. din1 IN 1428.57 / dout1 OUT 1538.46>
   Switches : <the switches the user asked for beyond the default --input-dir, e.g.
-             "--output-time-stamp=no: output files contain no time values", "--dump-vcd=foo";
+             "--<switch>=<value>: <what it changes>";
              "none" if there were none>
              (if the user asked for both --online and
               --dump-vcd and chose --online, add "--dump-vcd not used, as it cannot be combined
@@ -116,7 +116,8 @@ for further inspection:
                      (open with: vitis -a <that file>, as for the run summary)
     - VCD dump     : <launch-dir>/<name>.vcd   (only if --dump-vcd=<name> was used; the simulator appends .vcd)
     - Online trace : <launch-dir>/trdata.aiesim/events.txt and <launch-dir>/vcdanalyze.log
-                     (only if --online was used; there is no VCD in that case)
+                     (only if --online was used; there is no VCD in that case;
+                     with -wdb also <launch-dir>/system.wdb, system.wcfg, function_wdb_dir/)
     - Profile data : <output folder>/profile_funct_<col>_<row>.*, profile_instr_<col>_<row>.*
                      (only if --profile was used; e.g. profile_funct_24_0.txt; one set per tile,
                       <row> relative to the AIE array)

@@ -56,11 +56,33 @@ class BindingTests(unittest.TestCase):
                                    "mailbox_memory": "mailbox_memory", "device": "device"})
         # One role may claim the block's name explicitly.
         self.assertEqual(cells(mailbox_controller="mailbox")["mailbox_controller"], "mailbox")
+        named = cells(mailbox_controller="blockA/device", mailbox_memory="blockB/device")
+        self.assertEqual(named["mailbox_controller"], "blockA/device")
+        self.assertEqual(named["mailbox_memory"], "blockB/device")
+        for invalid in ("../device", "a//device", "a/*", "/a/device"):
+            with self.assertRaises(binder.BindError):
+                cells(mailbox_memory=invalid)
         # Two roles claiming one cell is refused, naming both.
         with self.assertRaisesRegex(binder.BindError, "mailbox_controller mailbox_memory would all create cell 'mailbox'"):
             cells(mailbox_controller="mailbox", mailbox_memory="mailbox")
         with self.assertRaisesRegex(binder.BindError, "instance must be a cell name"):
             cells(mailbox_memory="1bad")
+
+    def test_unparsable_input_names_the_file_and_the_line(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "binding_intent.json"
+            path.write_text('{"schema_version": 1}\nEOF\n')
+            with self.assertRaises(binder.BindError) as caught:
+                binder.load_object(path)
+        message = str(caught.exception)
+        self.assertIn("binding_intent.json is not valid JSON", message)
+        self.assertIn("line 2: 'EOF'", message)
+
+    def test_a_design_spec_given_as_intent_points_at_the_intent_format(self):
+        with self.assertRaises(binder.BindError) as caught:
+            binder.validate_intent({"device": "xczu4cg", "blocks": [{"name": "ps"}]})
+        self.assertIn("not a copy of design_spec.json", str(caught.exception))
 
     def test_incomplete_probe_rejected(self):
         encoded = base64.b64encode(b"test-part").decode()
@@ -177,6 +199,48 @@ proc get_bd_pins {args} {return {}}
         self.assertIn("unsupported part", observed["attempt_1"])
         resolved = binder.resolve_bindings(self.spec, self.intent, snapshot)
         self.assertEqual(resolved["blocks"]["device"]["vlnv"], "test:ip:device:1.10")
+
+    @unittest.skipUnless(shutil.which("tclsh"), "requires Tcl")
+    def test_probe_skips_candidate_the_part_excludes_without_creating_it(self):
+        # Issue 546: the probe tried blk_mem_gen:8.4 on a Versal part and each create failed with
+        # [BD 5-683]. With ipcfg loaded, as in every real run, the part gate predicts that failure,
+        # so the probe records it and never calls create_bd_cell for the excluded definition.
+        harness = r'''
+proc version {args} {return test-version}
+proc current_project {} {return project}
+proc get_board_part_interfaces {args} {return {}}
+proc get_property {args} {return test-value}
+namespace eval ipcfg {}
+proc ipcfg::part_status {def {part ""}} {
+    if {[string match *unsupported* $def]} {return WRONG_PART}
+    return AVAILABLE
+}
+proc get_ipdefs {args} {
+    if {[string match *unsupported* [lindex $args end]]} {return {test:ip:unsupported:1.0}}
+    return {test:ip:device:1.9 test:ip:device:1.10}
+}
+proc create_bd_cell {args} {
+    puts "CREATE_CALL [lindex $args [expr {[lsearch -exact $args -vlnv] + 1}]]"
+    if {[string match *unsupported* $args]} {error {unsupported part}}
+    return [lindex $args end]
+}
+proc get_bd_cells {args} {return {}}
+proc delete_bd_objs {objects} {}
+proc list_property {args} {return {CONFIG.WIDTH}}
+proc get_bd_intf_pins {args} {return {}}
+proc get_bd_pins {args} {return {}}
+'''
+        result = subprocess.run(
+            ["tclsh"], input=harness + binder.generate_probe_tcl(self.intent),
+            text=True, capture_output=True, check=True,
+        )
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("CREATE_CALL test:ip:unsupported", result.stdout)
+        self.assertIn("CREATE_CALL test:ip:device:1.10", result.stdout)
+        snapshot = binder.parse_probe(result.stdout)
+        observed = snapshot["catalog"]["device"]
+        self.assertIn("WRONG_PART", observed["attempt_1"])
+        self.assertEqual(observed["resolved_vlnv"], "test:ip:device:1.10")
 
     @unittest.skipUnless(shutil.which("tclsh"), "requires Tcl")
     def test_probe_cell_takes_reference_config_before_interfaces_are_read(self):

@@ -1,0 +1,7 @@
+{
+	"mydomain.mx9_gemm": {
+		"inputs": 2,
+		"outputs": 1,
+		"custom_ops_patterns": {"post_frontend_mlir": ["custom_op_mx9_gemm/mx9_gemm_match.pdll"]}
+	}
+}

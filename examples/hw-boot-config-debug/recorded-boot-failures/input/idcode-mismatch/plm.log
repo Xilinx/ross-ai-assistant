@@ -1,0 +1,14 @@
+[0.015]****************************************
+[0.041]Xilinx Versal Platform Loader and Manager 
+[0.067]Release 2026.1   Jun 10 2026  -  10:21:13
+[0.094]Platform Version: v2.0 PMC: v2.0, PS: v2.0
+[0.123]BOOTMODE: 0x0, MULTIBOOT: 0x0
+[0.148]****************************************
+[0.470]Non Secure Boot
+[3.577]PLM Initialization Time 
+[3.605]***********Boot PDI Load: Started***********
+[3.637]Loading PDI from SBI
+[3.659]Monolithic/Master Device
+[3.811]IDCODE Checks failed
+[3.838]0.201 ms: PDI initialization time
+[3.869]PLM Error Status: 0x03260014

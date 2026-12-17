@@ -6,17 +6,24 @@
 Each run resolves the branch head and reuses <cache>/<sha> only when that exact
 commit is already mirrored, so a new upload always produces a new mirror. Only
 small metadata files are fetched for search; a chosen design's folder is
-fetched on demand. Mirrors are data for Vivado; Python never executes them.
+fetched on demand, with the folders of the CED templates it instantiates.
+Mirrors are data for Vivado; Python never executes them.
 """
 import contextlib
 import fcntl
+import fnmatch
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ced_index import parse_design_xml, read_text, strip_comments, tcl_words, version_key  # noqa: E402
 
 REPO = 'https://github.com/Xilinx/XilinxCEDStore.git'
 API = 'https://api.github.com/repos/Xilinx/XilinxCEDStore'
@@ -43,6 +50,27 @@ def safe_root(rel):
     return rel
 
 
+VLNV = re.compile(r'[\w.*+-]+(?::[\w.*+-]+){3}')
+
+
+def template_vlnvs(text):
+    """VLNVs named by `instantiate_example_design ... -template <vlnv>` in Tcl text, read as data.
+
+    A template given through a variable or command substitution cannot be
+    known without evaluating the script and is skipped.
+    """
+    text = strip_comments(text.replace('\\\n', ' '))
+    found = []
+    for match in re.finditer(r'\binstantiate_example_design\b', text):
+        command = re.split(r'[\n;]', text[match.end():], maxsplit=1)[0]
+        words = tcl_words(command)[0]
+        for flag, value in zip(words, words[1:]):
+            value = value.rstrip(']')
+            if flag == '-template' and VLNV.fullmatch(value) and value not in found:
+                found.append(value)
+    return found
+
+
 class Mirror:
     def __init__(self, cache, branch, bundled=None, timeout=180):
         self.cache = Path(cache).resolve()
@@ -51,6 +79,8 @@ class Mirror:
         self.branch, self.bundled, self.timeout = branch, bundled, timeout
         self.path = self.sha = self.source = None
         self.notes = []
+        self.requires = {}
+        self.designs = None
 
     def git(self, *args, cwd=None):
         env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/bin/false')
@@ -152,26 +182,93 @@ class Mirror:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
     def add_design(self, rel):
-        """Fetch one design folder completely; returns its absolute path."""
+        """Fetch one design folder completely, and the templates it instantiates; returns its absolute path.
+
+        A CED can build on another one: edf_base_pl/3.0/run.tcl starts with
+        `instantiate_example_design -template xilinx.com:design:edf_base:*`.
+        Vivado finds that template registered from its metadata, but without
+        its run.tcl and helper scripts it creates nothing, so the PS of the
+        Simple PL design stayed unconfigured and validation failed. Templates
+        are followed recursively; templates() lists the folders added.
+        """
         rel = safe_root(rel)
+        live = self.source in ('live_git', 'live_http')
+        with self.locked() if live else contextlib.nullcontext():
+            order, pending = [], [rel]
+            while pending:
+                current = pending.pop(0)
+                if current in order:
+                    continue
+                order.append(current)
+                if live:
+                    self.fetch(current)
+                if not (self.path / current).is_dir():
+                    raise StoreError('Design folder missing after fetch: ' + current)
+                pending += [r for r in self.template_roots(current) if r not in order]
+        self.requires[rel] = order[1:]
+        return self.path / rel
+
+    def templates(self, rel):
+        """Design folders that add_design fetched for the templates `rel` instantiates, transitively."""
+        return list(self.requires.get(rel, []))
+
+    def fetch(self, rel):
         folder = self.path / rel
         if self.source == 'live_git':
-            with self.locked():
-                # sparse-checkout add rewrites the pattern list and re-checks out
-                # the tree even for a folder already present. begin adds its top 8
-                # designs under this lock, so parallel sessions queued behind each
-                # other: ced-gen_M3's begin outlasted the client's 60 s limit.
-                patterns = self.path / '.git' / 'info' / 'sparse-checkout'
-                listed = patterns.is_file() and '/' + rel + '/' in patterns.read_text().split('\n')
-                if not (listed and folder.is_dir()):
-                    self.git('sparse-checkout', 'add', '/' + rel + '/', cwd=self.path)
+            # sparse-checkout add rewrites the pattern list and re-checks out
+            # the tree even for a folder already present. begin adds its top 8
+            # designs under this lock, so parallel sessions queued behind each
+            # other: ced-gen_M3's begin outlasted the client's 60 s limit.
+            patterns = self.path / '.git' / 'info' / 'sparse-checkout'
+            listed = patterns.is_file() and '/' + rel + '/' in patterns.read_text().split('\n')
+            if not (listed and folder.is_dir()):
+                self.git('sparse-checkout', 'add', '/' + rel + '/', cwd=self.path)
         elif self.source == 'live_http':
             tree = json.loads((self.path / '.tree.json').read_text())
-            files = [p for p in tree if p.startswith(rel + '/')]
-            with self.locked():
-                for path in files:
-                    if not (self.path / path).is_file():
-                        self.download(self.sha, path, self.path)
-        if not folder.is_dir():
-            raise StoreError('Design folder missing after fetch: ' + rel)
-        return folder
+            for path in tree:
+                if path.startswith(rel + '/') and not (self.path / path).is_file():
+                    self.download(self.sha, path, self.path)
+
+    def design_roots(self):
+        """VLNV -> design folder for every design.xml in the mirror, with the defaults the index uses."""
+        if self.designs is None:
+            self.designs = {}
+            for design_xml in sorted((self.path / 'ced').rglob('design.xml')):
+                try:
+                    design = parse_design_xml(design_xml)
+                except (ET.ParseError, OSError):
+                    continue
+                if design['name']:
+                    vlnv = ':'.join([design['vendor'] or 'xilinx.com', design['library'] or 'design', design['name'],
+                                     design['version'] or '1.0'])
+                    self.designs.setdefault(vlnv, design_xml.parent.relative_to(self.path).as_posix())
+        return self.designs
+
+    def resolve_template(self, pattern):
+        """Folder of the design a template VLNV names; a wildcard takes the highest matching version."""
+        designs = self.design_roots()
+        matches = [v for v in designs if fnmatch.fnmatchcase(v, pattern)]
+        if not matches:
+            return None
+        return designs[max(matches, key=lambda v: version_key(v.rsplit(':', 1)[-1]))]
+
+    def template_roots(self, rel):
+        """Design folders for the templates the Tcl files of one fetched folder instantiate."""
+        roots = []
+        for script in sorted((self.path / rel).rglob('*.tcl')):
+            if not script.is_file():
+                continue
+            for pattern in template_vlnvs(read_text(script)):
+                root = self.resolve_template(pattern)
+                try:
+                    if root is None:
+                        raise StoreError('not in the store')
+                    safe_root(root)
+                except StoreError as exc:
+                    note = 'template ' + pattern + ' instantiated by ' + rel + ': ' + str(exc)
+                    if note not in self.notes:
+                        self.notes.append(note)
+                    continue
+                if root != rel and root not in roots:
+                    roots.append(root)
+        return roots

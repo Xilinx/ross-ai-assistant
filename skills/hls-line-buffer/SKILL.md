@@ -1,11 +1,11 @@
 ---
 name: hls-line-buffer
-description: 'HLS line/window buffer for stencil kernels. The LLM generates the structure; this skill fills the gap on TOTAL_ITER drain and verification.'
+description: 'Fill the HLS line-buffer and window-buffer gap for stencil kernels, including TOTAL_ITER drain and verification. Use when generated buffer code misses the drain or the check.'
 license: MIT
 metadata:
   stage: beta
   author: "Sai Akhil Ayyagari"
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.

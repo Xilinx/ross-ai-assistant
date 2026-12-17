@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import sys
 
@@ -86,7 +87,7 @@ def main() -> int:
     inits = {i.name: numpy_helper.to_array(i) for i in model.graph.initializer}
     # Weights are stored in mmul-wave order for the DMA; the reference needs the
     # logical [Cout, Cin, KH, KW] view, which ships alongside as a .npy.
-    w = np.load("ci_doc_conv2d_conv3x3_int8_2stamp/w_ref.npy").astype(np.int32)
+    w = np.load("w_ref.npy").astype(np.int32)
     # bias ships as the raw int8 bytes of int32(b * BIAS_FOLD), rank 4 (i8
     # constants must be rank 3 or 4), so undo that view here.
     b = inits["myconv_bias"].reshape(-1).view(np.int32) // BIAS_FOLD

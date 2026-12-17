@@ -156,18 +156,49 @@ def parse_options(init_text):
     return list(options.values())
 
 
+def literal_list(word):
+    """Elements of a Tcl list that needs no evaluation, or None (`[concat ...]`, `$x` inside)."""
+    body = word[len('[list '):-1] if word.startswith('[list ') and word.endswith(']') else word
+    if body.startswith('['):
+        return None
+    items = tcl_words(body)[0]
+    return None if any('$' in w or '[' in w for w in items) else items
+
+
+def header_list(word, variables):
+    """An updater header word as the names Tcl passes: a `$name` is the list its set line gave it."""
+    if re.fullmatch(r'\$\w+', word) and word[1:] in variables:
+        return list(variables[word[1:]])
+    return tcl_words(word)[0]
+
+
 def parse_updaters(init_text):
-    """Updater headers in definition order, mapped to the proc names Vivado creates for them."""
+    """Updater headers in definition order, mapped to the proc names Vivado creates for them.
+
+    A header may name variables: `gui_updater $watch_params $change_params $code`
+    expands the lists that the init.tcl `set` lines gave them, and the proc takes
+    exactly those names as arguments (Versal IBERT). Each variable resolves to the
+    literal list of its latest `set` before the header. One that is not a literal
+    list stays `$name`, and Tcl then skips the static name check for it.
+    """
     text = strip_comments(init_text)
-    counters, rows = Counter(), []
+    counters, rows, variables = Counter(), [], {}
     prefix = {'updater': 'update_', 'gui_updater': 'update_gui_for_', 'validater': 'validate_'}
-    for match in re.finditer(r'(?m)^\s*(gui_updater|updater|validater)\s', text):
+    for match in re.finditer(r'(?m)^\s*(?:(gui_updater|updater|validater)\s|set\s+([A-Za-z_]\w*)[ \t]+)', text):
+        if match.group(2):
+            words, _ = tcl_words(text, match.end(), 1)
+            value = literal_list(words[0]) if words else None
+            if value is None:
+                variables.pop(match.group(2), None)
+            else:
+                variables[match.group(2)] = value
+            continue
         kind = match.group(1)
         words, _ = tcl_words(text, match.end(), 2)
         if len(words) < 2:
             continue
         rows.append(dict(kind=kind, proc=prefix[kind] + str(counters[kind]),
-                         inputs=tcl_words(words[0])[0], outputs=tcl_words(words[1])[0]))
+                         inputs=header_list(words[0], variables), outputs=header_list(words[1], variables)))
         counters[kind] += 1
     return rows
 

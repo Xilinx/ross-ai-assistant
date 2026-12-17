@@ -1,0 +1,7 @@
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+---
+tiling: "custom_addsub_tiling.py"
+kernel: "custom_addsub.cpp"
+signature:
+  name: addsub_kernel

@@ -3,11 +3,11 @@ name: hls-optimize
 description: Iteratively optimize the HLS kernel against a given criteria (e.g. minimize latency, reduce DSP usage, maximize throughput) by applying and measuring pragma and algorithmic changes.
 license: MIT
 argument-hint: <optimization-criteria>
-compatibility: "Requires Vitis HLS 2026.1+, Python 3.10+, git, and the following skills: hls-run-flow, hls-synth-report, hls-cosim-report, and hls-impl-report."
+compatibility: "Requires Vitis HLS 2026.1+ and the following skills: hls-run-flow, hls-synth-report, hls-cosim-report, and hls-impl-report."
 metadata:
   stage: beta
   author: "Alexandre Isoard"
-  version: "1.0.2"
+  version: "1.0.4"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT
 
 # Skill: hls-optimize
 
-Iteratively modify the kernel to improve performance against an optimization criteria, using the other skills to measure progress and committing each attempt.
+Iteratively modify the kernel to improve performance against an optimization criteria, using the other skills to measure progress and recording each attempt in `OPTIMIZED.md`.
 
 **Optimization criteria**: $ARGUMENTS
 
@@ -26,25 +26,26 @@ Examples:
 - `/hls-optimize maximize throughput (minimize II)`
 - `/hls-optimize reduce LUT count below 5000`
 
-## Init component and git repository
+## Init component
 
-**MANDATORY**: Before any optimization work, you MUST read and execute the `./reference/init-component.md` file.
+**MANDATORY**: Before any optimization work, read and execute `./reference/init-component.md`, which makes sure the component has a `vitis-comp.json`.
 
-**DO NOT** write your own git init commands. **DO NOT** use simplified git commands. You MUST execute the `./reference/init-component.md` file, which includes the `vitis-comp.json` check, specific git configuration, and .gitignore setup.
+## Optimization record and version control
 
-This ensures the HLS component is properly set up, with consistent git configuration, proper .gitignore setup, and correct baseline commit format across all optimization sessions.
+All bookkeeping lives in `OPTIMIZED.md`, in the component directory (the directory that contains `vitis-comp.json`). It is the record of the project: where it started, every attempt, and what was learned, so that a later session, or a sub-agent refreshing its memory, can continue from it. Its format is defined in Step 6.
+Read it at the start of each session to avoid repeating experiments, and when updating it, ensure that each row has enough detail to re-apply the change.
 
 ## Philosophy
 
 **One idea at a time.** Each attempt changes exactly one thing — one pragma, one algorithmic transformation, one loop restructuring. Never combine independent changes in a single attempt. You cannot attribute cause if multiple things changed simultaneously.
 
-**Investigate before moving on.** After each synthesis, read the reports thoroughly. Do not just check whether latency went up or down — understand *why*. Read the loop detail table. Check II and achieved vs. target. Look for warnings in the log. If something unexpected happened, dig into it before proceeding.
+**Investigate before moving on.** After each synthesis, read the reports thoroughly. Do not just check whether latency went up or down — understand *why*. Read the loop table: II (`Interval`), `Issue Type`, latency, and the estimated clock. Look for warnings in the log. If something unexpected happened, dig into it before proceeding.
 
-**Use all available tools.** The synth skill gives access to BC file inspection, QoR JSON, inferred directives, and schedule details. Use `hls-component-basic-info` skill and the `hls-synth-report` skill for a quick overview. In synthesis log to inspect how the pragma used in the code. Use `./hls-scripts/qor_log.py` to track the history of changes. Verify that the change had the expected effect — not just in the report, but in the IR and schedule.
+**Use all available tools.** Use the `hls-component-basic-info` skill for the component layout, and the `hls-synth-report` skill for the synthesis report, the pragma report, and the filtered synthesis log. Use the synthesis log to check how each pragma was applied, and the inferred directives (Step 5d) to see what HLS added on its own. Verify that the change had the expected effect, not just that the numbers moved.
 
-**Experimental changes are valid.** Sometimes the right move is to make a change that you don't expect to improve the metric, but that tests a hypothesis about the tool's behavior. Document what you expected and what actually happened. Understanding the compiler's behavior is itself valuable.
+**Experimental changes are valid.** A change that tests a hypothesis about the tool's behavior, without expecting to improve the metric, is a valid attempt. Record what you expected and what actually happened.
 
-**Do not rush to run cosim or impl.** Use csim+csynth as the inner loop. Only escalate to cosim when csynth shows meaningful improvement (≥ 10% in cycles or a structural change like II reduction). Only run impl when cosim confirms improvement. The expensive steps are a gate, not a rubber stamp.
+**Do not rush to run cosim or impl.** Use csim+csynth as the inner loop; escalate as described in Step 7.
 
 **Verify Vitis environment.** 
 
@@ -52,10 +53,10 @@ This ensures the HLS component is properly set up, with consistent git configura
 which vitis-run
 ```
 
-If not found, check if the environment variable XILINX_VITIS is set. If not, ask the user for the value of XILINX_VITIS. Then source the settings file:
+If not found, check whether `XILINX_VITIS` is set; if not, ask the user for their Vitis install directory. Then source its settings file:
 
 ```bash
-which vitis-run  # must be on PATH — set XILINX_VITIS to your Vitis install if not
+source "$XILINX_VITIS/settings64.sh"
 ```
 
 Do not proceed until `vitis-run` is on PATH.
@@ -67,47 +68,46 @@ Do not proceed until `vitis-run` is on PATH.
 Before making any change, ensure you have a measured baseline to compare against. The baseline consists of:
 
 1. **cosim latency** (cycles) from cosimulation report
-2. **post-route clock period** (ns) from the `hls-impl-report` skill's `postRoute` value (implementation report)
+2. **post-route clock period** (ns) from the `Post-Route` row of the Place & Route Timing Summary in the `hls-impl-report` skill's `implementationReportContent`
 3. **true latency** = cycles × period
-4. **resource utilization** (LUT, FF, DSP, BRAM, URAM) from the `hls-impl-report` skill's `placeRouteResourceSummary` value (implementation report)
+4. **resource utilization** (LUT, FF, DSP, BRAM, URAM) from the Place & Route Resource Summary in the `hls-impl-report` skill's `implementationReportContent`
 
-When you establish the baseline, you must make sure the csimulation, synthesis, cosimulation and implementation flows have all been run successfully. If any of the reports is missing or stale, use skill of `hls-run-flow` to run the corresponding flow before recording the baseline.
+There are two clocks. The **estimated clock** from csynth (top-module `Slack` in the loop table, `HLS 200-871` / `HLS 200-886` warnings in the log) can be very inaccurate: use it only as an early warning. The **post-route clock period** from impl is the real one, and the only one used for true latency and to judge the final design. A bad estimated clock is not a problem if place and route meets a good clock. A huge one, however, warns that the cycle gain may be lost after place and route, and that impl may take very long or fail while Vivado tries to meet the target.
+
+All four flows must have run successfully on the unmodified kernel (see 0c).
 
 ### 0b. Get HLS design reports and data
 
-**MANDATORY**: You MUST call the following functions to get ALL report-related data. **DO NOT** read `.rpt` files directly using file read tools — always use these functions.
+**MANDATORY**: Get all report data through these skills. **DO NOT** read `.rpt` or log files directly: the skills find the right files and filter the logs.
 
 - `hls-synth-report` skill: get the synthesis report and log content.
   - Returns `synthesisReportContent`, `synthesisPragmaReportContent`, and `synthesisLogContent`
 - `hls-cosim-report` skill: get the cosimulation report content and dataflow process/channel content.
   - Returns `coSimulationReportContent` and `dataflowProcessAndChannelContent`
 - `hls-impl-report` skill： get the implementation report content.
-  - Returns `postRoute`, `placeRouteResourceSummary` and `placeRouteFailFast`
+  - Returns `implementationReportContent`
 
 ### 0c. Run HLS flows if reports are missing or stale
 
-If these reports do not exist or are stale, you must use the `hls-run-flow` skill to run the active component HLS flow.
+If a report is missing or stale, run the corresponding flow with the `hls-run-flow` skill.
 Before running csim flow, you must check 'csim.profile_tripcount=1' in .cfg file. If it is not set, update the trip count. When you find it changes the trip count, you must run all flows (csim, csynth, cosim, impl) to get the updated reports before recording the baseline.
 
-### 0d. Log the baseline QoR data for future comparison
-On the unmodified kernel first.
+### 0d. Record the baseline
 
-Call `getSkillResourcePath` function with skillName and relativePath `./hls-scripts/qor_log.py` to get the full path to the script.
-
-Then run `python3 "$qorLogScriptFullPath" --report "$synthesisReportContent"` to get a concise summary of the baseline. The `report` argument is required; the `label` and `csv` arguments are optional.
-Record the baseline before starting optimization iterations.
+On the unmodified kernel, before starting optimization iterations, create `OPTIMIZED.md` (Step 6) with the baseline as attempt 0: a table row with all its numbers, and a section describing the original design and its bottlenecks. If `OPTIMIZED.md` already exists from a previous session, read it, and continue its numbering instead.
 
 ## Step 1: Analyze the kernel
 
 You must call `hls-component-basic-info` skill to get the basic component info, including `component_name`, `source_files`, `testbench_files`, `include_paths`, `top_function`. Read this information along with the `synthesisReportContent` and `synthesisLogContent` to analyze the kernel and identify bottlenecks.
 
-- **High II on inner loops** → memory port bottleneck or long recurrence chain. Check loop table for `II achieved` vs `II target`. Read the warning messages in `synthesisLogContent` for the root cause.
-- **Large iteration latency on unpipelined loops** → missing pipeline pragma, or loop not eligible for pipelining (e.g. variable trip count, non-trivial control flow, contains sub-loop).
-- **Low resource utilization** → opportunity to trade area for performance (unrolling, partitioning). DSP at 2% means 98% of compute is still sequential.
+- **High II on inner loops** → memory port bottleneck or long recurrence chain. In the loop table, `Interval` is the achieved II; `Issue Type` = `II` (with `Violation Type`, e.g. `Resource Limitation`) marks a loop that missed the `II=` of its pragma. A `PIPELINE` without `II=`, or a loop HLS pipelines on its own, has no target, so its `Issue Type` stays `-` even when `Interval` > 1.
+- **Large iteration latency on unpipelined loops** → missing pipeline pragma, or loop not eligible for pipelining (contains a sub-loop that cannot be fully unrolled, e.g. an inner loop with a variable bound). A variable bound alone does not prevent pipelining.
+- **Low resource utilization** → opportunity to trade area for performance (unrolling, partitioning).
 - **High resource utilization** → risk of fit; verify after every change.
 - **Sequential outer loop containing pipelined inner loop** → inner pipeline restarts on every iteration, dominant latency term.
+- **Negative `Slack` on the top module** → the estimated clock misses the target; see Step 5b.
 
-Also read the Violation Report in the `synthesisLogContent` carefully — it identifies exactly which dependency causes each II violation, including the variable name and memory port.
+For each II violation, read its warnings in `synthesisLogContent` (e.g. `HLS 200-448`, `HLS 200-880`): they name the array, its RAM core and the conflicting operations. If the cause is not clear, the `hls-ii-diagnose` skill classifies it.
 
 ## Step 2: Form a hypothesis
 
@@ -117,8 +117,6 @@ Before touching any code, write down:
 2. **What you expect to happen** in the `synthesisReportContent` (loop II, latency, resources)
 3. **What would confirm the hypothesis** (e.g. "II drops from 5 to 2 because we have 2 memory ports now")
 4. **What would falsify it** (e.g. "II stays at 5 despite partition → the bottleneck is the FMA recurrence, not memory")
-
-This forces you to understand the compiler before running it, and makes failed experiments informative.
 
 ## Step 3: Choose one optimization technique
 
@@ -132,11 +130,11 @@ Pick one technique per attempt. See the full technique catalogue below.
 | Loop unroll (partial) | `#pragma HLS UNROLL factor=<N>` | Replicates loop body N times, reduces trip count by N | Inner loop with known trip count divisible by N |
 | Loop unroll (full) | `#pragma HLS UNROLL` | Fully unrolls loop; all iterations in parallel | Short loops (≤ 16 iterations), sufficient resources, constant loop trip count |
 | Array partition (cyclic) | `#pragma HLS ARRAY_PARTITION variable=<x> cyclic factor=<N> dim=<D>` | Creates N memory banks; N parallel accesses per cycle | Memory port II bottleneck |
-| Array partition (complete) | `#pragma HLS ARRAY_PARTITION variable=<x> complete dim=<D>` | Fully registers the array (no BRAM) | Small arrays only |
+| Array partition (complete) | `#pragma HLS ARRAY_PARTITION variable=<x> complete dim=<D>` | Splits dimension D into individual elements; registers only (no BRAM) for a 1-D array or `dim=0` | Small arrays only |
 | Array partition (block) | `#pragma HLS ARRAY_PARTITION variable=<x> block factor=<N> dim=<D>` | Splits into N contiguous blocks | When access pattern is block-sequential |
 | Loop flatten | `#pragma HLS LOOP_FLATTEN` | Merges nested loops into a single loop counter | Nested loops with loop-invariant bounds |
 | Dataflow | `#pragma HLS DATAFLOW` | Task-level pipelining between functions or loops | Sequential stages that can overlap, non-innerloop pipelining |
-| Expression balance | `#pragma HLS EXPRESSION_BALANCE` | Allow expression tree balancing on float | Floating point reductions in critical path |
+| Expression balance | `#pragma HLS EXPRESSION_BALANCE` | Integer expressions are balanced by default (`off` disables it); float/double expressions are balanced only with the global `syn.compile.unsafe_math_optimizations=1` in the config file (applies to the whole design; reorders operations, changes rounding) | Float reductions in the critical path where reassociation is acceptable (set the option) |
 
 ### Algorithmic changes (higher risk, higher reward)
 
@@ -159,59 +157,52 @@ Pick one technique per attempt. See the full technique catalogue below.
 #include <ap_float.h>            // ap_float<W,E> — floating-point arithmetic with custom precision
 #include <hls_math.h>            // hls::sqrt, hls::exp, etc. — HLS-optimized math
 #include <hls_vector.h>          // hls::vector<T,N> — SIMD-style vectorized types
-#include <hls_array_partition.h> // hls::scatter<T,K>, hls::gather<T,K> — SIMD-style scatter/gather on local arrays
+#include <hls_array_partition.h> // hls::array_partition<T,N,K> (local arrays); hls::gather/scatter<T,K> on arrays partitioned cyclic factor=K
 #include <hls_stream.h>          // hls::stream<T> — FIFO communication between tasks
 #include <hls_burst_maxi.h>      // hls::burst_maxi — high-performance M-AXI burst
 ```
 
 ## Step 4: Implement the change
 
-Use the template to launch a sub-agent for each attempt. Fill in all bracketed fields before launching.
-
-Key rules for the sub-agent:
-- Make **only** the described change. Do not opportunistically fix other things.
-- After each tool run, **read the output carefully** before deciding to proceed.
-- If csynth warnings or loop table do not match the hypothesis, investigate before escalating.
+Use `./template.md` to launch a sub-agent for each attempt. Fill in all bracketed fields before launching. The template tells the sub-agent to make only the described change, run csim and csynth, investigate, and report back without reverting.
 
 ## Step 5: Investigate the result thoroughly
 
-For `run csynth`, do not just check the summary. Investigate systematically:
+After `run csynth`, call the `hls-synth-report` skill and investigate systematically. `synthesisLogContent` keeps all warnings, but only the INFO messages about array partitioning, unrolling, flattening and II violations: check pipelining and dataflow in the loop table of `synthesisReportContent` instead.
 
-### 5a. Check for ignored-pragma warnings in the HLS log
+### 5a. Check for ignored-pragma warnings
 
-Do this first — before reading any report. HLS frequently silently ignores pragmas that cannot be applied and emits a warning explaining why. If a pragma was ignored, the change you intended was **not applied** and the csynth result reflects the unmodified schedule. Reading the reports without knowing this leads to wrong conclusions.
+Do this first: if a pragma was not applied, the csynth result reflects the unmodified schedule.
 
-check `pragma\|ignored\|cannot\|not applied\|warning` in `$synthesisLogContent` for any ignored pragma warnings.
+```bash
+echo "$synthesisLogContent" | grep -iE "warning|ignored|cannot|unable"
+```
 
-Common ignored-pragma patterns to look for:
+Also check the `Ignored Pragmas` list in `synthesisPragmaReportContent` (it can list a pragma on an inlined function that was in fact applied: confirm with the loop table).
 
-| Warning text (approximate) | Meaning |
+| Message (ID) | Meaning |
 |---|---|
-| `pragma HLS PIPELINE ignored` | Loop is not eligible for pipelining (e.g. contains a sub-loop, variable trip count, or non-trivial control flow). |
-| `pragma HLS UNROLL factor=N ignored` | Loop body cannot be fully unrolled (e.g. trip count not statically known, or factor does not divide trip count). |
-| `pragma HLS ARRAY_PARTITION … ignored` | Variable is not a local array, or partition dim exceeds array rank. |
-| `pragma HLS LOOP_FLATTEN ignored` | Loop bounds are not loop-invariant — flattening would change semantics. |
-| `pipeline II target … cannot be achieved` | The target II was set but the scheduler could only achieve a higher value. Check the Violation Report for root cause. |
+| `Unable to satisfy pipeline directive for loop ...: contains subloop(s) that are not unrolled or flattened` (SCHED 204-61) | PIPELINE not applied: a sub-loop could not be fully unrolled (e.g. variable inner bound). Pipeline the inner loop instead, or give it a constant bound. |
+| `Cannot unroll loop ... as it has a variable trip count` (HLS 214-187) | Full unroll not applied (also when it is implied by a PIPELINE on an outer loop). |
+| `Ignored unsupported array_partition pragma` (HLS 214-253) | `dim` exceeds the array rank, or a function argument's array size does not match its call site. |
+| II violation (HLS 200-448, HLS 200-880) | PIPELINE applied, but the II target was not met: see 5c. |
+| `Estimated clock period ... exceeds the target` (HLS 200-871), `Cannot meet target clock period` (HLS 200-886) | The schedule misses the clock: see 5b. |
+
+A partial `UNROLL factor=N` whose factor does not divide the trip count, and a `LOOP_FLATTEN` with a variable inner bound, are still applied (HLS 214-188, HLS 214-381).
 
 If a pragma was ignored, fix the pragma or restructure the code and re-run before drawing any conclusions from the reports.
 
 ### 5b. Read the synthesis report
 
-Use the `synthesisReportContent` to check the loop table for the loops of interest. Look at II achieved vs. target, iteration latency, and resource usage.
-
-Check:
-- Did II change on the expected loop?
-- Did II change on any other loop (unexpected side effect)?
+In the loop table of `synthesisReportContent`, for the loops of interest, check:
+- Did II (`Interval`) change on the expected loop? On any other loop (unexpected side effect)?
 - Did total latency change by the expected factor?
 - Did resource usage change? By how much?
+- Did the estimated clock change? It is only an early warning (see Step 0a), so ignore small changes. If it now exceeds the target by a wide margin (a negative `Slack` on the top module, `HLS 200-871` / `HLS 200-886` in `synthesisLogContent`), do not count the cycle gain as an improvement yet: it is likely to be lost after place and route, and only impl can tell (typical cause: a float accumulator revisited sooner than the add latency, chained into one cycle to honor `II=1`).
 
-Also check for general synthesis warnings:
+### 5c. Read the II violations
 
-check `warning\|critical\|fail\|error` in `synthesisReportContent` and `synthesisLogContent` for any synthesis warnings.
-
-### 5c. Read the Violation
-
-Check violation in `synthesisLogContent` for any II or Timing violations.
+For a loop with `Issue Type` = `II`, read its II-violation warnings in `synthesisLogContent` (e.g. `HLS 200-448`, `HLS 200-880`): they name the array, its RAM core and the conflicting operations. If the cause is not clear, the `hls-ii-diagnose` skill classifies it.
 
 ### 5d. Read the inferred directives
 
@@ -223,146 +214,80 @@ find $component -name "inferred_directives.ini" 2>/dev/null
 
 Then read the file to check whether HLS auto-applied any directives you didn't expect. Array partitions, loop flattening, pipeline pragmas can be inferred automatically and can interact with your pragma.
 
-### 5e. Verify transformation in synthesis log (when hypothesis is about compiler behavior)
+### 5e. Verify that the transformation was applied
 
-When you want to verify that HLS actually applied the transformation you intended (e.g., that a partition was respected, or that a loop was actually unrolled), search `synthesisLogContent` for key indicators.
+| Pragma | Where to look | Confirmation |
+|---|---|---|
+| `ARRAY_PARTITION` | `synthesisLogContent` | `Applying array_partition to 'buf': Cyclic partitioning with factor 4 on dimension 1.` (HLS 214-248) |
+| `UNROLL` | `synthesisLogContent` | `Unrolling loop 'L' ... completely with a factor of N` (HLS 214-186) or `... partially with a factor of N` (HLS 214-188) |
+| `LOOP_FLATTEN` | `synthesisLogContent`, loop table | `Flattening a loop nest with inner loop 'L_i' ... and outer loop 'L_o' ... successfully.` (HLS 200-2259); a single `L_o_L_i` row in the loop table |
+| `PIPELINE` | loop table | `Pipelined` = `yes`, achieved II in `Interval` (`no` when the pragma was not applied, see 5a) |
+| `DATAFLOW` | loop table | `dataflow` in the function's `Pipelined` column |
 
-**Search patterns by pragma type:**
-
-| Pragma | Search pattern in `synthesisLogContent` | Confirmation |
-|--------|----------------------------------------|--------------|
-| `ARRAY_PARTITION` | `partitioned\|partition.*factor\|partition.*complete` | Look for "partitioned into N banks" or similar messages |
-| `UNROLL factor=N` | `unroll\|unrolled\|trip count` | Look for "loop completely unrolled" or "loop unrolled by factor N" |
-| `LOOP_FLATTEN` | `flatten\|flattened\|merged` | Look for "loop flattened" or "loops merged" messages |
-| `PIPELINE` | `pipeline\|pipelined\|II=` | Look for "loop pipelined with II=N" |
-| `DATAFLOW` | `dataflow\|FIFO\|channel` | Look for dataflow region and channel creation messages |
-
-**Example grep commands:**
+To list the transformations csynth reports:
 
 ```bash
-# Check if partition was applied
-echo "$synthesisLogContent" | grep -i "partition"
-
-# Check if unroll was applied
-echo "$synthesisLogContent" | grep -i "unroll"
-
-# Check if pipeline achieved target II
-echo "$synthesisLogContent" | grep -i "pipeline.*II"
-
-# General transformation summary
-echo "$synthesisLogContent" | grep -iE "applied|transformed|optimized|inferred"
+echo "$synthesisLogContent" | grep -iE "applying|inferring|unrolling|flattening"
 ```
 
-**Key things to look for:**
-- After `ARRAY_PARTITION`: messages confirming partition into N banks, or warnings if partition was not applied
-- After `UNROLL factor=N`: messages showing "unrolled by factor N" or "completely unrolled"
-- After `LOOP_FLATTEN`: messages showing nested loops were merged into a single loop
-- After `PIPELINE`: messages showing achieved II value
-
-**If the expected transformation message is not found**, the pragma may have been ignored — cross-reference with Step 5a for ignored-pragma warnings.
-
-### 5f. Log the result
-
-```bash
-python3 "$qorLogScriptFullPath" --report "$synthesisReportContent" --label "<technique-applied>" --csv .memory/qor_history.csv
-```
-
-This appends a row to `.memory/qor_history.csv` for tracking across attempts.
+If the expected confirmation is missing, the pragma may have been ignored: cross-reference with 5a.
 
 ## Step 6: Record the result — MANDATORY after every attempt
 
-**Do this before deciding whether to escalate or start the next attempt. Never skip this step.**
+**Do this before deciding whether to escalate, before reverting, and before starting the next attempt. Never skip this step, including for failed attempts.**
 
-### 6a. Update `.memory/optimize_outcomes.md`
+Update `OPTIMIZED.md` immediately after reading the csynth report, with the present attempt's data: do not wait until the end of the session. Record failed attempts as carefully as successful ones: the next session reads this file to avoid repeating experiments. Assume that only the original design and the final one are kept: the file must explain how to get from one to the other, and why.
 
-Append a row to the outcomes table immediately after reading the csynth report. Use the present attempt's data — do not wait until the end of the session. Include:
-- Technique name
-- Observed effect (cycles before → after, II change)
-- Whether the hypothesis was confirmed
-- Any unexpected behavior, side effects, or lessons
+The file has three parts, in this order:
 
-This file is read at the start of every session. If it is not updated after each attempt, the next session will repeat experiments that have already been run.
+1. **Summary table**, one row per attempt (attempt 0 is the baseline). Use `-` for a flow that was not run for that attempt; true latency needs both cosim and P&R.
 
-### 6b. Commit the state — MANDATORY, including for failed attempts
+   | Attempt | csynth latency (cycles) | cosim latency (cycles) | csynth est. clock (ns) | post-P&R clock (ns) | true latency (ns) | LUT | FF | DSP | BRAM | URAM | Comments |
+   |---|---|---|---|---|---|---|---|---|---|---|---|
 
-**Every attempt gets its own commit before anything else happens — including attempts that did not improve the metric.** The commit must happen *before* any `git checkout`, `git restore`, file edit, or next-attempt work. Skipping the commit on failure loses the experiment from history and is the most common mistake in this workflow.
+   Comments say what improved or degraded for that design (e.g. the II of the main loop, a new bottleneck, timing), and whether the attempt was kept or reverted.
 
-Order of operations after every attempt (no exceptions):
-1. Update `.memory/optimize_outcomes.md` (Step 6a).
-2. `git add` + `git commit` (this step) — even if the build broke or the result was worse.
-3. *Only then* may you revert, adapt, or move on.
+2. **One section per attempt**, `### Attempt N: <title> (kept | reverted)`, self-contained:
+   - **Change:** what was changed, in a few words, relative to the previous kept design. Include a snippet or a diff for anything important that is hard to describe (a restructured loop, a new pragma placement), so the change can be re-applied from this section alone.
+   - **Purpose:** the hypothesis: what it was expected to improve, and why.
+   - **Result:** what happened, and anything to improve or try next.
 
-**If the attempt improved the target metric or confirmed a useful hypothesis (keep the code):**
+   The section for attempt 0 describes the original design and its bottlenecks.
 
-```bash
-git add <source_file> .memory/optimize_outcomes.md
-git commit -F - <<'EOF'
-<technique>: <what changed> → <observed effect>
+3. **Lessons learned**: pitfalls met across all attempts (a pragma HLS ignored, a misleading report, a flow that failed and how it was fixed, a constraint on the design). Add to it as you go, not only at the end.
 
-Hypothesis: <what you expected>
-Observed: <what actually happened in csynth/cosim/impl>
-Baseline: cosim=<X> cycles, post-route=<Y> ns, true latency=<Z> ms
-After:    cosim=<X'> cycles, post-route=<Y'> ns, true latency=<Z'> ms
-Resources: LUT <A>→<A'>, DSP <B>→<B'>
-EOF
-```
+**If the attempt improved the target metric or confirmed a useful hypothesis**, keep the code and continue from it.
 
-**If the attempt did not help, latency got worse or not improved — commit first, then revert:**
-
-```bash
-# 1. Commit the failed state as-is (code + memory update) so the exact change is preserved
-git add <source_file> .memory/optimize_outcomes.md
-git commit --allow-empty -F - <<'EOF'
-experiment(<technique>): <what changed> — did not help
-
-Hypothesis: <what you expected>
-Observed: <what actually happened — why it failed or made QoR worse / etc.>
-EOF
-
-# 2. Verify the commit actually landed before reverting. If `git status` is not clean
-#    after the commit, STOP and investigate — do not run the checkout below.
-git log -1 --oneline
-git status --short
-
-# 3. Only after the commit is confirmed, revert the kernel to the previous working state.
-git checkout HEAD~1 -- <source_file>
-```
-
-`--allow-empty` ensures the commit still lands even if the only thing that changed was a file that has since been auto-regenerated to its prior content (e.g., a report). The verification step (`git log -1` + `git status --short`) is what catches the case where the commit silently did not happen — if you see your commit in `git log` and `git status` is clean, the failed attempt is safely preserved and you may revert.
-
-Committing before reverting preserves the exact failing code in history, making it possible to inspect, diff, or re-apply it later. A failed experiment that teaches you something is not wasted work.
+**If the attempt did not help** (latency got worse or did not improve, or impl showed that the post-route clock lost the cycle gain), record it first, then undo your edit to return the kernel to the previous kept state. You made the edit, so revert it by editing the source back; do not use git to do it.
 
 ## Step 7: Decide whether to escalate
 
 | csynth result | Action |
 |---|---|
-| Latency improved ≥ 10% OR II reduced on a dominant loop | Escalate: run cosimulation flow |
+| Latency improved ≥ 10% OR II reduced on a dominant loop | Escalate: run cosimulation flow. If the estimated clock now exceeds the target by a wide margin, impl decides whether the gain is real; expect a long impl run that may fail to meet timing, and prefer a change that fixes the clock if one is apparent. |
 | Latency unchanged, but hypothesis was confirmed (e.g. II matched expected value) | Valid data. Move on to the next hypothesis. |
-| Latency got worse | Investigate why, then **commit (Step 6b) before reverting**. The result may reveal a real constraint. |
+| Latency got worse | Investigate why, then **record it (Step 6) before reverting**. The result may reveal a real constraint. |
 | csim FAIL | Fix logic error or revert immediately. |
 
-For `run cosim`: call `hls-cosim-report` skill to get `coSimulationReportContent` and `dataflowProcessAndChannelContent`. Compare cosim cycles to csynth estimate. For designs with memory backpressure, cosim can be significantly worse than csynth estimates; for compute-bound kernels, they should be close.
+For `run cosim`: call `hls-cosim-report` skill to get `coSimulationReportContent` and `dataflowProcessAndChannelContent`. Compare cosim cycles to the csynth estimate: csynth is a static estimate; cosim measures the test data and can be higher (e.g. memory backpressure, stalls) or lower.
 
-For `run impl`: only run when cosim confirms latency improvement. Call `hls-impl-report` skill and use `postRoute` for the actual post-route clock period and compute true latency = cosim_cycles × period_ns.
-
-**DO NOT** read `.rpt` files directly using file read tools to extract information. Always use the provided functions to ensure consistency and correctness.
+For `run impl`: only run when cosim confirms latency improvement. Call `hls-impl-report` skill and use the `Post-Route` period in `implementationReportContent` as the actual post-route clock period and compute true latency = cosim_cycles × period_ns.
 
 ## Step 8: Update skills with lessons learned
 
 After each attempt — successful or not — update the relevant `SKILL.md` with findings that are general enough to apply to future kernels:
 
 - If a technique had an unexpected interaction with HLS (e.g., auto-inferred flatten conflicted with your pipeline pragma), note it.
-- If the Violation Report pointed to a root cause that wasn't obvious from the loop table, note the pattern.
-- If the IR inspection revealed something unexpected (e.g., the partition was not reflected in the IR), note it.
+- If the II-violation warnings pointed to a root cause that wasn't obvious from the loop table, note the pattern.
 
 ## Cost model for the inner loop
 
 | Step | Typical runtime | When to run |
 |---|---|---|
-| `run csim` | 5–30 s | Always — correctness gate |
-| `run csynth` | 10–60 s | Always — the main investigation tool |
-| `run cosim` | 30 s – 5 min | When csynth shows ≥ 10% improvement in latency cycles, or a structural improvement (II reduction on dominant loop) |
-| `run impl` | 1 – 30 min | When cosim confirms improvement |
+| `run csim` | 30 s – 2 min | Always — correctness gate |
+| `run csynth` | 1–2 min for small kernels (includes IP packaging; longer for large designs) | Always — the main investigation tool |
+| `run cosim` | 30 s – 5 min | Per Step 7 |
+| `run impl` | 1 – 30 min | Per Step 7 |
 
 ## Stopping criteria
 
@@ -372,13 +297,8 @@ Stop iterating when any of the following is true:
 - Resource utilization is approaching device limits (> 60% of any constrained resource) and further improvement requires more resources.
 - The improvement per attempt has diminished to < 5% of baseline.
 
-When stopping criteria are met, summarize the lessons learned.
+When stopping criteria are met, make sure `OPTIMIZED.md` is complete (every attempt in the table and in its own section, the final design's numbers, the lessons learned), then summarize the lessons learned.
 
 **In interactive mode**: ask the user if they want to update the relevant `SKILL.md` with the new insights. The update role is described in step 8 above.
 
 **In non-interactive mode** (invoked via `claude --print`): skip the prompt — do NOT update any `SKILL.md`. Print the summary and exit.
-
-## Known outcomes
-
-Outcomes are recorded in `.memory/optimize_outcomes.md`.
-Read this file at the start of each session to avoid repeating experiments.

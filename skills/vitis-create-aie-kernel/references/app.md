@@ -15,11 +15,15 @@ This reference describes how to generate the app file for an AI Engine kernel
 
 ## Create Default App File
 
-* User may specify the top level graph instance name (assume INSTANCE below).
+* User may specify the top level graph instance name (assume INSTANCE below). `INSTANCE` and `KERNEL` are placeholders for
+  the instance and kernel names: never write them literally. If the user gives no instance name, use `<kernel>_inst`
+  (for example `gain_stage_inst`).
 * Create the default app file named `KERNEL_app.cpp` using the following template:
 
 ```
+#include <adf.h>
 #include "KERNEL_graph.h"
+using namespace adf;
 
 class dummy_graph : public graph {
 public:
@@ -38,6 +42,11 @@ int main(void)
   return 0;
 }
 ```
+
+The template uses `adf` names unqualified, so keep `#include <adf.h>` and `using namespace adf;` at the top.
+They are required when `KERNEL_graph.h` qualifies its names with `adf::` (`error: expected class name`).
+Use this `main` only when every top-level port is a PLIO. A GMIO port needs transfer calls (see
+"GMIO transfers in `main`").
 
 ## Create Top-Level Ports
 
@@ -103,6 +112,7 @@ public:
 * Top-level gmio output ports must be initialized in the dummy graph constructor with `output_gmio::create()`.
 * Each `plio` port is created as `create("PLIO_<port>", plio_64_bits, "data/<port>.txt")`, where `<port>` is the port name (ie. `sig_i_1`).
 * Each `gmio` port is created as `create("GMIO_<port>", 64, 5000)`, where `<port>` is the port name. The values are the burst length in bytes and the bandwidth in MB/s.
+* Prefer PLIO ports for generated apps. A GMIO port is not fed from a file, so `main` must transfer the data (next section).
 * Each created name is unique because it includes the unique port name.
 Example:
   * Assume we continue with the previous port definitions.
@@ -173,4 +183,33 @@ public:
 };
 ```
 
+## GMIO transfers in `main`
 
+A GMIO port has no data file. Unless `main` starts the transfers, the kernel never receives its input and
+`x86simulator` reports `Detected deadlock ... GMIO input '...' is done` (and still exits 0).
+Allocate the buffers with `GMIO::malloc`, start one non-blocking transfer per GMIO port before `run()`,
+and wait on the output port after it. Replace the template `main` with:
+
+```
+int main(void)
+{
+  const unsigned BYTES = KERNEL::NSAMP_SIG_I * sizeof(int32);   // samples x sample size, per iteration
+  INSTANCE.init();
+  int32* in  = (int32*)GMIO::malloc(BYTES);
+  int32* out = (int32*)GMIO::malloc(BYTES);
+  // ... fill `in` ...
+  INSTANCE.sig_i.gm2aie_nb(in, BYTES);      // one call per GMIO input port
+  INSTANCE.sig_o.aie2gm_nb(out, BYTES);     // one call per GMIO output port
+  INSTANCE.run(1);
+  INSTANCE.sig_o.wait();                    // wait on every GMIO output port
+  INSTANCE.end();
+  // ... compare `out` with the golden data ...
+  GMIO::free(in);
+  GMIO::free(out);
+  return 0;
+}
+```
+
+For `run(N)` with N > 1, size the transfers for N iterations. Always write the call with a numeric literal, as in the
+template (`INSTANCE.run(1);`), never a named constant or variable, and size the transfers from that literal. When modifying an
+existing app, keep its `run(N)` call exactly as written. Mixed PLIO/GMIO apps need the calls for the GMIO ports only.

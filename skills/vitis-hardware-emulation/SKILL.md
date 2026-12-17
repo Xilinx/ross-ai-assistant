@@ -1,18 +1,21 @@
 ---
 name: vitis-hardware-emulation
 description: >
-  Runs hardware emulation (hw_emu) on an already-built Versal AIE + PL design:
-  gathers inputs, runs pre-emulation DRC checks, stages the QEMU boot image and
-  the run artifacts, launches the QEMU-based emulation, and reports the outcome.
-  Emulation only; it does not compile, link, package, or cross-compile anything.
-  Invoke with /vitis-hardware-emulation [path/to/hwemu_inputs.md]. The optional
-  argument is a filled inputs file (see scripts/hwemu_inputs.template.md) for a
+  Runs hardware emulation (hw_emu) of an already-built Versal AIE + PL design under QEMU:
+  DRC checks, staging, launch, report. Use when the user asks to run or relaunch hw_emu
+  in the EDF, PetaLinux or baremetal flow. Not for compiling, linking, packaging or
+  cross-compiling. Invoke with /vitis-hardware-emulation [path/to/hwemu_inputs.md]. The
+  optional argument is a filled inputs file (see scripts/hwemu_inputs.template.md) for a
   non-interactive run; omit it to be prompted.
 license: MIT
 metadata:
   stage: beta
-  version: "3.0.0"
+  version: "3.0.3"
 ---
+<!--
+Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+-->
 
 # vitis-hardware-emulation
 
@@ -34,7 +37,7 @@ bundled stages under `references/`, in order:
 
 Stages 2–5 are the **EDF flow**. Each flow has its own launch file under
 `references/hwemu-run/<flow>/`, and the launch handling every flow shares is in
-`references/hwemu-run/common/monitor.md`. The `edf`, `petalinux` and `baremetal` flows are written; `edf` and `petalinux` are tested on real designs.
+`references/hwemu-run/common/monitor.md`.
 
 Each stage **runs its command directly** (the script / `wic` / `launch_hw_emu.sh`
 invocations documented in the stage files). Site-specific values are supplied by
@@ -61,7 +64,7 @@ script (for `wic`). These are site-specific and **not bundled**. See
 | [references/hwemu-run/edf/runner-reference.md](references/hwemu-run/edf/runner-reference.md) | STEP 0 | EDF flow: the reference runner written for the user when `RUN_SCRIPT` is asked (never staged or run). |
 | [references/hwemu-run/edf/launch.md](references/hwemu-run/edf/launch.md) | STEP 5 | EDF flow: boot QEMU + run the app in-guest → `embedded_run.log`; its markers. |
 | [references/hwemu-run/petalinux/runner-reference.md](references/hwemu-run/petalinux/runner-reference.md) | STEP 0 | PetaLinux flow: the reference runner written for the user when `RUN_SCRIPT` is asked (never staged or run). |
-| [references/hwemu-run/petalinux/launch.md](references/hwemu-run/petalinux/launch.md) | STEP 5 | PetaLinux flow (**verified on one design**): launch from `sd_card.img` with login `petalinux`, no `-qemu-config`; its markers. |
+| [references/hwemu-run/petalinux/launch.md](references/hwemu-run/petalinux/launch.md) | STEP 5 | PetaLinux flow: launch from `sd_card.img` with login `petalinux`, no `-qemu-config`; its markers. |
 | [references/hwemu-run/baremetal/stage.md](references/hwemu-run/baremetal/stage.md) | STEPs 2–3 | Baremetal flow: copy the QEMU prebuilt and put the boot PDI into the board boot image (`dd` on OSPI boards, `wic cp` on SD boards). |
 | [references/hwemu-run/baremetal/launch.md](references/hwemu-run/baremetal/launch.md) | STEP 5 | Baremetal flow: pre-launch checks, launch with `-qemu-config` (no login, no `-run-app`), markers. |
 | [references/hwemu-run/common/monitor.md](references/hwemu-run/common/monitor.md) | STEP 5 | Shared by every flow: keep the previous log, monitor the run, leftover-process check, optional AIE VCD dump. |
@@ -89,29 +92,9 @@ Verify a Vitis environment is sourced (`XILINX_VITIS` set), per
 **inputs-file path** and read it directly (Option A in `input.md`) — do not prompt
 for anything the file provides.
 
-Otherwise, launch [references/input.md](references/input.md) and follow it to
-collect **all** inputs the flow needs:
-
-```
-FLOW, COMPILED_OUT_DIRECTORY, PLATFORM, PACKAGE_DIR, XCLBIN, HOST_EXE, RUN_SCRIPT,
-YOCTO_ENV, QEMU_PREBUILT, SIMULATOR, CAPTURE_VCD
-```
-
-`FLOW` (`edf` | `petalinux` | `baremetal`) is asked **first**, with no default, and decides
-which of the others are asked — the order and the per-flow list are in
-[references/input.md](references/input.md). `XCLBIN` is asked for `edf` and `petalinux`; `RUN_SCRIPT` for
-`edf` and `petalinux`; `YOCTO_ENV` for `edf` and for `baremetal` on vck190 / vek280; `QEMU_PREBUILT` for `edf`
-and `baremetal`.
-
-If `CAPTURE_VCD` is `yes`, also ask for the optional `AIE_WORK_DIR` (the AIE compile Work
-directory; blank is allowed).
-
-`SIMULATOR` is asked with a default of `xsim` (`xsim | questa | vcs | riviera |
-xcelium`).
-
-Echo the site-specific ones back to the user for confirmation. Do not proceed
-until these are captured; downstream stages **consume** these values and must not
-re-prompt for anything already gathered.
+Otherwise, follow [references/input.md](references/input.md): it gives the inputs, the order, which flow
+asks which, and the echo-back of the site values. Do not proceed to STEP 1 until they are captured;
+downstream stages **consume** these values and must not re-prompt for anything already gathered.
 
 ### STEP 1 — Run DRC checks
 

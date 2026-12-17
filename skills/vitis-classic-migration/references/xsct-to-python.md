@@ -27,7 +27,7 @@ To see the API calls behind a GUI action, open Vitis > Workspace Journal (`<work
 
 1. Read the whole Tcl. Sort each line into one of: project commands (tables below), debug/run commands
    (XSDB section), `hsi::` queries, or plain Tcl (variables, `file`, `exec`) that maps to Python stdlib, but translate
-   `exec` only for bootgen and get the user's confirmation before running every side-effecting line (SKILL.md Step 2B).
+   `exec` only for bootgen (a user's confirmation does not extend this to other `exec` lines), and run nothing until the user has reviewed every side-effecting line (SKILL.md Step 2B).
 2. Track state XSCT keeps implicitly: the active platform (`platform active`), the active domain
    (`domain active`), and the workspace. In Python these become explicit objects.
 3. Count the embedded apps and apply the system project rule. Report any accelerated components as UNSUPPORTED.
@@ -54,7 +54,7 @@ finally:
     vitis.dispose()
 ```
 
-- Do not emit `shutil.rmtree` or `client.delete_workspace()`. Refuse a workspace that exists and is not empty, as shown above.
+- Do not emit `shutil.rmtree` or `client.delete_workspace()`. Refuse a workspace that exists and is not empty, as shown above; never edit the guard to run in a non-empty folder. If a run fails, retry in a new folder; never delete the workspace, even one the script created.
 - `component.build()` (app/lib) returns an int exit code (0 = success). Check it: `if app.build() != 0: sys.exit(1)`.
 - `platform.build()` returns a stream status, not 0/1. Confirm success by checking that the `.xpfm` exists.
 
@@ -185,7 +185,7 @@ multi-value keys and raises an error otherwise. `-remove` maps to `app.remove_ap
 | `libraries` | `USER_LINK_LIBRARIES` (bare names such as `m`, without `-l`) | yes |
 | `compiler-misc` | `USER_COMPILE_OTHER_FLAGS` | no |
 | `compiler-optimization` | `USER_COMPILE_OPTIMIZATION_LEVEL`, taking one of `-O0 -O1 -O2 -O3 -Os` (strip Classic labels like `Optimize more (-O2)` down to the flag) | no |
-| `linker-misc` | `USER_LINK_OTHER_FLAGS` | no |
+| `linker-misc` | `USER_LINK_OTHER_FLAGS`; `--defsym=_STACK_SIZE` / `_HEAP_SIZE` can instead be set in the app's linker script with `app.get_ld_script()` then `set_stack_size(size=...)` / `set_heap_size(size=...)` | no |
 | `linker-script` | `USER_LINKER_SCRIPT` (file path). To inspect the default script, use `app.get_ld_script()` | no |
 | `build-config debug\|release` | No build-config concept in the CLI. UNCONFIRMED approximation: release becomes `USER_COMPILE_OPTIMIZATION_LEVEL='-O2'` plus `USER_COMPILE_DEBUG_LEVEL=''`; debug becomes `'-O0'` plus `'-g'` | no |
 
@@ -261,7 +261,8 @@ UNCONFIRMED: whether a `source` equivalent exists in Python; keep `psu_init` in 
 ## `hsi::` commands
 
 XSCT is disabled in Unified releases (`bin/xsct` prints `XSCT is disabled` and runs nothing), so no XSCT Tcl step may
-remain. Translate `hsi::` queries to the Python `hsi` package available in `vitis -s`:
+remain. Translate `hsi::` queries to the Python `hsi` package available in `vitis -s` (tutorial "Metadata extraction
+using HSI API", Vitis Tutorials: Embedded Software):
 `from hsi import HwManager; design = HwManager.open_hw_design('<xsa>'); cells = design.get_cells(hierarchical='true')`.
 Properties are attributes (`c.VLNV`, not `get_property`). `client.get_processor_os_list(xsa=...)` covers processor and OS
 discovery. Fallback: `$XILINX_VITIS/bin/sdtgen` and read the `.dts`.

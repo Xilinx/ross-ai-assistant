@@ -1,0 +1,17 @@
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// PDLL pattern that turns a stock ONNX Conv into the `mydomain.myconv1d`
+// custom op, implemented by the tiling script and kernel of custom_conv1d.yaml.
+#include "shared/custom_ops.pdll"
+
+Pattern match_conv1d with benefit(0) {
+    // Only match what this kernel implements: a 1-D convolution without bias,
+    // padding, stride or dilation. The ONNX frontend materializes the default
+    // attribute values, and represents the missing bias as onnx.NoValue.
+    let noBias = op<onnx.NoValue>;
+    let conv = op<onnx.Conv>(input: Value<inputType: Type>, kernel: Value<kernelType: Type>, noBias.0) {auto_pad = attr<"\"NOTSET\"">, dilations = attr<"[1]">, group = attr<"1 : si64">, pads = attr<"[0, 0]">, strides = attr<"[1]">} -> (outType: Type);
+    isTopLevel(conv);
+    // This creates the `mydomain.myconv1d` custom op, implemented by the op
+    // YAML given as the last argument. The bias is not passed.
+    replace conv with createPythonCustomOp(conv, (input, kernel), "mydomain.myconv1d", "custom_conv1d.yaml");
+}

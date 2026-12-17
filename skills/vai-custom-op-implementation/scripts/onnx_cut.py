@@ -1,12 +1,15 @@
 #!/usr/bin/env python
-
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import argparse
+import contextlib
 import sys
+import tempfile
 from pathlib import Path
 
 import onnx
+from onnxruntime.tools.symbolic_shape_infer import SymbolicShapeInference
 
 sys.path.insert(0, str(Path(__file__).parent))
 from onnx_graph_utils import (  # noqa: E402
@@ -34,6 +37,25 @@ Examples:
 """
 
 
+def _infer_shapes(model: onnx.ModelProto) -> onnx.ModelProto:
+    """Return the model with inferred shapes. ONNX Runtime's symbolic shape
+    inference also evaluates run-time shape math (Shape -> Gather -> Concat ->
+    Reshape); fall back to ONNX shape inference if it fails.
+    """
+    # On failure it saves sym_shape_infer_temp.onnx into the current directory.
+    with tempfile.TemporaryDirectory() as scratch_dir, contextlib.chdir(scratch_dir):
+        try:
+            inferred = SymbolicShapeInference.infer_shapes(model, auto_merge=True)
+            if inferred is not None:
+                return inferred
+        except Exception as e:
+            print(
+                f"Note: ONNX Runtime symbolic shape inference failed ({e}); "
+                "using ONNX shape inference instead."
+            )
+        return onnx.shape_inference.infer_shapes(model)
+
+
 def extract_subgraph(
     input_filename: str,
     output_filename: str,
@@ -49,13 +71,13 @@ def extract_subgraph(
         input_names: List of tensor names to cut the graph inputs at.
         output_names: List of tensor names to cut the graph outputs at.
     """
-    model = load_model(input_filename)
+    model = _infer_shapes(load_model(input_filename))
     graph = model.graph
     graph_output_names = {out.name for out in graph.output}
 
-    # Workaround for onnx.utils.extract_model limitation:
+    # Workaround for an onnx.utils.Extractor limitation:
     # When a tensor is both a graph output AND you want to use it as a subgraph input,
-    # extract_model fails. Solution: temporarily remove conflicting outputs.
+    # extraction fails. Solution: temporarily remove conflicting outputs.
     conflicting_inputs = [name for name in input_names if name in graph_output_names]
 
     if conflicting_inputs:
@@ -67,22 +89,10 @@ def extract_subgraph(
             if out.name in conflicting_inputs:
                 graph.output.remove(out)
 
-        import tempfile
-
-        with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as tmp:
-            temp_path = tmp.name
-            onnx.save(model, temp_path)
-
-        try:
-            onnx.utils.extract_model(
-                temp_path, output_filename, input_names, output_names
-            )
-        finally:
-            Path(temp_path).unlink(missing_ok=True)
-    else:
-        onnx.utils.extract_model(
-            input_filename, output_filename, input_names, output_names
-        )
+    # Check the subgraph before saving it, so a failure leaves no file behind.
+    subgraph = onnx.utils.Extractor(model).extract_model(input_names, output_names)
+    onnx.checker.check_model(subgraph)
+    onnx.save(subgraph, output_filename)
 
     print(f"Subgraph extracted: {output_filename}")
 

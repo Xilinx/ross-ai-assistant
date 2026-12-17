@@ -1,0 +1,59 @@
+{"schema_version": 1, "stages": [
+  {"name": "cells", "operations": [
+    {"id": "step0", "op": "call", "proc": "ipiasm::require_board_preset", "args": ["vck190"]},
+    {"id": "step1", "op": "call", "proc": "ipiasm::create_hier", "args": ["blockA", ["clk", "clk", "rstn", "rst"]]},
+    {"id": "step2", "op": "call", "proc": "ipiasm::create_hier", "args": ["blockB", ["clk", "clk", "rstn", "rst"]]},
+    {"id": "step3", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:axi_noc", "static_noc", {"CONFIG.NUM_SI": "1", "CONFIG.NUM_MI": "0", "CONFIG.NUM_NMI": "2", "CONFIG.NUM_CLKS": "1"}]},
+    {"id": "step4", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:axi_noc", "blockA/noc", {"CONFIG.NUM_SI": "0", "CONFIG.NUM_NSI": "1", "CONFIG.NUM_MI": "1", "CONFIG.NUM_CLKS": "1"}]},
+    {"id": "step5", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:axi_noc", "blockB/noc", {"CONFIG.NUM_SI": "0", "CONFIG.NUM_NSI": "1", "CONFIG.NUM_MI": "1", "CONFIG.NUM_CLKS": "1"}]},
+    {"id": "step6", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:axi_gpio", "blockA/gpio", {"CONFIG.C_GPIO_WIDTH": "32", "CONFIG.C_ALL_INPUTS": "1"}]},
+    {"id": "step7", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:xlconstant", "blockA/value", {"CONFIG.CONST_WIDTH": "32", "CONFIG.CONST_VAL": "0xFACEFEED"}]},
+    {"id": "step8", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:axi_bram_ctrl", "blockB/bram", {"CONFIG.SINGLE_PORT_BRAM": "1", "CONFIG.PROTOCOL": "AXI4"}]},
+    {"id": "step9", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:emb_mem_gen", "blockB/mem", {"CONFIG.MEMORY_TYPE": "True_Dual_Port_RAM"}]},
+    {"id": "adapt_gpio", "op": "call", "proc": "ipiasm::create_cell", "args": ["xilinx.com:ip:smartconnect", "blockA/adapter", {"CONFIG.NUM_SI":"1","CONFIG.NUM_MI":"1"}]},
+    {"id": "step10", "op": "call", "proc": "ipiasm::connect_intf", "args": ["blockB/bram/BRAM_PORTA", "blockB/mem/BRAM_PORTA"]},
+    {"id": "step11", "op": "call", "proc": "ipiasm::gate_inventory", "args": [["versal_cips", 1, "axi_noc", 3, "axi_gpio", 1, "axi_bram_ctrl", 1, "emb_mem_gen", 1]]},
+    {"id": "step12", "op": "call", "proc": "ipiasm::hier_ini", "args": ["connect", "static_noc/M00_INI", "blockA/S_INI", "blockA/noc/S00_INI"]},
+    {"id": "step13", "op": "call", "proc": "ipiasm::hier_ini", "args": ["connect", "static_noc/M01_INI", "blockB/S_INI", "blockB/noc/S00_INI"]}
+  ]},
+  {"name": "connect", "operations": [
+    {"id": "cfg0", "op": "set_property", "object": {"kind": "intf_pin", "path": "static_noc/S00_AXI"}, "properties": {"CONFIG.CATEGORY": "ps_pmc", "CONFIG.CONNECTIONS": "M00_INI {read_bw {100} write_bw {100}} M01_INI {read_bw {100} write_bw {100}}"}},
+    {"id": "cfg1", "op": "set_property", "object": {"kind": "pin", "path": "static_noc/aclk0"}, "properties": {"CONFIG.ASSOCIATED_BUSIF": "S00_AXI"}},
+    {"id": "conn2", "op": "call", "proc": "ipiasm::connect_intf", "args": ["ps/PMC_NOC_AXI_0", "static_noc/S00_AXI"]},
+    {"id": "conn4", "op": "call", "proc": "ipiasm::connect_net", "args": ["ps/pmc_axi_noc_axi0_clk", "static_noc/aclk0"]},
+    {"id": "cfg5", "op": "set_property", "object": {"kind": "intf_pin", "path": "blockA/noc/S00_INI"}, "properties": {"CONFIG.CONNECTIONS": "M00_AXI {read_bw {100} write_bw {100}}"}},
+    {"id": "cfg6", "op": "set_property", "object": {"kind": "intf_pin", "path": "blockA/noc/M00_AXI"}, "properties": {"CONFIG.CATEGORY": "pl"}},
+    {"id": "cfg7", "op": "set_property", "object": {"kind": "pin", "path": "blockA/noc/aclk0"}, "properties": {"CONFIG.ASSOCIATED_BUSIF": "M00_AXI"}},
+    {"id": "sync_reset", "op": "call", "proc": "ipiasm::ensure_reset_domain", "args": ["ps_reset","ps/pl0_ref_clk","ps/pl0_resetn",[]]},
+    {"id": "conn8", "op": "call", "proc": "ipiasm::connect_intf", "args": ["blockA/noc/M00_AXI", "blockA/adapter/S00_AXI"]},
+    {"id": "gpio_lite", "op": "call", "proc": "ipiasm::connect_intf", "args": ["blockA/adapter/M00_AXI", "blockA/gpio/S_AXI"]},
+    {"id": "adapter_aclk", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockA/clk", "blockA/adapter/aclk"]},
+    {"id": "adapter_reset", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockA/rstn", "blockA/adapter/aresetn"]},
+    {"id": "conn9", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockA/clk", "blockA/noc/aclk0"]},
+    {"id": "conn10", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockA/clk", "blockA/gpio/s_axi_aclk"]},
+    {"id": "conn11", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockA/rstn", "blockA/gpio/s_axi_aresetn"]},
+    {"id": "conn12", "op": "call", "proc": "ipiasm::connect_net", "args": ["ps/pl0_ref_clk", "blockA/clk"]},
+    {"id": "conn13", "op": "call", "proc": "ipiasm::connect_net", "args": ["ps_reset/peripheral_aresetn", "blockA/rstn"]},
+    {"id": "cfg14", "op": "set_property", "object": {"kind": "intf_pin", "path": "blockB/noc/S00_INI"}, "properties": {"CONFIG.CONNECTIONS": "M00_AXI {read_bw {100} write_bw {100}}"}},
+    {"id": "cfg15", "op": "set_property", "object": {"kind": "intf_pin", "path": "blockB/noc/M00_AXI"}, "properties": {"CONFIG.CATEGORY": "pl"}},
+    {"id": "cfg16", "op": "set_property", "object": {"kind": "pin", "path": "blockB/noc/aclk0"}, "properties": {"CONFIG.ASSOCIATED_BUSIF": "M00_AXI"}},
+    {"id": "conn17", "op": "call", "proc": "ipiasm::connect_intf", "args": ["blockB/noc/M00_AXI", "blockB/bram/S_AXI"]},
+    {"id": "conn18", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockB/clk", "blockB/noc/aclk0"]},
+    {"id": "conn19", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockB/clk", "blockB/bram/s_axi_aclk"]},
+    {"id": "conn20", "op": "call", "proc": "ipiasm::connect_hier_control", "args": ["blockB/rstn", "blockB/bram/s_axi_aresetn"]},
+    {"id": "conn21", "op": "call", "proc": "ipiasm::connect_net", "args": ["ps/pl0_ref_clk", "blockB/clk"]},
+    {"id": "conn22", "op": "call", "proc": "ipiasm::connect_net", "args": ["ps_reset/peripheral_aresetn", "blockB/rstn"]},
+    {"id": "conn23", "op": "call", "proc": "ipiasm::connect_net", "args": ["blockA/value/dout", "blockA/gpio/gpio_io_i"]}
+  ]},
+  {"name": "qos", "operations": [
+    {"op": "call", "proc": "ipiasm::check_noc_pre_address", "args": [0]}
+  ]},
+  {"name": "address", "operations": [
+    {"op": "call", "proc": "ipiasm::place_named_windows", "args": [["gpio", "ps/PMC_NOC_AXI_0", "blockA/gpio/S_AXI/Reg", "0x020100000000", "64K", "bram", "ps/PMC_NOC_AXI_0", "blockB/bram/S_AXI/Mem0", "0x020140000000", "16K"]]}
+  ]},
+  {"name": "validate", "operations": [
+    {"op": "call", "proc": "ipiasm::validate_bundle", "args": [0, "ps", 0, 0, 0]},
+    {"op": "call", "proc": "ipiasm::check_ini_partition", "args": ["static_noc/M00_INI", "blockA/S_INI", "blockA/noc/S00_INI", "blockA/gpio/S_AXI/Reg", "ps/PMC_NOC_AXI_0", "0x020100000000", 65536]},
+    {"op": "call", "proc": "ipiasm::check_ini_partition", "args": ["static_noc/M01_INI", "blockB/S_INI", "blockB/noc/S00_INI", "blockB/bram/S_AXI/Mem0", "ps/PMC_NOC_AXI_0", "0x020140000000", 16384]}
+  ]}
+]}

@@ -96,6 +96,13 @@ CONFIG values. A stored count does not prove a vector grew. For connection-deriv
 properties, make a minimal documented connection and inspect the result after propagation;
 do not force ownership of a derived property based on a guessed workaround.
 
+To find which `CONFIG.*` parameter a requirement sets, call
+`ipcfg::describe_params <cell> {<requirement in the task's words>}`. On Vivado 2026.2 and
+later it runs the JSON workflow's `describe` search against the release IP database (labels
+and help text, `discovery=database`) and returns each candidate's live value; on 2026.1 it
+falls back to `ipcfg::find_params` name matching (`discovery=live`). A candidate is a lead,
+not proof: write the value and read it back.
+
 Capture defaults before configuration when a before/after comparison is needed. A cell
 created and configured in one call is already configured, not a default baseline. Defaults
 that satisfy documented requirements are valid and do not require an artificial change.

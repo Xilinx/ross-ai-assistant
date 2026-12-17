@@ -5,6 +5,12 @@ SPDX-License-Identifier: MIT
 
 # Troubleshooting
 
+- [Common failures](#common-failures)
+- [TMPDIR on NFS](#tmpdir-on-nfs)
+- [U-Boot DTB exceeds its early-memory allowance](#u-boot-dtb-exceeds-its-early-memory-allowance)
+
+## Common failures
+
 - `BUILDDIR` unset or command missing: return to `$esw-yocto-source-setup`; do not source a guessed
   checkout inside the parsing workflow.
 - Required SDT files absent: regenerate the SDT with `$esw-xsa-to-sdt` or correct the supplied
@@ -17,31 +23,30 @@ SPDX-License-Identifier: MIT
   the sourced environment. Fix the environment rather than pre-extracting the archive.
 - `XSA files are not supported`: the tool rejects `.xsa` in every form. Produce an SDT with
   `$esw-xsa-to-sdt` and pass that.
-- Archive unpacks to several SDT directories: append `;S=<subdir>` to the archive/URL so the
-  fetcher selects the right source directory.
-- Unknown option: inspect both `gen-machine-conf --help` and
-  `gen-machine-conf parse-sdt --help` from the active environment. Pass wrapper global
-  options before `--` and subcommand options after it; syntax varies by release.
+- Archive contains multiple SDT directories: see the `;S=<subdir>` selection
+  in [SKILL.md](../SKILL.md).
+- Unknown option: use the installed CLI help and wrapper argument order in
+  [SKILL.md](../SKILL.md).
 - Unsupported processor/device: align the XSA/SDT generator and Yocto layer branches, then
   regenerate the SDT before retrying.
 - Existing output collision: preserve it and ask whether to choose another output/name or
   explicitly replace it.
-- Generated machine is not visible to BitBake: report the layer containing its `conf/machine`
-  directory and add that layer through the user's normal layer-management workflow.
+- Generated machine is not visible to BitBake: check whether the generated
+  `conf/machine` is under a directory on `BBPATH`. If it belongs to a layer,
+  verify that layer is configured in `BBLAYERS`.
 - Long silence after `Constructing ... recipe sysroot`: the first run builds
   `kconfig-frontends-native` and `esw-conf-native` through BitBake and can take 10-20 minutes.
   Run the wrapper detached with its output in a log file and poll it; do not treat the pause as
   a hang or restart the command.
-- `ModuleNotFoundError: No module named 'yaml'`: the Yocto environment `python3` lacks PyYAML.
-  Re-run with `GEN_MACHINE_CONF_PYTHON=/usr/bin/python3` (step 7); never install packages into
-  the build environment to fix it.
+- `ModuleNotFoundError: No module named 'yaml'`: use the PyYAML interpreter
+  check in [SKILL.md](../SKILL.md).
 - `[WARNING] pl.dtso not found ... Skipping pl overlay copy` after `-g full`: benign when the
   SDT's `pl.dtsi` holds an empty `amba_pl` node, i.e. the design has no PL peripherals. Confirm
   by reading `pl.dtsi` and report it as expected instead of re-running.
 - `[ERROR] Zephyr linker assist failed` with `SRAM range ... resolved to 3 nodes` means the
   SDT exposes overlapping or duplicate R5 TCM nodes (for example `psv_r5_0_atcm@0` plus a
   CIPS-prefixed R5 ATCM at address zero), so the assist cannot choose a unique SRAM owner.
-  Read `output/<machine>/gen-machine-conf.log` for the exact nodes. Do not hand-edit generated
+  Read `<output>/gen-machineconf.log` for the exact nodes. Do not hand-edit generated
   DTS files or silently drop the domain. Ask whether to use a Linux-only template and
   `xilinx-bootbin`, regenerate with an explicitly approved R5 bare-metal Kconfig choice plus
   `--force`, or stop for an upstream SDT/lopper fix. Replacing Zephyr with bare metal is a
@@ -54,15 +59,19 @@ SPDX-License-Identifier: MIT
   precedence, but surface the collision and offer a unique `--machine-name`.
 - `stdout-path` missing from the generated `chosen` node, or `bootargs` naming a console whose
   node is `status = "disabled"`: a template `CONFIG_YOCTO_BBMC_*_DTSI` custom DTSI disabled that
-  peripheral and deleted its alias after the console selection was applied. Diff the `chosen`
-  node across `output/<machine>/work/*-serial-chosen.dtsi`, `work/*-serial.dts`,
-  `conf/dts/<machine>/system-top-no-pl.dts`, and the final `*-linux.dts` to find the stage that
+  peripheral and deleted its alias after the console selection was applied. For EDF Yocto, compare
+  the `chosen` node across `<output>/work/*-serial-chosen.dtsi`, `<output>/work/*-serial.dts`,
+  and the final domain DTS under the effective DTS output path. For domain-file
+  runs, also check `*-yaml.dts` and `*-chosen.dts` under `<output>/work/` in EDF
+  Yocto. PetaLinux 2026.2 places these domain intermediates directly under
+  `<output>/`. When `--gen-pl-overlay` emits a `*-no-pl.dts`, check it under the
+  effective DTS output path to find the stage that
   drops it; the custom DTSI is applied in the last step. Treat it as a reserved peripheral, not
   a tool bug - the BSP usually assigns that UART to a firmware/RTOS domain. Either keep the
   BSP's console or override `CONFIG_YOCTO_BBMC_*_DTSI` with an edited copy, and tell the user
   the two domains would then share one port.
-- A config-only re-run produced no change: change detection hashes the hardware description, so
-  an unchanged SDT skips regeneration. Re-run with `--force`.
+- A config-only re-run produced no change: follow the Kconfig regeneration
+  instructions in [SKILL.md](../SKILL.md).
 
 ## TMPDIR on NFS
 
@@ -99,17 +108,10 @@ If downstream `xilinx-bootbin` fails in U-Boot's `init_sp_bss_offset_check` with
 inspect the compiled DTB size and both values in the failed U-Boot build's `.config`.
 Successful DTS compilation alone does not check this U-Boot memory-layout limit.
 
-For the observed VEK385 Rev A design on the internal `rel-v2026.2` checkout, generation
-without an overlay produced a 170,943-byte U-Boot DTB against a 163,840-byte allowance
-(`0x220000` stack/BSS offset and `0x180000` early malloc reservation). The SDT contained
-separate `*_boot.pdi` and `*_pld.pdi` artifacts. After the user selected `full`, regeneration
-with `--force parse-sdt --gen-pl-overlay full` separated the PL nodes into `pl.dtso`.
-The subsequent U-Boot DTB was 115,475 bytes and `xilinx-bootbin` built successfully without
-changing either memory setting. This was build validation, not a hardware boot test.
-
-For a matching segmented PL workflow, follow the overlay-selection gate in `SKILL.md`,
-then regenerate and verify the overlay's `firmware-name` references the intended PLD PDI.
-Rebuild only when requested. Do not infer DFX from multiple PDIs, assume every size failure
-needs an overlay, or increase the memory allowance without checking the intended boot and
-memory layout. Keep fixes in generator inputs or persistent recipe configuration, not in
-generated DTS or `tmp/work` files.
+For a segmented design with separate `*_boot.pdi` and `*_pld.pdi`, PL nodes
+left in the base device tree can push the U-Boot DTB over its early-memory limit.
+If the design loads PL separately, select the appropriate overlay mode as
+described in [SKILL.md](../SKILL.md). On EDF releases that support `--force`,
+use it before `parse-sdt` when regenerating with `--gen-pl-overlay <mode>`.
+Verify the base DTS and generated PL overlay, then compare the rebuilt U-Boot
+DTB against the existing memory limit.

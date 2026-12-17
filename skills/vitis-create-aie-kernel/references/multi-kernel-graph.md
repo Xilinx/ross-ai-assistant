@@ -104,7 +104,7 @@ Rules:
 
 | Call | Use |
 |---|---|
-| `runtime<ratio>(k) = r` | the kernel's share of a tile's cycles. Kernels whose ratios sum to ≤ 1 may share a tile (4 kernels at 0.4, one of them pinned, used 3 tiles) |
+| `runtime<ratio>(k) = r` | the kernel's share of a tile's cycles. Kernels whose ratios sum to ≤ 1 may share a tile (4 kernels at 0.4, one of them pinned, used 3 tiles). `1.0` keeps the kernel alone on its tile |
 | `location<kernel>(k) = tile(col, row)` | pin a kernel. Use it only when needed (cascade neighbours, floorplan) and put it in the graph, not the app |
 | `stack_size(k) = 2048;` | per-kernel stack, if `report_stack.txt` shows overflow |
 

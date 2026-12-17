@@ -1,12 +1,13 @@
 ---
 name: hls-impl-report
-description: 'Get Vitis HLS implementation report information (post-route clock, resource utilization,Fail Fast table gives utilization percentages) for a given HLS component.'
+description: 'Get Vitis HLS implementation report information (post-route clock, resource utilization) for a given HLS component.'
 license: MIT
+compatibility: "Requires Vitis 2026.1+ and Python 3.9+ (if the default python3 is older, the helper script uses the Python bundled with Vitis)."
 argument-hint: "[<component_location — path to the HLS component directory containing vitis-comp.json>]"
 metadata:
   stage: beta
   author: "Alex Li"
-  version: "1.0.0"
+  version: "1.0.2"
 ---
 <!--
 Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
@@ -19,11 +20,11 @@ Collect **Vitis HLS C implementation** artifacts from an HLS component directory
 
 ## When to use
 
-After run impl (`impl`) has completed, use this skill to inspect post-route timing, resource utilization, and implementation logs
+After run impl (`impl`) has completed, use this skill to inspect post-route timing and resource utilization.
 
 ---
 
-**Prerequisite:** the component must contain `hls/impl/report/verilog|vhdl/export_impl.rpt`
+**Prerequisite:** the component's work directory (`work_dir` in `vitis-comp.json`) must contain `hls/impl/report/verilog|vhdl/export_impl.rpt`.
 
 ## Inputs
 
@@ -35,15 +36,15 @@ After run impl (`impl`) has completed, use this skill to inspect post-route timi
 
 ## Output
 
-JSON object printed to `stdout` with three string fields:
+JSON object printed to `stdout` with one string field:
 
 ```json
 {
-  "postRoute": "...",        // export_impl.rpt, Place & Route Timing Summary->Post-Route value
-  "placeRouteResourceSummary": "...",  // Place & Route Resource Summary-> LUT,FF,DSP,BRAM,URAM,SRL
-  "placeRouteFailFast": "..."            // Place & Route Fail Fast LUT FD DSP percentage
+  "implementationReportContent": "..."  // export_impl.rpt, cut before "== Place & Route Resources"
 }
 ```
+
+The content keeps the Place & Route Results, Run Constraints & Options, Resource Summary (LUT, FF, DSP, BRAM, URAM, SRL) and Timing Summary (the `Post-Route` row is the post-route clock period in ns). If the report does not exist, the value is `Implementation report file does not exist`.
 
 ## How to invoke
 

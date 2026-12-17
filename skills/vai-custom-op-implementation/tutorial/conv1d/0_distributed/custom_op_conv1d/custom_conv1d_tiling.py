@@ -1,4 +1,5 @@
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 from pathlib import Path
 
@@ -10,10 +11,11 @@ import tensor_expr
 # AieConfig port of the old Tiling_4x4 `custom_conv1d_tiling.py`. Same math and
 # distribution, expressed with explicit channels:
 #
-#   * IFM   -- shape [L_in]
-#   * WTS   -- shape [K]     (the convolution filter; a second input broadcast to
-#                            every core and held resident across all rotations)
-#   * OFM   -- shape [L_out] with L_out = L_in - K + 1
+#   * IFM   -- shape [1, 1, L_in]  (ONNX Conv layout: batch, channels, length)
+#   * WTS   -- shape [1, 1, K]     (the convolution filter; a second input
+#                                  broadcast to every core and held resident
+#                                  across all rotations)
+#   * OFM   -- shape [1, 1, L_out] with L_out = L_in - K + 1
 #
 # Each AIE core produces one T-element OFM tile. A 4x4 grid produces N_CORES=16
 # consecutive OFM tiles per "rotation"; the tensor is swept in
@@ -41,17 +43,23 @@ def getTiling(
 
     ifm, wts, ofm = opInterface
 
+    # A single batch and channel: only the innermost (length) dimension matters.
+    for operand in (ifm, wts, ofm):
+        assert operand.getShape()[:-1] == [1, 1], "Expected a [1, 1, L] tensor"
+
     # Tile size (one core's OFM contribution).
     T = 64
 
-    (L_in,) = ifm.getPaddedShape()
-    (K,) = wts.getPaddedShape()
-    (L_out,) = ofm.getPaddedShape()
+    # bf16 DMA bursts are 32-bit granular, so round L_in up to even.
+    L_in_onnx = ifm.getShape()[-1]
+    ifm.setExtendEnd([0, 0, (-L_in_onnx) % 2])
 
-    # The conv needs K-1 halo elements past its output span. We use one
-    # more (halo = K) so the L2->L1 window stays even and DMA aligned.
-    # The extra trailing element is transferred but never read by the kernel. This needs L_in >= L_out + K,
-    # i.e. 4104, which the YAML's `auto_pad: true` provides (4103 -> 4104).
+    L_in = ifm.getPaddedShape()[-1]
+    K = wts.getPaddedShape()[-1]
+    L_out = ofm.getPaddedShape()[-1]
+
+    # The conv needs K-1 halo elements past its output span. We use one more
+    # (halo = K) so the L2->L1 window stays even and DMA aligned.
     halo = K
     # bf16 per-core IO buffers must have an even element count (4-byte total).
     IFM_L1_READ = ROWS * T + halo  # elements the DMA fills / kernel reads
@@ -76,9 +84,8 @@ def getTiling(
 
     dtype = ifm.getDType()
 
-    # `auto_pad: true` makes the padded L_in even, so the L3 windows below start
-    # and end on even element offsets.
-    assert L_in % 2 == 0, f"auto_pad should make L_in even (got {L_in})"
+    # Guards the setExtendEnd above: the L3 windows below need an even L_in.
+    assert L_in % 2 == 0, f"padded L_in must be even (got {L_in})"
 
     # One rotation's IFM window and OFM block.
     win = N_CORES * T + halo
@@ -159,9 +166,9 @@ def getTiling(
     )
 
     # L3 -> L2 IFM: overlapping windows, one per rotation.
-    # offset 0, stride N_CORES*T, wrap n_rotations. With `auto_pad: true` in the
-    # op YAML the compiler pads the IFM's L3 allocation to an even 4104 elements
-    # (l3_extend_end), so the last window ends exactly at L_in.
+    # offset 0, stride N_CORES*T, wrap n_rotations. The setExtendEnd above grew
+    # the IFM's L3 allocation to an even 4104 elements (l3_extend_end), so the
+    # last window ends exactly at L_in.
     ifm_src = (
         ifm.getTensorVar()
         .Reshape([L_in])

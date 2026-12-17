@@ -61,8 +61,10 @@ Value queries also work without a viewer:
 
 ```tcl
 get_value -radix hex <object>
-report_objects <scope>
+report_values <scope>/*
 ```
+
+`report_objects <scope>/*` lists object names and types only, with no values. A bare scope prints a warning and nothing else.
 
 ## Uses
 

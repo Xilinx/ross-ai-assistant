@@ -1,5 +1,5 @@
 {
-  "name": "amd-ross-agentic-ai-assistant",
+  "name": "amd-ross-ai-assistant",
   "owner": {
     "name": "Advanced Micro Devices, Inc.",
     "url": "https://www.amd.com"
@@ -7,7 +7,7 @@
   "description": "AMD Ross Agentic AI Assistant: Agent Skills for Developing Products with AMD Embedded Technologies",
   "plugins": [
     {
-      "name": "amd-ross-agentic-ai-assistant",
+      "name": "amd-ross-ai-assistant",
       "description": "Agent Skills for Developing Products with AMD Embedded Technologies",
       "source": {
         "source": "local",

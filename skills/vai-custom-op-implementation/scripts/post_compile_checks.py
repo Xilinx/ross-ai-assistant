@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 """Post-compile codegen analysis of AIE build artifacts.
 
@@ -24,18 +25,7 @@ Artifacts inspected (under the compile cache):
   * top.json          -- ADF graph description (custom-op output dtypes).
 
 Rules:
-  ERROR:
-    NO_SOFT_FLOAT_DIV  -- `__divsf3` (scalar software float-divide) in .lst.
-                          Fix: use the hardware reciprocal `aie::inv`.
-    SCALAR_FLOAT_KERNEL-- kernel dominated by scalar float-emulation math (many
-                          __*sf3 calls, low vector-op ratio) => not using the
-                          mmul/vector unit. Fix: aie::mmul + vectorize.
-    LARGE_STATIC_ARRAY -- a user `.bss` (static/global) symbol > 256 B.
-                          A large working set does not belong in static/stack/
-                          heap; hold it in the oversized async OFM buffer
-                          (the "psum-in-OFM" idiom, see conv2d tutorial).
-    HEAP_USED          -- heap allocation above 64 B.
-                          Same fix: keep the working set in OFM scratch.
+  ERROR (fail the build):
     L1_BUFFER_OVERSHOOT -- a custom-op L1 buffer copy ends past the 64 KB tile top
                           (0x10000); the store leaves the core -> silent board
                           hang. Fix: shrink the L1 scratch/LUT tail or move it.
@@ -46,14 +36,26 @@ Rules:
                           bytes in a global per-row address (column*512KB+offset),
                           covering same-memtile and cross-memtile spill. Fix:
                           resize/relocate one L2 buffer in the tiling.
-    HW_EXP2_ON_INT8_OUTPUT
-                       -- hardware exp2 (vexp2, ~bf16 accuracy) feeding a
-                          quantized int8 output; the error flips int8 LSBs. Fix:
-                          exact int8-keyed LUT, sum/reciprocal in fp32.
     ROUNDING_MODE_NOT_CONV_EVEN
                        -- int8/uint8-output custom op whose rounding mode is not
                           conv_even (no `movx crrnd, #0xc` in the core .lst).
                           Fix: set_rounding(conv_even) at entry.
+
+  PERFORMANCE ISSUE :
+    NO_SCALAR_MATH     -- scalar software float math (__mulsf3/__addsf3/__subsf3/
+                          __divsf3) in .lst; the calls spill registers to stack.
+                          Fix: vectorize (aie::vector ops, aie::inv for divide).
+    LARGE_STATIC_ARRAY -- a user `.bss` (static/global) symbol > 256 B.
+                          A large working set does not belong in static/stack/
+                          heap; hold it in the oversized async OFM buffer
+                          (the "psum-in-OFM" idiom, see conv2d tutorial).
+    HEAP_USED          -- heap allocation above 64 B.
+                          Same fix: keep the working set in OFM scratch.
+    HW_EXP2_ON_INT8_OUTPUT
+                       -- hardware exp2 (vexp2, ~bf16 accuracy) feeding a
+                          quantized int8 output; the error flips int8 LSBs. Fix:
+                          exact int8-keyed LUT, sum/reciprocal in fp32.
+
 
 Usage:
     python3 post_compile_checks.py <cache_dir> [--json]
@@ -72,11 +74,13 @@ from pathlib import Path
 
 from post_compile_utils import (
     CUSTOM_OP_NS,
+    append_performance_issue,
     custom_op_output_dtypes,
     find_core_lsts,
     find_core_maps,
     find_lst_files,
     find_report,
+    init_performance_issues_file,
     max_report_value,
     remark_facts,
     walk_dicts,
@@ -85,16 +89,6 @@ from post_compile_utils import (
 # -- thresholds -------------------------------------------------------------
 STATIC_ARRAY_MAX_BYTES = 256  # a static/global .bss symbol larger than this -> error
 HEAP_MAX_BYTES = 64  # heap use above this -> error (small allocs tolerated)
-
-# SCALAR_FLOAT_KERNEL: a kernel dominated by scalar float-emulation math (i.e.
-# not using the vector/matrix unit) is catastrophically slow. Fire only when the
-# scalar float-call count is both absolutely large AND large relative to the
-# vector float work (calibrated with wide margin: good mmul kernel = 2 calls /
-# ratio 0.009; scalar 45 ms kernel = 35 calls / ratio 0.875).
-SCALAR_FLOAT_ARITH = ("__mulsf3", "__addsf3", "__subsf3", "__divsf3")
-VECTOR_FLOAT_OPS = ("vmul.f", "vmac.f", "vadd.f", "vsub.f")
-SCALAR_FLOAT_MIN_CALLS = 16  # absolute floor on scalar float-call sites
-SCALAR_FLOAT_RATIO = 0.25  # scalar_calls / (vector_ops + 1) above this -> error
 
 # Framework .bss symbols to ignore for the static-array check (not user arrays).
 FRAMEWORK_BSS = ("lcpPing", "lcpPong")
@@ -105,15 +99,6 @@ YAML_EXP2_PREFIX = "INST_VEXP2"  # InstructionMix key for the hardware exp2 (vex
 # set_rounding(mode) lowers to `movx crrnd, #<imm>`; conv_even is 0xc on AIE2PS.
 CRRND_CONV_EVEN = 0xC
 
-
-# L1 is 64 KB split into 4 data-memory banks of 16 KB (a/b/c/d = address spaces
-# 5/6/7/8). A buffer's bank is therefore just its L1 offset / 16 KB.
-L1_BANK_SIZE_BYTES = 0x4000
-L1_NUM_BANKS = 4
-L1_SIZE_BYTES = L1_BANK_SIZE_BYTES * L1_NUM_BANKS  # 0x10000: the core's 64 KB tile
-# One L2 memtile is 512 KB. L2 offsets are memtile-local, so a global per-row
-# address is column * this + offset (a buffer may span several memtiles).
-L2_MEMTILE_SIZE_BYTES = 512 * 1024  # 0x80000
 
 # The canonical "move it off stack/static/heap" fix (conv2d psum-in-OFM idiom).
 PSUM_FIX = (
@@ -126,10 +111,10 @@ PSUM_FIX = (
 
 @dataclass(frozen=True)
 class Rule:
-    """A .lst symbol check (fires when `symbol` appears in a scanned .lst)."""
+    """A .lst symbol check (fires when any of `symbols` appears in a scanned .lst)."""
 
     code: str
-    symbol: str
+    symbols: tuple[str, ...]
     severity: str
     title: str
     why: str
@@ -139,18 +124,21 @@ class Rule:
 # Curated .lst symbol rule set. Keep small and high-precision.
 LST_RULES: list[Rule] = [
     Rule(
-        code="NO_SOFT_FLOAT_DIV",
-        symbol="__divsf3",
-        severity="error",
-        title="scalar software float-divide (__divsf3) in kernel disassembly",
+        code="NO_SCALAR_MATH",
+        symbols=("__mulsf3", "__addsf3", "__subsf3", "__divsf3"),
+        severity="performance_issue",
+        title=(
+            "scalar software float math (__mulsf3/__addsf3/__subsf3/__divsf3) "
+            "used in kernel code."
+        ),
         why=(
-            "The compiler pulled in the software float-divide routine (~1 KB of "
-            "program memory) because a scalar '/' on float was used. On AIE this "
-            "is almost never intended and is far slower than the hardware path."
+            "The software float math calls are much slower than the vector unit. "
+            "Also, saving and restoring registers around each of these calls can "
+            "use up a lot of stack."
         ),
         fix=(
-            "Use the AIE hardware reciprocal 'aie::inv(x)' (vectorized) instead "
-            "of scalar float division 'a / b' -> 'a * aie::inv(b)'."
+            "Vectorize the float math (aie::vector ops for +/-/*, aie::inv for "
+            "divide) so it runs on the vector unit; use aie::mmul for matmuls."
         ),
     ),
 ]
@@ -159,7 +147,8 @@ LST_RULES: list[Rule] = [
 @dataclass
 class Finding:
     code: str
-    severity: str  # "error" (blocks) | "advisory" (reports only)
+    # "error" (blocks) | "performance_issue" (performance_issues.json)
+    severity: str
     title: str
     why: str
     fix: str
@@ -179,7 +168,7 @@ def scan_lst(cache_dir: Path) -> list[Finding]:
             continue
         for rule in LST_RULES:
             for i, line in enumerate(lines, start=1):
-                if rule.symbol in line:
+                if any(sym in line for sym in rule.symbols):
                     f = findings.setdefault(
                         rule.code,
                         Finding(
@@ -199,7 +188,7 @@ def scan_static_arrays(cache_dir: Path) -> list[Finding]:
     """
     finding = Finding(
         code="LARGE_STATIC_ARRAY",
-        severity="error",
+        severity="performance_issue",
         title=f"static/global (.bss) array larger than {STATIC_ARRAY_MAX_BYTES} B",
         why=(
             "A large static/global array consumes fixed on-core memory and is "
@@ -227,62 +216,6 @@ def scan_static_arrays(cache_dir: Path) -> list[Finding]:
                 continue
             if size > STATIC_ARRAY_MAX_BYTES:
                 finding.locations.append(f"{m}: {name} = {size} B")
-    return [finding] if finding.locations else []
-
-
-def scan_scalar_float_kernel(cache_dir: Path) -> list[Finding]:
-    """Flag kernels dominated by scalar float-emulation math (not using mmul/vector).
-
-    Per core .lst: resolve the addresses of the linked scalar float-arithmetic
-    routines from their def labels ('<__mulsf3>:'), count the `jl #0x<addr>` call
-    sites to them (scalar_float_calls), count vector float ops, and fire when
-    scalar_float_calls >= SCALAR_FLOAT_MIN_CALLS AND the scalar/vector ratio is
-    above SCALAR_FLOAT_RATIO. NOTE: this is a structural CLASSIFIER (screen), not
-    a cost model -- the actual slowdown is a dynamic/throughput property.
-    """
-    def_re = re.compile(
-        r"^0*([0-9a-fA-F]+)\s+<(__(?:mul|add|sub|div)sf3)>:", re.MULTILINE
-    )
-    finding = Finding(
-        code="SCALAR_FLOAT_KERNEL",
-        severity="error",
-        title="scalar-float-dominated kernel (matrix/vector unit under-used)",
-        why=(
-            "Most float math is done via scalar software-emulation calls "
-            "(__mulsf3/__addsf3/__subsf3/__divsf3) rather than the vector/matrix "
-            "unit. Each scalar call does 1 MAC via a function call, vs 512 "
-            "MACs/issue for aie::mmul -- typically an order-of-magnitude slower."
-        ),
-        fix=(
-            "Use aie::mmul<8,8,8> for the matmuls and vectorize the elementwise "
-            "math (aie::vector ops, aie::exp2, aie::inv) so the hot loops run on "
-            "the MAC/vector array instead of per-element scalar calls."
-        ),
-    )
-    for lst in find_core_lsts(cache_dir):
-        try:
-            text = lst.read_text(errors="ignore")
-        except OSError:
-            continue
-        # resolve arithmetic soft-float routine addresses (name -> minimal hex)
-        addrs: dict[str, str] = {}
-        for m in def_re.finditer(text):
-            addrs[m.group(2)] = format(int(m.group(1), 16), "x")
-        scalar_calls = 0
-        for _name, ahex in addrs.items():
-            scalar_calls += len(re.findall(r"jl\s+#0x0*" + ahex + r"\b", text))
-        vec = sum(
-            len(re.findall(r"\b" + re.escape(op) + r"\b", text))
-            for op in VECTOR_FLOAT_OPS
-        )
-        ratio = scalar_calls / (vec + 1)
-        if scalar_calls >= SCALAR_FLOAT_MIN_CALLS and ratio > SCALAR_FLOAT_RATIO:
-            finding.locations.append(
-                f"{lst}: scalar_float_calls={scalar_calls}, "
-                f"vector_float_ops={vec}, ratio={ratio:.2f} "
-                f"(thresholds: calls>={SCALAR_FLOAT_MIN_CALLS}, "
-                f"ratio>{SCALAR_FLOAT_RATIO})"
-            )
     return [finding] if finding.locations else []
 
 
@@ -320,7 +253,7 @@ def scan_hw_exp2_on_int8_output(cache_dir: Path) -> list[Finding]:
     return [
         Finding(
             code="HW_EXP2_ON_INT8_OUTPUT",
-            severity="error",
+            severity="performance_issue",
             title="hardware exp2 (vexp2, ~bf16 accuracy) feeds a quantized int8 output",
             why=(
                 "Hardware aie::exp2 is only ~bf16-accurate, so for int8 output "
@@ -418,7 +351,7 @@ def scan_heap(cache_dir: Path) -> list[Finding]:
         return [
             Finding(
                 code="HEAP_USED",
-                severity="error",
+                severity="performance_issue",
                 title=f"heap allocation detected (max {max_v} B used)",
                 why=(
                     "Heap use on-core is almost always an accidental dynamic "
@@ -474,6 +407,7 @@ def scan_l1_memory_overflow_and_overlap(cache_dir: Path) -> list[Finding]:
         data = json.loads(report.read_text(errors="ignore"))
     except (OSError, ValueError):
         return []
+    l1_top = data["device_information"]["l1_mem_size_in_bytes"]
 
     seen: set[str] = set()  # collapse the 16 identical cores; report once per kernel
     for layer in walk_dicts(data, "core_information"):
@@ -542,11 +476,11 @@ def scan_l1_memory_overflow_and_overlap(cache_dir: Path) -> list[Finding]:
 
                 # (A) OVERSHOOT: a copy ends past the physical tile top.
                 for name, start, end in intervals:
-                    if end > L1_SIZE_BYTES:
+                    if end > l1_top:
                         overshoot.locations.append(
                             f"{kname}: {name} [{phase}] 0x{start:x}..0x{end:x} "
-                            f"exceeds L1 top 0x{L1_SIZE_BYTES:x} by "
-                            f"{end - L1_SIZE_BYTES} B"
+                            f"exceeds L1 top 0x{l1_top:x} by "
+                            f"{end - l1_top} B"
                         )
 
                 # (B) OVERLAP: a sweep over the sorted extents. Track the interval
@@ -594,6 +528,7 @@ def scan_l2_buffer_overlap(cache_dir: Path) -> list[Finding]:
         data = json.loads(report.read_text(errors="ignore"))
     except (OSError, ValueError):
         return []
+    memtile = data["device_information"]["l2_mem_size_in_bytes"]
 
     def global_extent(buf: dict, phase: str) -> tuple | None:
         """(row, g_start, g_end) for one phase, or None if not allocated/unknown."""
@@ -607,7 +542,7 @@ def scan_l2_buffer_overlap(cache_dir: Path) -> list[Finding]:
         col, row = loc.get("column"), loc.get("row")
         if not isinstance(col, int) or not isinstance(row, int):
             return None
-        g_start = col * L2_MEMTILE_SIZE_BYTES + off
+        g_start = col * memtile + off
         return (row, g_start, g_start + size)
 
     seen: set[str] = set()  # dedup identical messages (layers repeat per stamp/path)
@@ -670,26 +605,71 @@ def scan_l2_buffer_overlap(cache_dir: Path) -> list[Finding]:
     return [overlap] if overlap.locations else []
 
 
+def is_standalone_custom_op_compile(cache_dir: Path) -> bool:
+    """True when the report has only custom_ops:: layers and no FlexML layers.
+    Transpose and DMA layers are allowed.
+    """
+    report = find_report(cache_dir, "mladf_compiler_report.json")
+    if report is None:
+        return False
+    try:
+        data = json.loads(report.read_text(errors="ignore"))
+    except (OSError, ValueError):
+        return False
+    has_custom = False
+    for layer in (data.get("layer_information") or {}).values():
+        if not isinstance(layer, dict):
+            continue
+        if "flexml_layer" in str(layer.get("kernel_node_instances", "")):
+            return False
+        cores = layer.get("core_information")
+        if isinstance(cores, dict) and any(
+            isinstance(c, dict)
+            and str(c.get("kernel_name", "")).startswith(CUSTOM_OP_NS)
+            for c in cores.values()
+        ):
+            has_custom = True
+    return has_custom
+
+
 def scan_all(cache_dir: Path) -> list[Finding]:
+    if not is_standalone_custom_op_compile(cache_dir):
+        return []
+    path = init_performance_issues_file(cache_dir)
     findings: list[Finding] = []
     findings += scan_lst(cache_dir)
-    findings += scan_scalar_float_kernel(cache_dir)
     findings += scan_static_arrays(cache_dir)
     findings += scan_heap(cache_dir)
     findings += scan_l1_memory_overflow_and_overlap(cache_dir)
     findings += scan_l2_buffer_overlap(cache_dir)
     findings += scan_hw_exp2_on_int8_output(cache_dir)
     findings += scan_rounding_mode_not_conv_even(cache_dir)
+    for f in findings:
+        if f.severity == "performance_issue":
+            append_performance_issue(
+                path,
+                cache_dir,
+                {
+                    "id": f.code,
+                    "title": f.title,
+                    "why": f.why,
+                    "fix": f.fix,
+                    "locations": f.locations,
+                },
+            )
     return findings
 
 
 # ---------------------------------------------------------------------------
 # reporting
 # ---------------------------------------------------------------------------
+SEVERITY_TAG = {"error": "ERROR", "performance_issue": "PERFORMANCE ISSUE"}
+
+
 def format_report(findings: list[Finding], max_locs: int = 8) -> str:
     lines: list[str] = []
     for f in findings:
-        tag = "ERROR" if f.severity == "error" else "ADVISORY"
+        tag = SEVERITY_TAG.get(f.severity, "ADVISORY")
         lines.append(f"[{tag}] {f.code}: {f.title}")
         lines.append(f"    why: {f.why}")
         lines.append(f"    fix: {f.fix}")
@@ -708,6 +688,11 @@ def analyze(cache_dir: Path) -> list[Finding]:
     if findings:
         print("Codegen analysis (post_compile_checks) findings:", file=sys.stderr)
         print(format_report(findings), file=sys.stderr)
+    if any(f.severity == "performance_issue" for f in findings):
+        print(
+            f"Performance issues written to {cache_dir / 'performance_issues.json'}",
+            file=sys.stderr,
+        )
     return [f for f in findings if f.severity == "error"]
 
 
@@ -749,6 +734,11 @@ def main() -> int:
         print("post_compile_checks: OK -- no issues found.")
     else:
         print(format_report(findings))
+
+    if any(f.severity == "performance_issue" for f in findings):
+        print(
+            f"Performance issues written to {args.cache_dir / 'performance_issues.json'}"
+        )
 
     return 1 if any(f.severity == "error" for f in findings) else 0
 

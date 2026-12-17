@@ -103,6 +103,35 @@ class RoleTableTests(unittest.TestCase):
         table = GOOD.replace("| ai_engine | `aie_array` |", "| ai_engine | `aie` |\n| `ai_engine` | `aie_array` |")
         compiler.check_role_table(table, self.roles(), PLAN)
 
+    def test_unlisted_role_row_is_refused_with_the_remedy(self):
+        table = GOOD.replace("| isp_tile0_gpio |", "| mailbox_memory | `isp` |\n| fabric_clocks_noc | `ps` |\n"
+                                                    "| isp_tile0_gpio |")
+        with self.assertRaises(compiler.PlanError) as caught:
+            compiler.check_role_table(table, self.roles(), PLAN)
+        message = str(caught.exception)
+        self.assertTrue(message.startswith("ROLE_TABLE_FAIL:"), message)
+        self.assertIn("rows for mailbox_memory fabric_clocks_noc,", message)
+        self.assertIn("remove those rows", message)
+        self.assertIn("use a listed role (processing_system memory_noc", message)
+        self.assertNotIn("is mapped by several roles", message)
+
+    def test_backticked_and_capitalised_unlisted_row_is_refused(self):
+        table = GOOD.replace("| role | cell |", "| Role | Cell |") + "| `fabric_clock_generator` | clk_wiz_0 |\n"
+        with self.assertRaisesRegex(compiler.PlanError, "rows for fabric_clock_generator,"):
+            compiler.check_role_table(table, self.roles(), PLAN)
+
+    def test_other_tables_and_prose_are_not_role_rows(self):
+        table = ("# Plan\n\n| cell | vlnv |\n|---|---|\n| clk_wiz_0 | xilinx.com:ip:clk_wizard:1.0 |\n\n"
+                 + GOOD + "\nNotes on the clocking cell:\n\n| mailbox_memory | `emb_mem` |\n"
+                 "| :--- | ---: |\n| fabric_clock_generator | `clk_wiz_0` |\n")
+        compiler.check_role_table(table, self.roles(), PLAN)
+
+    def test_role_table_ends_at_the_first_line_that_is_not_a_row(self):
+        self.assertEqual(compiler.role_table_roles("| role | cell |\n|:---|---:|\n| a | `x` |\n\n| b | `y` |\n"), ["a"])
+        self.assertEqual(compiler.role_table_roles("| role | cell |\n|---|---|\n| a | `x` | note |\n| b | `y` |\n"),
+                         [])
+        self.assertEqual(compiler.role_table_roles("| `role` | `cell` |\n|---|---|\n| a | `x` |\n"), [])
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -118,6 +147,12 @@ class RoleTableTests(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 self.assertEqual(compiler.main(base), 1)
             self.assertIn("ASSEMBLY_PLAN_FAIL:ROLE_TABLE_FAIL:memory_noc", err.getvalue())
+            (tmp / "plan.md").write_text(GOOD + "| mailbox_memory | `isp` |\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(compiler.main(base), 1)
+            self.assertIn("ASSEMBLY_PLAN_FAIL:ROLE_TABLE_FAIL:the | role | cell | table has rows for mailbox_memory",
+                          err.getvalue())
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(compiler.main(base[:3] + ["--role-table", str(tmp / "plan.md")]), 1)
 

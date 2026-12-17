@@ -5,7 +5,7 @@ description: >
   INPUT_DIR, COMPARE_GOLDEN) one at a time and runs each input's check right after
   it is answered. Always launched first.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # vitis-aie-simulation — Input Gathering
@@ -61,9 +61,10 @@ PYEND
 
 **INPUT_DIR steps**
 
-1. **No `INPUT` line** → the design has no `input_plio`: it is **pure GMIO** (input supplied in code via
-   `gm2aie_*`/`aie2gm_*`). Do not ask for a directory. Tell the user it looks like a pure-GMIO design, ask
-   them to confirm they want to skip, and on confirm set `INPUT_DIR = N/A`.
+1. **No `INPUT` line** → the design has no `input_plio`, so it takes no input files (typically a
+   pure-GMIO design, whose input is supplied in code). Do not ask for a directory. Tell the user it looks
+   like a design without PLIO input, ask them to confirm they want to skip, and on confirm set
+   `INPUT_DIR = N/A`.
 2. **≥1 `INPUT` line** → ask for the input data directory: the folder the printed input paths are relative to
    (for `INPUT in/input.txt`, the folder that contains `in/`; for a bare `INPUT input.txt`, the folder that
    holds that file). **Show the printed paths in the question.** Do not assume the folder is called `data`.

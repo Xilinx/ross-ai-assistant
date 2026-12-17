@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bind_design_spec as binder  # noqa: E402
 import compile_assembly_plan as compiler  # noqa: E402
 import plan_requirements as requirements  # noqa: E402
+import spec_baseline  # noqa: E402
 
 
 def _catalog(vlnv: str) -> str:
@@ -360,7 +361,7 @@ def draft(spec: dict, intent: dict, snapshot: dict, fragments: list[dict], ced: 
         d.call("connect", "required_ports", "ipiasm::check_required_ports", [ports], ["PORTS:OK"])
     irq = _ced_irq_records(seed, contracts, instance_of, set(blocks)) if seed else None
     for stage, proc, _ in found["stages"]:
-        if stage != "connect" or proc == "ipiasm::check_undriven_clocks":
+        if stage != "connect" or proc in ("ipiasm::check_undriven_clocks", "ipiasm::check_ps_noc_masters"):
             continue
         if proc == "ipiasm::attach_noc_port_clocks":
             d.call("connect", "noc_port_clocks", proc, [], ["NOC_CLK:"])
@@ -375,6 +376,11 @@ def draft(spec: dict, intent: dict, snapshot: dict, fragments: list[dict], ced: 
             d.todo.append(f"[connect] add {proc} (required: ipcfg::help {proc.split('::')[-1]})")
     if ("connect", "ipiasm::check_undriven_clocks") in needed:
         d.call("connect", "connect_undriven", "ipiasm::check_undriven_clocks", [], ["UNDRIVEN_CLK:OK"])
+    if ("connect", "ipiasm::check_ps_noc_masters") in needed:
+        d.todo.append("[connect] the processing system's coherent NoC ports (CONFIG.MY_CATEGORY ps_cci) are "
+                      "all-or-none: when the DesignSpec routes one of them to a NoC, wire every one the PS "
+                      "configuration enables to that NoC, and give each in qos a route to the same memory")
+        d.call("connect", "ps_noc_masters", "ipiasm::check_ps_noc_masters", [], ["PS_NOC:OK", "PS_NOC:NA"])
 
     # qos
     if noc_roles:
@@ -409,10 +415,30 @@ def draft(spec: dict, intent: dict, snapshot: dict, fragments: list[dict], ced: 
         d.call("address", "noc_legal", "ipiasm::check_noc_legality", [], ["NOCLEGAL:"])
     # The dispatcher fails OVERMAP:NA unless the op expects it, and a soft-processor
     # design has no processing system to overmap.
+    overmap_limit = None
     if ps_roles:
-        d.call("address", "overmap", "ipiasm::check_overmap", [], ["OVERMAP:OK"])
+        # check_overmap fails without a limit, so the draft states one only when the spec decides
+        # it: no contract targets a processing-system block, so no fabric master may hold a
+        # window onto one. Otherwise the limit is the author's to count.
+        ps_blocks = {str(roles[role].get("spec_block") or role) for role in ps_roles}
+        granted = [str(item.get(key, "")).split(".", 1)[0]
+                   for name, key in (("fixed_address_windows", "block"), ("control_reachability", "target"),
+                                     ("memory_reachability", "memory"))
+                   for item in contracts.get(name) or [] if isinstance(item, dict)]
+        if ps_blocks.isdisjoint(granted):
+            overmap_limit = 0
+            d.call("address", "overmap", "ipiasm::check_overmap", [0], ["OVERMAP:OK"])
+        else:
+            d.todo.append("[address] add ipiasm::check_overmap <limit>: the DesignSpec has contracts that "
+                          "target the processing system, so count the processing-system windows it lets "
+                          "fabric masters hold and pass that number (the check fails without one); "
+                          "pass the same number as the fifth argument of ipiasm::validate_bundle, "
+                          "which runs the check again")
     ps = _ref(ps_roles[0], "instance") if ps_roles else ""
-    d.call("validate", "bundle", "ipiasm::validate_bundle", [0, ps, 0, 1 if noc_roles else 0], ["BUNDLE:OK"])
+    # validate_bundle runs check_overmap too, so it carries the same limit: left out, the bundle
+    # fails in every design with a processing system, in the last stage of the build.
+    bundle_args = [0, ps, 0, 1 if noc_roles else 0] + ([overmap_limit] if overmap_limit is not None else [])
+    d.call("validate", "bundle", "ipiasm::validate_bundle", bundle_args, ["BUNDLE:OK"])
     for proc, _ in found["after_validation"]:
         d.call("validate", "after_" + proc.split("::")[-1], proc, [], None)
     irqs = ("PL interrupts the spec routes to the processing system" if ps
@@ -540,6 +566,12 @@ def main(argv: list[str] | None = None) -> int:
         spec, intent, snapshot = (json.loads(p.read_text(encoding="utf-8"))
                                   for p in (options.spec, options.intent, options.snapshot))
         fragments = [json.loads(p.read_text(encoding="utf-8")) for p in options.fragments]
+        # The first draft is the first time the assembler reads the spec: record what it
+        # requires, so the plan checker can refuse a spec that later loses a requirement.
+        try:
+            spec_baseline.record(options.spec)
+        except OSError:
+            pass
         ced = None
         if options.ced_fit:
             fit = json.loads(options.ced_fit.read_text(encoding="utf-8"))

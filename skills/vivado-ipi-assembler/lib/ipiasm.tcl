@@ -79,6 +79,8 @@ namespace eval ipiasm {
     # Design fingerprint as of the last validate_bd_design -force, so a second
     # forced validate on an unchanged design can be skipped.
     variable forced_fp ""
+    # Set while ipiasm::rehearse_plan builds its throwaway BD: instantiate_ced then uses a CED seed.
+    variable rehearsing 0
     # State of the design at the last passing ipiasm::validate (see there).
     variable validated_state {}
     variable validate_reuse_count 0
@@ -92,6 +94,9 @@ namespace eval ipiasm {
     variable stage_completion {}
     variable stage_result {}
     variable plan_request {}
+    # 1 while ipiasm::rehearse_plan runs: a failed read-only check operation does not stop its
+    # stage, so one rehearsal reports every check that fails. The delivery build stays fail-fast.
+    variable collect_failures 0
     variable compiled_plans {}
     # Metadata-aware interface contracts registered by the bound assembly plan.
     variable interface_contracts {}
@@ -267,6 +272,8 @@ proc ipiasm::api {{pat ""}} {
                                 final_contract_gate_from_plan (plan-built) or
                                 final_contract_gate; assembly_report
  6  deliver    -> DELIVERED     delivery_guard assert_delivery_context
+Lite path (small or incremental change, rule at the top of SKILL.md): lite_begin replaces stages
+0 and 0a; stages 0b to 5 keep their helpers and gates; deliver_lite replaces deliver.
 Each plan stage carries the checks its own design needs: an IP check only when the design
 has that IP, a contract check only when the spec states that contract, and never in a
 stage before the one that does the work it checks. The plan compiler enforces this when
@@ -442,8 +449,56 @@ proc ipiasm::_run_plan_operation {stage operation} {
         }
         error "PLAN_FAIL:$stage/$op_id:$why$raw [join $warnings {; }]"
     }
-    if {$stage_completion ne {}} {dict set stage_completion operations $op_id [dict get $operation body]}
+    if {$stage_completion ne {}} {
+        dict set stage_completion operations $op_id [dict get $operation body]
+        # What this stage has built so far, by operation identity: _execute_plan refuses to
+        # rerun the stage from an edited plan that changes or drops one of these. Executor
+        # operations (@checkpoint, @regate) and the compiler's derived read-only check build
+        # nothing the plan author can edit.
+        if {![string match "@*" $op_id] && !([dict exists $operation derived] && [dict get $operation derived])} {
+            dict set stage_completion ran $stage $op_id [ipiasm::_operation_identity $operation]
+        }
+    }
     dict incr stage_result checks
+}
+
+# Identity of a compiled plan operation: the compiler's digest of its body and accepted
+# results, or the body itself for an operation compiled without one.
+proc ipiasm::_operation_identity {operation} {
+    if {[dict exists $operation digest]} {return [dict get $operation digest]}
+    return [dict get $operation body]
+}
+
+# Key under which stage completion is remembered: the design context and the plan's path.
+# The plan's content is not part of it: each completed stage carries its own identity (the
+# compiler's prefix digest), so editing a later stage leaves the earlier ones complete. A plan
+# run without a request (a compiled script sourced directly) has no path; its digest stands in.
+proc ipiasm::_completion_key {digest context request_identity} {
+    if {[dict exists $request_identity path]} {return [list $context [dict get $request_identity path]]}
+    return [list $context $digest]
+}
+
+# Split the remembered completed stages into those still built from the current plan and
+# those built from an earlier version of it. names: the plan's stage names in order;
+# prefix_of: stage name -> current prefix digest. Returns {valid stale}, both in plan order.
+# Reads ipiasm::stage_completion and changes nothing: a stale stage becomes valid again when
+# the plan's operations are restored.
+proc ipiasm::_valid_completion {names prefix_of} {
+    variable stage_completion
+    set valid {}
+    set stale {}
+    if {$stage_completion eq {}} {return [list $valid $stale]}
+    set completed [dict get $stage_completion completed]
+    foreach name $names {
+        if {$name ni $completed} {continue}
+        if {[dict exists $stage_completion prefix $name] && [dict exists $prefix_of $name]
+            && [dict get $stage_completion prefix $name] eq [dict get $prefix_of $name]} {
+            lappend valid $name
+        } else {
+            lappend stale $name
+        }
+    }
+    return [list $valid $stale]
 }
 
 # Summary of the native messages that failed a plan operation: error and critical message ids
@@ -482,6 +537,12 @@ proc ipiasm::_native_failure_note {lines} {
             append entry " ([dict get $repairs $id]; [join $calls {; }] in the clocks stage)"
         } elseif {[dict exists $repairs $id]} {
             append entry " ([dict get $repairs $id])"
+        } elseif {$id in {{BD 41-2200} {BD 41-2202}}} {
+            append entry " (an INI has several drivers and several loads, for example a route added to a\
+CED's PS-to-DDR INI; route the new traffic over an INI pair of its own, see ipiasm::set_qos)"
+        } elseif {$id eq {BD 41-3992}} {
+            append entry " (every route on the named DC-to-DDR path needs initial_boot true; when they\
+all have it, as in a CED, an INI on the path has several drivers and loads: see BD 41-2200)"
         }
         lappend named $entry
     }
@@ -496,6 +557,27 @@ proc ipiasm::_regate_gate {procedure} {
                ipiasm::check_noc_pre_address qos ipiasm::check_qos qos ipiasm::check_noc_solution qos}
     if {[dict exists $gates $procedure]} {return [dict get $gates $procedure]}
     return ""
+}
+
+# 1 for a compiled plan operation that only reads the design: a call of an ipiasm::check_*
+# procedure. Such an operation changes nothing, so a failure of it leaves the stage's later
+# operations as valid to run as before.
+proc ipiasm::_is_check_operation {operation} {
+    if {![dict exists $operation call]} {return 0}
+    return [string match "ipiasm::check_*" [lindex [dict get $operation call] 0]]
+}
+
+# One-line suffix naming the other failures of a stage after its first: failures is a list of
+# PLAN_FAIL texts. Returns "" for none. One line because the rehearsal reports only the first
+# line of a stage's failure.
+proc ipiasm::_also_failed_note {failures} {
+    if {![llength $failures]} {return ""}
+    set parts {}
+    foreach text $failures {
+        set flat [string map [list \n { }] $text]
+        lappend parts [string range $flat 0 359]
+    }
+    return " | ALSO FAILED in this stage ([llength $failures] more, found in the same run): [join $parts { | }]"
 }
 
 proc ipiasm::_dispatch_plan {digest names stages environment_script} {
@@ -530,10 +612,24 @@ proc ipiasm::_dispatch_plan {digest names stages environment_script} {
         dict set entry operations $operations
         lappend chosen $entry
     }
-    return [ipiasm::_execute_plan $digest $names $selected $chosen $environment_script $regates]
+    # Every stage's identity, not only the selected one's: the executor checks the stages
+    # before it against what was built.
+    set prefixes {}
+    foreach entry $stages {
+        if {[dict exists $entry prefix]} {dict set prefixes [dict get $entry name] [dict get $entry prefix]}
+    }
+    return [ipiasm::_execute_plan $digest $names $selected $chosen $environment_script $regates $prefixes]
 }
 
-proc ipiasm::_execute_plan {digest names selected stages environment_script {regates {}}} {
+# Run the given compiled stages of a plan (all of them, or the one selected) and keep the
+# stage completion record. digest: sha256 of the plan as written; names: all stage names in
+# order; selected: the one stage to run, or "" for the whole plan; stages: the compiled stages
+# to run; environment_script: the plan's environment check; regates: gate-opening operations of
+# earlier stages (see _dispatch_plan); prefixes: stage name -> prefix digest (the identity of
+# that stage and all before it). A stage with no prefix is identified by the whole plan's
+# digest, so any edit of such a plan voids every completed stage, as before stages had
+# their own identity. Returns the ASSEMBLY_PLAN status line; raises PLAN_*_FAIL errors.
+proc ipiasm::_execute_plan {digest names selected stages environment_script {regates {}} {prefixes {}}} {
     variable stage_completion
     variable stage_result
     variable executed_plan
@@ -548,6 +644,10 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
     set executed_plan {}
     set delivery_fp ""
     set context_known 0
+    set prefix_of {}
+    foreach name $names {
+        dict set prefix_of $name [expr {[dict exists $prefixes $name] ? [dict get $prefixes $name] : $digest}]
+    }
     set code [catch {
         set strict [expr {$selected ne "" || $plan_request ne {}}]
         set context [ipiasm::_plan_context $strict]
@@ -559,15 +659,21 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
         dict set stage_result request_identity $request_identity
         dict set stage_result plan_names $names
         dict set stage_result context $context
-        set key [list $digest $context $request_identity]
+        set key [ipiasm::_completion_key $digest $context $request_identity]
+        # Completed stages still built from this plan (valid), and those built from an
+        # earlier version of it (stale: their operations, or an earlier stage's, changed).
+        set valid {}
+        set stale {}
+        if {$stage_completion ne {} && [dict get $stage_completion key] eq $key} {
+            lassign [ipiasm::_valid_completion $names $prefix_of] valid stale
+        }
         # Rerun whole after a late stage failed, the same plan on the BD it built resumes after
         # the stages that completed: starting over failed on the BD's taken name and discarded
         # the stage record, and agents rebuilt the project. An emptied BD starts over.
         set skip {}
-        if {$selected eq "" && $stage_completion ne {} && [dict get $stage_completion key] eq $key
-            && ![catch {get_bd_cells -quiet} built] && [llength $built]} {
-            set done [dict get $stage_completion completed]
-            if {[llength $done] && [lrange $names 0 [expr {[llength $done] - 1}]] eq $done} {set skip $done}
+        if {$selected eq "" && [llength $valid] && ![catch {get_bd_cells -quiet} built] && [llength $built]
+            && [lrange $names 0 [expr {[llength $valid] - 1}]] eq $valid} {
+            set skip $valid
         }
         dict set stage_result resumed_after $skip
         if {$stage_completion eq {} || [dict get $stage_completion key] ne $key || ($selected eq "" && ![llength $skip])} {
@@ -577,18 +683,26 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
             if {$selected ne "" && [dict exists $request_identity path]} {
                 set resumed [ipiasm::_staged_completion [dict get $request_identity path] \
                     [dict create plan_hash $digest context $context \
-                        request_identity $request_identity plan_names $names]]
+                        request_identity $request_identity plan_names $names prefixes $prefix_of]]
             }
-            set seeded [expr {$resumed ne {}}]
-            set stage_completion [dict create key $key completed $resumed]
+            set stage_completion [dict create key $key completed {}]
+            if {$resumed ne {}} {set stage_completion [dict merge $stage_completion $resumed]}
+            set seeded [expr {[llength [dict get $stage_completion completed]] > 0}]
+            lassign [ipiasm::_valid_completion $names $prefix_of] valid stale
+        }
+        # A BD with nothing in it holds nothing an earlier run built: the record of what ran
+        # belongs to a removed BD of the same name (each rehearsal creates its BD anew), and
+        # checking an edited plan against it would refuse a build that starts from empty.
+        if {[dict exists $stage_completion ran] && [llength [info commands get_bd_cells]]
+            && ![catch {concat [get_bd_cells -quiet] [get_bd_ports -quiet] [get_bd_intf_ports -quiet]} built]
+            && ![llength $built]} {
+            dict unset stage_completion ran
         }
         set start_index [expr {$selected eq "" ? [llength $skip] : [lsearch -exact $names $selected]}]
-        set completed [dict get $stage_completion completed]
         set kept {}
         foreach prior [lrange $names 0 [expr {$start_index - 1}]] {
-            if {$prior in $completed} {lappend kept $prior}
+            if {$prior in $valid} {lappend kept $prior}
         }
-        dict set stage_completion completed $kept
         if {$selected ne ""} {
             if {$start_index < 0 || [ipiasm::context_identity] eq {}} {
                 error "PLAN_ENV_FAIL:selected stage requires an open BD and known stage"
@@ -597,8 +711,41 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
                 error "PLAN_ENV_FAIL:design context changed; use begin_design explicitly"
             }
             foreach prior [lrange $names 0 [expr {$start_index - 1}]] {
-                if {$prior ni $kept} {error "PLAN_PREREQUISITE_FAIL:$selected requires $prior"}
+                if {$prior in $kept} {continue}
+                if {$prior in $stale} {
+                    # The completion record is left as it is, so restoring the operations
+                    # makes the stage count as built again.
+                    error "PLAN_PREREQUISITE_FAIL:$selected requires $prior, and this design's [lindex $stale 0] stage was built from an earlier version of the plan: operations of [lindex $stale 0], or of a stage before it, have changed since it ran. A built stage is not rebuilt in place. Restore those operations (an edit to $selected or a later stage keeps the built stages), or build the edited plan in a new project from its first stage"
+                }
+                error "PLAN_PREREQUISITE_FAIL:$selected requires $prior"
             }
+        }
+        # A stage that already ran operations on this design (it failed part way, or it is
+        # being run again) may rerun in place only if the plan still holds each of them
+        # unchanged: the helpers repeat safely, but nothing undoes what a changed or dropped
+        # operation built. Changing the operation that failed, or adding operations, is fine.
+        foreach entry $stages {
+            set name [dict get $entry name]
+            if {$name in $skip || ![dict exists $stage_completion ran $name]} {continue}
+            set current {}
+            foreach operation [dict get $entry operations] {
+                dict set current [dict get $operation id] [ipiasm::_operation_identity $operation]
+            }
+            set changed {}
+            dict for {op_id identity} [dict get $stage_completion ran $name] {
+                if {![dict exists $current $op_id] || [dict get $current $op_id] ne $identity} {lappend changed $op_id}
+            }
+            if {[llength $changed]} {
+                set shown [lrange $changed 0 7]
+                if {[llength $changed] > 8} {lappend shown "and [expr {[llength $changed] - 8}] more"}
+                error "PLAN_EDIT_FAIL:stage $name already ran [llength $changed] operation(s) on this design that the plan now changes or drops: [join $shown {, }]. What they built is not undone in place. Restore them (changing the operation that failed, or adding operations, reruns the stage as it is), or build the edited plan in a new project from its first stage"
+            }
+        }
+        dict set stage_completion completed $kept
+        if {[dict exists $stage_completion prefix]} {
+            dict set stage_completion prefix [dict filter [dict get $stage_completion prefix] script {name _} {expr {$name in $kept}}]
+        }
+        if {$selected ne ""} {
             # A design reopened in a new process reads back default values for anything IP
             # integrator propagates (a port's FREQ_HZ, for one) until validation runs:
             # "parameter propagation takes place when you choose to run Validate Design"
@@ -634,8 +781,28 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
             dict set stage_result stage $name
             # Build timing: time from here on belongs to this plan stage.
             if {[llength [info commands ::ipiasm::trace_label]]} {ipiasm::trace_label $name}
+            set deferred {}
             foreach operation [dict get $entry operations] {
-                ipiasm::_run_plan_operation $name $operation
+                if {$::ipiasm::collect_failures} {
+                    # Rehearsal: a failed read-only check is noted and the stage goes on; any
+                    # other failure ends the stage, reporting the checks that failed before it.
+                    if {[catch {ipiasm::_run_plan_operation $name $operation} op_failure op_options]} {
+                        if {[ipiasm::_is_check_operation $operation]} {
+                            lappend deferred $op_failure
+                            if {[llength $deferred] == 1} {set first_failed [dict get $operation id]}
+                            continue
+                        }
+                        if {[llength $deferred]} {
+                            # The reported failure is the first one, so the result names its
+                            # operation, not the last operation that ran.
+                            dict set stage_result operation $first_failed
+                            error "[lindex $deferred 0][ipiasm::_also_failed_note [concat [lrange $deferred 1 end] [list $op_failure]]]" [dict get $op_options -errorinfo] [dict get $op_options -errorcode]
+                        }
+                        error $op_failure [dict get $op_options -errorinfo] [dict get $op_options -errorcode]
+                    }
+                } else {
+                    ipiasm::_run_plan_operation $name $operation
+                }
                 set observed [ipiasm::_plan_context $strict]
                 if {[dict get $operation op] eq "create_bd_design" && $selected eq ""} {
                     if {[lreplace $observed 2 2 {}] ne [lreplace $context 2 2 {}]} {
@@ -650,7 +817,7 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
                     ipiasm::_forget_design_state
                     ipcfg::ledger_clear
                     dict set stage_result context $context
-                    dict set stage_completion key [list $digest $context $request_identity]
+                    dict set stage_completion key [ipiasm::_completion_key $digest $context $request_identity]
                 } elseif {$observed ne $context} {
                     # The board stage sets the project's board part, which may start unset
                     # (the environment check allows that). Unset -> exactly the plan's board,
@@ -660,12 +827,16 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
                         && [lreplace $observed 5 5 {}] eq [lreplace $context 5 5 {}]} {
                         set context $observed
                         dict set stage_result context $context
-                        dict set stage_completion key [list $digest $context $request_identity]
+                        dict set stage_completion key [ipiasm::_completion_key $digest $context $request_identity]
                     } else {
                         set stage_completion {}
                         error "PLAN_ENV_FAIL:context changed during operation"
                     }
                 }
+            }
+            if {[llength $deferred]} {
+                dict set stage_result operation $first_failed
+                error "[lindex $deferred 0][ipiasm::_also_failed_note [lrange $deferred 1 end]]"
             }
             if {[dict get $entry checkpoint]} {
                 set tag plan_$name
@@ -673,6 +844,7 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
                     body [list ipiasm::checkpoint $tag] expect [list CHECKPOINT:$tag]]
             }
             dict lappend stage_completion completed $name
+            dict set stage_completion prefix $name [dict get $prefix_of $name]
         }
         dict set stage_result context $context
         dict set stage_result status PARTIAL
@@ -681,7 +853,15 @@ proc ipiasm::_execute_plan {digest names selected stages environment_script {reg
     dict set stage_result elapsed_ms [expr {[clock milliseconds] - $started}]
     if {!$context_known} {set stage_completion {}}
     if {$stage_completion ne {}} {
-        dict set stage_result completed_stages [dict get $stage_completion completed]
+        # The receipt lists only stages built from this version of the plan: a later process,
+        # and the final gate, read it as "these stages of this plan are built". Memory keeps
+        # the stale ones too, in case the plan's operations are restored.
+        set built_now [lindex [ipiasm::_valid_completion $names $prefix_of] 0]
+        dict set stage_result completed_stages $built_now
+        set recorded {}
+        foreach name $built_now {dict set recorded $name [dict get $stage_completion prefix $name]}
+        dict set stage_result stage_prefix $recorded
+        dict set stage_result stage_ran [expr {[dict exists $stage_completion ran] ? [dict get $stage_completion ran] : {}}]
     }
     if {$code} {
         dict set stage_result status FAIL
@@ -797,15 +977,29 @@ proc ipiasm::assemble_from_plan {plan_path {stage ""}} {
         if {[dict get $stage_result status] eq "PASS"} {
             set executed_plan [dict create path $plan sha256 $after_sha context [ipiasm::_plan_context]]
         }
+        ipiasm::_record_built_from_plan $plan
     } failure options]
     set plan_request {}
     if {$code} {
-        if {!$executing} {set stage_completion {}; dict set stage_result completed_stages {}}
+        # A plan that was refused before any operation ran changed nothing in the design, so
+        # the stages already built stay built in this process; the next plan that compiles is
+        # checked against them stage by stage. The receipt still lists none, so no other
+        # process and no final gate reads a refused plan as built.
+        if {!$executing} {dict set stage_result completed_stages {}}
         dict set stage_result status FAIL
         dict set stage_result error_info [dict get $options -errorinfo]
         dict set stage_result error_code [dict get $options -errorcode]
         # 600 characters: room for the native-failure note's ids and repair call before its lines.
-        set summary "ASSEMBLY_PLAN_FAIL:[string range [string map [list \n { } \r { }] $failure] 0 600] stage=$stage operation=[dict get $stage_result operation]"
+        # The rehearsal's "ALSO FAILED" note (the stage's other failures) is kept apart from the
+        # first failure's 600 characters, which a long failure (a list of missing ports) fills.
+        set flat [string map [list \n { } \r { }] $failure]
+        set marker [string first " | ALSO FAILED in this stage" $flat]
+        set also ""
+        if {$marker >= 0} {
+            set also [string range $flat $marker [expr {$marker + 1400}]]
+            set flat [string range $flat 0 [expr {$marker - 1}]]
+        }
+        set summary "ASSEMBLY_PLAN_FAIL:[string range $flat 0 600]$also stage=$stage operation=[dict get $stage_result operation]"
     } else {
         set summary $result
     }
@@ -824,6 +1018,316 @@ proc ipiasm::assemble_from_plan {plan_path {stage ""}} {
     puts $summary
     if {[dict get $stage_result status] ne "PASS"} {return $summary}
     return "$summary\nPLAN_EXECUTION:RECORDED path=$plan sha256=$after_sha"
+}
+
+# Make true, on the open BD, the address state a plan's own checks assert, so that a plan whose
+# addresses an outside step assigns (a lab or project address script run between two plan stages)
+# can still be rehearsed through its address and validate stages. Called by ipiasm::rehearse_plan
+# only; a delivery build never calls it.
+#   assertions: list of {scope <op id> <slave seg> <allowed spaces> <offset> <range>} (from an
+#               ipiasm::check_window_scope operation) and {visible <op id> <slave seg> <allowed
+#               spaces>} (from ipiasm::check_visibility).
+# For each scope assertion it first asks Vivado whether every allowed space can address the
+# segment at all, then places the window with ipiasm::enforce_window_scope. For a visible
+# assertion on a segment no scope assertion places, it maps the segment into each allowed space
+# at an offset Vivado picks and excludes it elsewhere. Every other segment a master can address
+# is excluded from that master: mapping them everywhere would create windows the outside step
+# never does, and leaving them unassigned fails validation.
+# Returns "ADDRESS_REHEARSAL:OK placed=<n> visible=<n> excluded=<n>" or
+# "ADDRESS_REHEARSAL_FAIL:<n> ..." with
+# one line per assertion that cannot be made true. Every assertion is tried, so one rehearsal
+# reports all of them. Side effect: address segments assigned and excluded on the open BD.
+# Why: a plan whose required-reachability check passed per cell still failed the delivery build's
+# address step on one segment of that cell that no master could reach.
+proc ipiasm::place_asserted_windows {assertions} {
+    set bad {}
+    set placed 0
+    set visible 0
+    set reach [dict create]
+    set scoped {}
+    foreach assertion $assertions {
+        if {[lindex $assertion 0] eq "scope"} {lappend scoped [string trimleft [lindex $assertion 2] /]}
+    }
+    foreach assertion $assertions {
+        lassign $assertion kind id seg allowed offset range
+        set slave [get_bd_addr_segs -quiet $seg]
+        if {[llength $slave] != 1} {
+            lappend bad "$id: [llength $slave] slave segment(s) named $seg"
+            continue
+        }
+        set spaces [ipiasm::_resolve_addr_spaces $allowed]
+        if {![llength $spaces] && [llength $allowed]} {
+            lappend bad "$id: none of the address spaces {$allowed} exists"
+            continue
+        }
+        # Reachability first: assign_bd_address reports an unreachable segment with three
+        # paragraphs per space, which hides which path is missing.
+        set unreachable {}
+        foreach space $spaces {
+            if {![dict exists $reach $space]} {dict set reach $space [ipiasm::_addressable_from $space]}
+            if {[lsearch -exact [dict get $reach $space] $slave] < 0} {
+                lappend unreachable [string trimleft $space /]
+            }
+        }
+        if {[llength $unreachable]} {
+            lappend bad "$id: [string trimleft $slave /] cannot be addressed from {$unreachable} (no path; add the route or connection, or drop the space from the check)"
+            continue
+        }
+        if {$kind eq "scope"} {
+            set result [ipiasm::enforce_window_scope $id $slave $spaces $offset $range]
+            if {[string match "WINDOW_SCOPE:OK*" $result]} {
+                incr placed
+            } else {
+                lappend bad "$id: [string range [string map [list \n { }] $result] 0 400]"
+            }
+            continue
+        }
+        if {[lsearch -exact $scoped [string trimleft $seg /]] >= 0 || ![llength $spaces]} {continue}
+        set errors {}
+        foreach space $spaces {
+            set mapped 0
+            foreach existing [get_bd_addr_segs -quiet -of_objects $space] {
+                if {[ipiasm::_mapped_seg_targets $existing $slave]} {set mapped 1; break}
+            }
+            if {$mapped} {continue}
+            if {[catch {assign_bd_address -target_address_space $space $slave} error]} {
+                lappend errors "[string trimleft $space /]: [lindex [split $error \n] 0]"
+            }
+        }
+        if {![llength $errors]} {
+            set result [ipiasm::restrict_window_to_spaces $slave $spaces]
+            if {![string match "WINDOW_SCOPE:RESTRICTED*" $result]} {lappend errors $result}
+        }
+        if {[llength $errors]} {
+            lappend bad "$id: [string range [join $errors {; }] 0 400]"
+        } else {
+            incr visible
+        }
+    }
+    if {[llength $bad]} {
+        return "ADDRESS_REHEARSAL_FAIL:[llength $bad] of [llength $assertions] address assertion(s) of the plan cannot be made true on this design\n  [join $bad "\n  "]"
+    }
+    # Every other segment a master can address is excluded from that master. Left unassigned,
+    # each one is a critical warning at validation (BD 41-1356), which the plan's own validation
+    # checks would report as a failure of a plan that has none.
+    set excluded 0
+    set errors {}
+    foreach space [get_bd_addr_spaces -quiet] {
+        if {![ipiasm::_is_master_addr_space $space]} {continue}
+        set held {}
+        foreach mapped [concat [get_bd_addr_segs -quiet -of_objects $space] \
+                            [get_bd_addr_segs -quiet -excluded -of_objects $space]] {
+            lappend held {*}[get_bd_addr_segs -quiet -of_objects $mapped]
+        }
+        if {![dict exists $reach $space]} {dict set reach $space [ipiasm::_addressable_from $space]}
+        foreach slave [lsort -unique [dict get $reach $space]] {
+            if {[lsearch -exact $held $slave] >= 0} {continue}
+            if {[catch {exclude_bd_addr_seg -target_address_space $space $slave} error]} {
+                lappend errors "[string trimleft $space /] -> [string trimleft $slave /]: [lindex [split $error \n] 0]"
+            } else {
+                incr excluded
+            }
+        }
+    }
+    if {[llength $errors]} {
+        return "ADDRESS_REHEARSAL_FAIL:[llength $errors] unassigned segment(s) could not be excluded\n  [join [lrange $errors 0 9] "\n  "]"
+    }
+    return "ADDRESS_REHEARSAL:OK placed=$placed visible=$visible excluded=$excluded"
+}
+
+# Rehearse a checked plan in the open scratch project before it is delivered: build its stages,
+# one assemble_from_plan call each, on a throwaway BD of the plan's own name, then delete that BD,
+# restore every ipiasm/ipcfg variable and the project's .ipcfg attempt and value ledgers, and
+# reopen the BD that was open. plan_path: absolute
+# assembly_plan.json (ASSEMBLY_PLAN:OK). last_stage: the last stage to build; by default the
+# last stage of the plan. Returns REHEARSAL:OK stages={..} or
+# REHEARSAL_FAIL:<stage> <that stage's ASSEMBLY_PLAN_FAIL line> built={..}. Side effects: a BD
+# added to and removed from the scratch project, its files left in <project dir>/rehearsal_<ms>/;
+# plan receipts under <plan dir>/logs (keyed by the
+# scratch project, so they neither satisfy nor block the delivery build).
+# Addresses: a plan that assigns its own (ipiasm::auto_address, place_named_windows or
+# enforce_window_scope) is built as written. A plan that only checks them leaves the assignment
+# to a step outside the plan, which the rehearsal cannot run; before the first stage holding such
+# a check it calls ipiasm::place_asserted_windows with the plan's own check_window_scope and
+# check_visibility operations, so the stages after it run against the state the plan says the
+# outside step will produce. A plan with neither is rehearsed up to the stage before "address".
+# Why: plans that passed the plan checker failed their first live build on things only Vivado
+# knows - a reset qualified by a `locked` pin the configured clock generator does not have, a
+# reset wired to a cell a later stage creates, clock contracts on undriven outputs, a fanout
+# helper run before build_clocks - and a Sonnet run with no rehearsal reached the delivery
+# stages with each of them. A rehearsal that stopped before the address stage passed a plan whose
+# address and validate stages then failed in the delivery project three ways (a NoC route the
+# forced validation refused, a visibility check with no limit, a clock contract), and the
+# delivery project was rebuilt.
+proc ipiasm::rehearse_plan {plan_path {last_stage ""}} {
+    set plan [file normalize $plan_path]
+    if {![file isfile $plan]} {return "REHEARSAL_FAIL:no plan $plan"}
+    if {[catch {current_project} project] || $project eq ""} {
+        return "REHEARSAL_FAIL:no open project; rehearse in the scratch project before closing it"
+    }
+    # Line 1: BD name. Line 2: stage names. Line 3: the first stage holding an address assertion
+    # ("-" when the plan assigns its own addresses or asserts none), then 1 when the plan assigns
+    # its own addresses and 0 when it does not. Then one tab-separated line
+    # per assertion: kind, operation id, slave segment, offset, range, allowed spaces.
+    set listing [ipcfg::python_exec -c {
+import json, sys
+plan = json.load(open(sys.argv[1]))
+stages = plan.get("stages", [])
+names = [stage.get("name", "") for stage in stages]
+calls = [(stage.get("name", ""), op) for stage in stages for op in stage.get("operations", [])
+         if isinstance(op, dict)]
+bd = next((op.get("name") for _, op in calls if op.get("op") == "create_bd_design"), "")
+assigns = any(op.get("proc") in ("ipiasm::auto_address", "ipiasm::place_named_windows",
+                                 "ipiasm::enforce_window_scope") for _, op in calls)
+rows, first = [], "-"
+for stage, op in calls:
+    args = op.get("args") or []
+    kind = {"ipiasm::check_window_scope": "scope", "ipiasm::check_visibility": "visible"}.get(op.get("proc"))
+    if kind is None or assigns or not args or not isinstance(args[0], str):
+        continue
+    allowed = args[1] if len(args) > 1 else []
+    allowed = [allowed] if isinstance(allowed, str) else list(allowed)
+    if kind == "scope" and len(args) < 4:
+        continue
+    fields = [kind, str(op.get("id", "")), args[0]] + ([str(args[2]), str(args[3])] if kind == "scope" else ["", ""])
+    fields.append(" ".join(str(space) for space in allowed))
+    if any(c in field for field in fields for c in "\t\n{}\\\"[]$;"):
+        continue
+    if first == "-":
+        first = stage
+    rows.append("\t".join(fields))
+print(bd)
+print(" ".join(names))
+print(first, int(assigns))
+print("\n".join(rows))
+} $plan]
+    set lines [split $listing \n]
+    set bd [string trim [lindex $lines 0]]
+    set names [string trim [lindex $lines 1]]
+    lassign [lindex $lines 2] address_stage assigns
+    set assertions {}
+    foreach line [lrange $lines 3 end] {
+        set fields [split $line \t]
+        if {[llength $fields] != 6} {continue}
+        lassign $fields kind id seg offset range allowed
+        lappend assertions [list $kind $id $seg [split $allowed " "] $offset $range]
+    }
+    if {$bd eq ""} {return "REHEARSAL_FAIL:the plan has no create_bd_design operation to rehearse from"}
+    if {$last_stage eq ""} {
+        set last_stage [lindex $names end]
+        # No assertion to place and no assignment in the plan: the address stage would run
+        # against an empty address map, which says nothing about the plan.
+        set at [lsearch -exact $names address]
+        if {$address_stage eq "-" && !$assigns && $at > 0} {set last_stage [lindex $names [expr {$at - 1}]]}
+    }
+    set last [lsearch -exact $names $last_stage]
+    if {$last < 0} {return "REHEARSAL_FAIL:no stage $last_stage in {$names}"}
+    if {[llength [get_files -quiet */$bd.bd]]} {
+        return "REHEARSAL_FAIL:this project already has a BD named $bd; rehearse in the scratch project, whose BD has another name"
+    }
+    set previous ""
+    catch {set previous [current_bd_design -quiet]}
+    # Every library variable, so the rehearsal leaves no gate, contract or stage record behind.
+    set saved {}
+    foreach space {::ipiasm ::ipcfg} {
+        foreach var [info vars ${space}::*] {
+            if {[array exists $var]} {
+                lappend saved $var array [array get $var]
+            } elseif {[info exists $var]} {
+                lappend saved $var scalar [set $var]
+            }
+        }
+    }
+    # The attempt ledger and the value/contract ledger persist per (project, BD name), and every
+    # rehearsal rebuilds the same BD name in the same scratch project: without a restore, seven
+    # rehearsals spent one cell's 10-attempt budget (ATTEMPT_LIMIT on a correct plan) and a later
+    # rehearsal could load an earlier one's pinned values.
+    set ledgers {}
+    foreach name {attempts.tcldict ledger.tcldict} {
+        set path [file join [get_property DIRECTORY $project] .ipcfg $name]
+        set bytes ""
+        if {[file isfile $path]} {
+            set channel [open $path rb]
+            set bytes [read $channel]
+            close $channel
+        }
+        lappend ledgers $path [file isfile $path] $bytes
+    }
+    set ::ipiasm::collect_failures 1
+    set ::ipiasm::rehearsing 1
+    set built {}
+    set failure ""
+    # Each rehearsal gets its own directory inside the scratch project: an earlier rehearsal's BD
+    # files stay on disk (see the cleanup below) and would take the name.
+    set bd_dir [file join [get_property DIRECTORY $project] rehearsal_[clock milliseconds]]
+    # begin_design on the throwaway BD closes every gate, including one the user approved with
+    # gate_override. That approval (for example building on a part with no board file) is about
+    # the design, not this BD, and no plan operation may reopen it: without carrying it over, a
+    # part-only plan could never rehearse. Only overridden gates are carried; the rest are earned
+    # again by the plan's own stages.
+    set overrides {}
+    foreach g {plan board inventory qos} {
+        if {[ipiasm::_gate_get $g] && [dict exists $::ipiasm::gates ${g}_why]
+                && [string match "OVERRIDE:*" [dict get $::ipiasm::gates ${g}_why]]} {
+            lappend overrides $g [dict get $::ipiasm::gates ${g}_why]
+        }
+    }
+    set code [catch {
+        create_bd_design -dir $bd_dir $bd
+        ipiasm::begin_design
+        foreach {g why} $overrides {ipiasm::_gate_set $g 1 $why}
+        foreach stage [lrange $names 0 $last] {
+            if {$stage eq $address_stage} {
+                set result [ipiasm::place_asserted_windows $assertions]
+                if {![string match "ADDRESS_REHEARSAL:OK*" $result]} {
+                    set failure "REHEARSAL_FAIL:$stage [string range $result 0 3000] built={$built}"
+                    break
+                }
+            }
+            set result [ipiasm::assemble_from_plan $plan $stage]
+            if {![regexp {^ASSEMBLY_PLAN:(PASS|PARTIAL)} $result]} {
+                set failure "REHEARSAL_FAIL:$stage [lindex [split $result \n] 0] built={$built}"
+                break
+            }
+            lappend built $stage
+        }
+    } message]
+    # Cleanup runs whatever happened above; its own errors must not hide the rehearsal's result.
+    # The BD's files are left on disk: deleting its directory after remove_files crashes Vivado
+    # (segfault in 2026.1 and 2026.2). They go when the scratch probe directory is deleted.
+    catch {
+        set file [get_files -quiet */$bd.bd]
+        catch {close_bd_design [get_bd_designs -quiet $bd]}
+        if {[llength $file]} {remove_files -quiet $file}
+    }
+    foreach {path existed bytes} $ledgers {
+        catch {
+            if {$existed} {
+                set channel [open $path wb]
+                puts -nonewline $channel $bytes
+                close $channel
+            } else {
+                file delete -force $path
+            }
+        }
+    }
+    foreach {var kind value} $saved {
+        if {$kind eq "array"} {
+            catch {unset $var}
+            array set $var $value
+        } else {
+            set $var $value
+        }
+    }
+    if {$previous ne ""} {
+        catch {
+            if {[get_bd_designs -quiet $previous] eq ""} {open_bd_design [get_files */$previous.bd]}
+            current_bd_design $previous
+        }
+    }
+    if {$code} {return "REHEARSAL_FAIL:[lindex $built end] [string range $message 0 600] built={$built}"}
+    if {$failure ne ""} {return $failure}
+    return "REHEARSAL:OK stages={$built} bd=$bd (rehearsal BD removed; deliver from a new project)"
 }
 
 # SHA-256 of files, remembered by content. A traced build spent most of its 355 Python calls
@@ -903,16 +1407,41 @@ proc ipiasm::_plan_log_dir {plan} {
 }
 
 # Completion a new Vivado process may resume: the newest receipt's, when it was written for
-# exactly the expected plan request and context. Anything else resumes nothing.
+# the expected plan file, stage names and context. Anything else resumes nothing.
+# expected: dict with plan_hash, context, request_identity, plan_names and optionally prefixes
+# (stage name -> current prefix digest). Returns {} or a dict {completed prefix ran}: the
+# stages the receipt lists as built, the prefix digest each was built under, and the
+# operations each stage ran. The caller compares the prefixes with the current plan, so the
+# plan may have been edited since, in stages after the ones it resumes.
+# A receipt written before stages had their own identity carries no prefixes; it resumes only
+# the exact plan and DesignSpec it was written for.
 proc ipiasm::_staged_completion {plan expected} {
     set latest [ipiasm::_latest_plan_receipt $plan]
     if {$latest eq {}} {return {}}
     set record [dict get $latest record]
-    dict for {field value} $expected {
-        if {![dict exists $record $field] || [dict get $record $field] ne $value} {return {}}
-    }
     if {![dict exists $record completed_stages]} {return {}}
-    return [dict get $record completed_stages]
+    set fields {context plan_names}
+    if {![dict exists $record stage_prefix]} {lappend fields plan_hash request_identity}
+    foreach field $fields {
+        if {![dict exists $expected $field] || ![dict exists $record $field]
+            || [dict get $record $field] ne [dict get $expected $field]} {return {}}
+    }
+    if {![dict exists $record request_identity path] || ![dict exists $expected request_identity path]
+        || [dict get $record request_identity path] ne [dict get $expected request_identity path]} {return {}}
+    set completed [dict get $record completed_stages]
+    if {[dict exists $record stage_prefix]} {
+        set prefix [dict get $record stage_prefix]
+    } else {
+        set prefix {}
+        foreach name $completed {
+            if {[dict exists $expected prefixes $name]} {dict set prefix $name [dict get $expected prefixes $name]}
+        }
+    }
+    set resumed [dict create completed $completed prefix $prefix]
+    if {[dict exists $record stage_ran] && [dict get $record stage_ran] ne {}} {
+        dict set resumed ran [dict get $record stage_ran]
+    }
+    return $resumed
 }
 
 # Record that carried-over completion for this plan is void, so no later process resumes it.
@@ -965,6 +1494,7 @@ proc ipiasm::plan_execution_status {{plan_path ""}} {
         return "PLAN_EXECUTION_FAIL:$failure"
     }
     ipiasm::_gate_set plan 1 "PLAN:[file tail $plan] sha256=[string range $current 0 11] executed"
+    ipiasm::_record_built_from_plan $plan
     return "PLAN_EXECUTION:OK path=$plan sha256=$current"
 }
 
@@ -1012,6 +1542,7 @@ proc ipiasm::_staged_execution_status {plan_path} {
         return "PLAN_EXECUTION_FAIL:stage receipts show {$completed} of {$names} complete; run {$missing} with ipiasm::assemble_from_plan $plan <stage>"
     }
     ipiasm::_gate_set plan 1 "PLAN:[file tail $plan] sha256=[string range $current 0 11] staged"
+    ipiasm::_record_built_from_plan $plan
     return "PLAN_EXECUTION:OK path=$plan sha256=$current staged=1 receipt=$receipt"
 }
 
@@ -1062,7 +1593,7 @@ proc ipiasm::_gate_get {g} {
 proc ipiasm::_need {g stage} {
     if {[ipiasm::_gate_get $g]} { return "" }
     switch -- $g {
-        plan      { set fix "build the delivery design from a compiled plan: binding_intent.json -> binding probe in a scratch project -> proven configurations -> assembly_plan.json compiled by scripts/compile_assembly_plan.py to ASSEMBLY_PLAN:OK (ASSEMBLY_PLAN.md), then ipiasm::assemble_from_plan <abs-plan>, which opens this gate; after a Vivado restart ipiasm::plan_execution_status <abs-plan> reopens it. Scratch experiments use ipcfg::create_cell_cfg, which this gate does not block. Only the user can approve building without a plan: ipiasm::gate_override plan <their reason>" }
+        plan      { set fix "build the delivery design from a compiled plan: binding_intent.json -> binding probe in a scratch project -> proven configurations -> assembly_plan.json compiled by scripts/compile_assembly_plan.py to ASSEMBLY_PLAN:OK (ASSEMBLY_PLAN.md), then ipiasm::assemble_from_plan <abs-plan>, which opens this gate; after a Vivado restart ipiasm::plan_execution_status <abs-plan> reopens it. Scratch experiments use ipcfg::create_cell_cfg, which this gate does not block. A small or incremental change that meets the lite-path rule at the top of SKILL.md opens it with ipiasm::lite_begin <out> <reason> and is delivered with ipiasm::deliver_lite <out>. Only the user can approve building without a plan otherwise: ipiasm::gate_override plan <their reason>" }
         board     { set fix "run ipiasm::require_board_preset (READY:) and ipiasm::check_board_hooks, or ipiasm::gate_override board <reason> after the user approved building without a board file" }
         inventory { set fix "run ipiasm::gate_inventory {<ip> <want> ...} with counts taken from the spec until every line reads OK (in a scratch experiment, list the cells that experiment created)" }
         qos       { set fix "run ipiasm::apply_qos_plan, then ipiasm::check_qos and ipiasm::check_noc_solution until both are OK (they are NA on a non-NoC part)" }
@@ -1270,9 +1801,50 @@ proc ipiasm::_propagation_current {} {
     return [expr {"IS_VALIDATED" in $properties && [get_property -quiet IS_VALIDATED $design] eq "1"}]
 }
 
+# --- board values a NoC resize knocked out ---
+# Every change to an axi_noc2's NUM_SI, NUM_MI or NUM_CLKS after the board bind
+# drops or brings back board-written DDRMC5_CONFIG sub-keys (ipcfg::restore_board),
+# so the library re-enters them after each resize it makes and at every
+# checkpoint, rather than a plan having to count its resizes.
+#   cell : the resized cell (with or without a leading /), or every bound cell when empty
+# Returns "" when nothing needed restoring, else the restore line (BOARD:restored ... or BOARD_FAIL:...).
+proc ipiasm::_restore_board {{cell ""}} {
+    if {![llength [info commands ::ipcfg::restore_board]]} { return "" }
+    if {$cell ne ""} {
+        ipcfg::ledger_load
+        set bare [string trimleft $cell /]
+        set key ""
+        foreach k [list $cell $bare "/$bare"] {
+            if {[dict exists $::ipcfg::board_owned $k]} { set key $k; break }
+        }
+        if {$key eq ""} { return "" }
+        set cell $key
+    }
+    if {[catch {set r [ipcfg::restore_board $cell]} e]} { return "BOARD_FAIL:restore $e" }
+    if {$r eq "BOARD:intact"} { return "" }
+    return $r
+}
+
 # --- checkpoint: save the BD so a failed run resumes here instead of at zero ---
 # From the clocks stage on, a checkpoint is refused while any clock input is undriven.
+# Every checkpoint first restores board values Vivado dropped, then refuses a
+# design whose board-owned values still differ, so a hand-write over the board
+# fails at the stage that made it, in rehearsal too, not at the final gate.
 proc ipiasm::checkpoint {tag} {
+    set restored [ipiasm::_restore_board]
+    if {[string match BOARD_FAIL:* $restored]} { return "CHECKPOINT_FAIL:$tag $restored" }
+    # A pre_* checkpoint is a repair helper's undo point, taken mid-repair; it saves whatever is there.
+    # Only cells the BD has are audited: a ledger resumed into a rebuilt, still-empty BD names
+    # board-bound cells a later stage creates, and the final gate still reports a deleted one.
+    if {![string match pre_* $tag] && [llength [info commands ::ipcfg::audit_board]]} {
+        ipcfg::ledger_load
+        foreach cell [dict keys $::ipcfg::board_owned] {
+            if {[get_bd_cells -quiet $cell] eq ""} { continue }
+            if {![catch {set board [ipcfg::audit_board $cell]}] && [string match BOARD_FAIL:* $board]} {
+                return "CHECKPOINT_FAIL:$tag $board"
+            }
+        }
+    }
     if {[regexp -nocase {^(plan_)?(clock|connect|qos|external|address|visibility|validate|deliver)} $tag]} {
         set clocks [ipiasm::check_undriven_clocks]
         if {![string match "UNDRIVEN_CLK:OK*" $clocks]} { return "CHECKPOINT_FAIL:$tag $clocks" }
@@ -1806,6 +2378,7 @@ proc ipiasm::ced_reference {ced out_dir {options {}}} {
         puts $channel "{\"kind\":\"ced\",\"name\":[ipcfg::_json_str $match],\"options\":[ipcfg::_json_strmap $options],\"board\":[ipcfg::_json_str $board],\"validate\":[ipcfg::_json_str $validation]}"
         set cells [ipiasm::_write_bd_records $channel]
         close $channel
+        ipiasm::_ced_seed_save $match $options
         close_project
         current_project $origin
     } failure]
@@ -1925,13 +2498,97 @@ proc ipiasm::instantiate_ced {ced {options {}}} {
     if {$match eq ""} { return "CED_FAIL:no example design $ced in this release" }
     set opts {}
     dict for {key value} $options { lappend opts "$key.VALUE" $value }
-    if {[catch {instantiate_example_design -design $bd -options $opts $match} failure]} {
-        return "CED_FAIL:[string range $failure 0 300]"
+    # A rehearsal's throwaway BD is built from the seed an earlier instantiation of the same
+    # CED saved; the delivery design always runs the CED itself.
+    set from ""
+    if {$::ipiasm::rehearsing} { set from [ipiasm::_ced_seed_load $match $options] }
+    if {$from eq ""} {
+        if {[catch {instantiate_example_design -design $bd -options $opts $match} failure]} {
+            return "CED_FAIL:[string range $failure 0 300]"
+        }
+        current_bd_design $bd
+        ipiasm::_ced_seed_save $match $options
+    } else {
+        current_bd_design $bd
+        set from " (rehearsal: rebuilt from the saved seed $from)"
     }
-    current_bd_design $bd
     dict set seeded $bd $match
     catch {set c [open $record w]; puts -nonewline $c $seeded; close $c}
-    return "CED:OK ced=$match cells=[llength [get_bd_cells -quiet -hierarchical]]"
+    return "CED:OK ced=$match cells=[llength [get_bd_cells -quiet -hierarchical]]$from"
+}
+
+# --- CED seeds: rehearsals rebuild a CED from a saved copy ---
+# instantiate_example_design of the VEK385 No PL CED took 80-230 s in each rehearsal (it
+# assigns addresses, validates, writes a wrapper and lays the design out twice), and five
+# rehearsals did not fit a one-hour run. The first instantiation (ced_reference or a plan's
+# instantiate_ced) saves the block design it produced with write_bd_tcl; a rehearsal sources
+# that instead. The seed is keyed by everything that changes what the CED builds: its full
+# name, the options, the project's board part and part, and the Vivado build.
+proc ipiasm::_ced_seed_key {match options} {
+    set project [current_project]
+    set sorted {}
+    foreach key [lsort [dict keys $options]] { lappend sorted $key [dict get $options $key] }
+    return [list seed 1 $match $sorted [get_property -quiet BOARD_PART $project] \
+                [get_property -quiet PART $project] [ipcfg::_build_key]]
+}
+
+proc ipiasm::_ced_seed_base {match options} {
+    set key [ipiasm::_ced_seed_key $match $options]
+    set name [regsub -all {[^A-Za-z0-9._-]} [lindex [split $match :] 2] _]
+    return [file join [ipiasm::_ced_cache_dir] ced_seeds ${name}_[format %08x [zlib crc32 $key]]]
+}
+
+# Save the current block design, a fresh instantiation of $match, as its seed (once).
+proc ipiasm::_ced_seed_save {match options} {
+    set base [ipiasm::_ced_seed_base $match $options]
+    if {[file isfile $base.tcl] && [file isfile $base.key]} { return "" }
+    set tmp $base.[pid]
+    if {[catch {
+        file mkdir [file dirname $base]
+        # Only the procs: the script's main flow creates a BD of its own (for a BD made with
+        # create_bd_design -dir, as rehearsals do, it refuses because the file exists).
+        write_bd_tcl -force $tmp.raw.tcl
+        set c [open $tmp.raw.tcl r]; set lines [split [read $c] \n]; close $c
+        file delete -force $tmp.raw.tcl
+        set first [lsearch -regexp $lines {^proc create_(hier_cell_\S+|root_design) }]
+        set last [lsearch -exact $lines {create_root_design ""}]
+        if {$first < 0 || $last <= $first} { error "write_bd_tcl wrote no create_root_design proc" }
+        set c [open $tmp.tcl w]; puts $c [join [lrange $lines $first [expr {$last - 1}]] \n]; close $c
+        set c [open $tmp.key w]
+        puts $c [list [ipiasm::_ced_seed_key $match $options] [llength [get_bd_cells -quiet -hierarchical]] \
+                     [llength [get_bd_intf_nets -quiet -hierarchical]]]
+        close $c
+        file rename -force $tmp.tcl $base.tcl
+        file rename -force $tmp.key $base.key
+    } failure]} {
+        catch {file delete -force $tmp.tcl $tmp.key}
+        return "seed not saved: [string range $failure 0 200]"
+    }
+    return ""
+}
+
+# Build $match's seed into the current, empty block design. Returns the seed's path, or ""
+# when there is no seed for this key or it did not rebuild the recorded design; the block
+# design is then empty again for a real instantiation.
+proc ipiasm::_ced_seed_load {match options} {
+    set base [ipiasm::_ced_seed_base $match $options]
+    if {![file isfile $base.tcl] || ![file isfile $base.key]} { return "" }
+    if {[catch {set c [open $base.key r]; set record [read $c]; close $c}]} { return "" }
+    if {[catch {lassign [string trim $record] key cells nets}] || ![string is integer -strict $cells]
+            || ![string is integer -strict $nets] || $key ne [ipiasm::_ced_seed_key $match $options]} {
+        return ""
+    }
+    catch {source} usage
+    set command [expr {[string match *-notrace* $usage] ? [list source -notrace $base.tcl] : [list source $base.tcl]}]
+    if {![catch {uplevel #0 $command; uplevel #0 [list create_root_design ""]}]
+            && [llength [get_bd_cells -quiet -hierarchical]] == $cells
+            && [llength [get_bd_intf_nets -quiet -hierarchical]] == $nets} {
+        return $base.tcl
+    }
+    set objects [concat [get_bd_cells -quiet] [get_bd_intf_nets -quiet] [get_bd_nets -quiet] \
+                        [get_bd_intf_ports -quiet] [get_bd_ports -quiet]]
+    if {[llength $objects]} { catch {delete_bd_objs {*}$objects} }
+    return ""
 }
 
 # Plan operation: remove a cell that a CED seed brought in and the DesignSpec does not ask
@@ -1990,6 +2647,123 @@ proc ipiasm::create_cell {vlnv cell {d {}}} {
         return "CONFIGURE_FAIL:no ipdef for $vlnv (ask get_ipdefs; never downgrade a VLNV silently)"
     }
     return [ipcfg::create_cell_cfg $vlnv $cell $d]
+}
+
+# Create a top-level hierarchy for bound instances such as blockA/gpio. Never move existing IP.
+proc ipiasm::create_hier {name {controls {}}} {
+    if {![regexp {^[A-Za-z][A-Za-z0-9_]*$} $name]} {return "HIER_FAIL:expected one top-level cell name"}
+    if {[llength $controls] % 2} {return "HIER_FAIL:controls must be name/type pairs"}
+    foreach {pin type} $controls {
+        if {![regexp {^[A-Za-z][A-Za-z0-9_]*$} $pin] || $type ni {clk rst}} {return "HIER_FAIL:expected clock or reset input name and type"}
+    }
+    if {[set g [ipiasm::_need_plan "create_hier $name"]] ne ""} {return $g}
+    if {[set g [ipiasm::_need board "create_hier $name"]] ne ""} {return $g}
+    set cell [get_bd_cells -quiet /$name]
+    if {$cell eq "" && [catch {set cell [create_bd_cell -type hier /$name]} err]} {return "HIER_FAIL:$err"}
+    if {[get_property TYPE $cell] ne "hier"} {return "HIER_FAIL:/$name exists and is not a hierarchy"}
+    foreach {pin type} $controls {
+        set path /$name/$pin
+        set obj [get_bd_pins -quiet $path]
+        if {$obj eq "" && [catch {set obj [create_bd_pin -dir I -type $type $path]} err]} {return "HIER_FAIL:$err"}
+        if {[get_property DIR $obj] ne "I" || [get_property TYPE $obj] ne $type} {return "HIER_FAIL:$path is not a $type input"}
+    }
+    return "HIER:OK /$name"
+}
+
+# Wire a hierarchy clock/reset input to a matching direct child input on its lower side.
+proc ipiasm::connect_hier_control {boundary sink} {
+    if {[set g [ipiasm::_need_inventory connect_hier_control]] ne ""} {return $g}
+    foreach path [list $boundary $sink] {
+        if {![regexp {^/?[A-Za-z][A-Za-z0-9_]*(/[A-Za-z][A-Za-z0-9_]*)+$} $path]} {return "HIER_FAIL:expected exact pin paths"}
+    }
+    set bp [get_bd_pins -quiet /[string trimleft $boundary /]]
+    set dp [get_bd_pins -quiet /[string trimleft $sink /]]
+    if {$bp eq "" || $dp eq "" || [file dirname $bp] ne [file dirname [file dirname $dp]]} {return "HIER_FAIL:sink must be in a direct child of the hierarchy"}
+    if {[get_property TYPE [get_bd_cells [file dirname $bp]]] ne "hier" || [get_property TYPE $bp] ni {clk rst}
+        || [get_property TYPE $dp] ne [get_property TYPE $bp] || [get_property DIR $bp] ne "I" || [get_property DIR $dp] ne "I"} {
+        return "HIER_FAIL:expected matching clock or reset inputs"
+    }
+    set net [get_bd_nets -quiet -of_objects $dp]
+    if {$net ne ""} {
+        if {$net eq [get_bd_nets -quiet -boundary_type lower -of_objects $bp]} {return "HIER:OK already connected $boundary -> $sink"}
+        return "HIER_FAIL:$sink is already connected to a different net"
+    }
+    if {[catch {connect_bd_net $bp $dp} err]} {return "HIER_FAIL:$err"}
+    return "HIER:OK $boundary -> $sink"
+}
+
+# Connect or check exact static, boundary and inner NoC INI endpoints without resizing IP or replacing nets.
+proc ipiasm::hier_ini {action static boundary inner} {
+    if {$action ni {connect check}} {return "INI_FAIL:action must be connect or check"}
+    if {[set g [ipiasm::_need_inventory hier_ini]] ne ""} {return $g}
+    foreach var {static boundary inner} {
+        set path [set $var]
+        if {![regexp {^/?[A-Za-z][A-Za-z0-9_]*(/[A-Za-z][A-Za-z0-9_]*)+$} $path]} {
+            return "INI_FAIL:expected an exact cell/pin path, got $path"
+        }
+        set $var /[string trimleft $path /]
+    }
+    set hier [file dirname $boundary]
+    if {[file dirname $hier] ne "/" || [file dirname [file dirname $static]] ne "/"
+        || [file dirname [file dirname $inner]] ne $hier || [file dirname $static] eq $hier} {
+        return "INI_FAIL:expected top-level static and hierarchy cells, with inner NoC directly under $hier"
+    }
+    if {[catch {
+        if {[get_property TYPE [get_bd_cells $hier]] ne "hier"} {error "$hier is not a hierarchy"}
+        set type xilinx.com:interface:inimm_rtl:1.0
+        foreach {path mode} [list $static Master $inner Slave] {
+            set owner [get_bd_cells [file dirname $path]]
+            if {![regexp {^xilinx\.com:ip:axi_noc2?:} [get_property VLNV $owner]]} {error "$owner is not an AXI NoC"}
+            set pin [get_bd_intf_pins $path]
+            if {[get_property VLNV $pin] ne $type || [get_property MODE $pin] ne $mode} {error "expected $mode INI at $path"}
+        }
+        set bp [get_bd_intf_pins -quiet $boundary]
+        if {$bp ne "" && ([get_property VLNV $bp] ne $type || [get_property MODE $bp] ne "Slave")} {
+            error "$boundary exists and is not a slave INI"
+        }
+        set unwired {}
+        foreach path [list $static $inner] side {upper lower} {
+            set nets [get_bd_intf_nets -quiet -of_objects [get_bd_intf_pins $path]]
+            if {$bp ne "" && [get_bd_intf_nets -quiet -boundary_type $side -of_objects $bp] ne $nets} {
+                error "$boundary already has a different $side connection"
+            }
+            if {![llength $nets]} {lappend unwired $path; continue}
+            set pins [get_bd_intf_pins -quiet -of_objects $nets]
+            if {$boundary ni $pins || [llength $pins] != 2} {error "$path already has a different peer: $pins"}
+        }
+        if {$action eq "check" && ($bp eq "" || [llength $unwired])} {error "missing INI connection at $boundary: $unwired"}
+        if {$bp eq ""} {set bp [create_bd_intf_pin -mode Slave -vlnv $type $boundary]}
+        foreach path $unwired {connect_bd_intf_net [get_bd_intf_pins $path] $bp}
+    } err]} {return "INI_FAIL:$err"}
+    return "INI:OK $static -> $boundary -> $inner"
+}
+
+# Check a prospective RP's single data boundary and one fixed PS-visible window in the validated flat BD.
+proc ipiasm::check_ini_partition {static boundary inner segment spaces offset range} {
+    set edge [ipiasm::hier_ini check $static $boundary $inner]
+    if {![string match INI:OK* $edge]} {return "PARTITION_FAIL:$edge"}
+    if {[get_property -quiet IS_VALIDATED [current_bd_design]] ne "1"} {
+        return "PARTITION_FAIL:validate the current BD first; a forced address assignment is not proof of a legal aperture"
+    }
+    set hier [file dirname /[string trimleft $boundary /]]
+    set cell [get_bd_cells $hier]
+    foreach p [get_bd_intf_pins -quiet -of_objects $cell] {
+        if {$p ne "/[string trimleft $boundary /]"} {return "PARTITION_FAIL:additional boundary interface $p"}
+    }
+    # Vivado also lists physical INI members among the cell's scalar pins.
+    set members [get_bd_pins -quiet -of_objects [get_bd_intf_pins /[string trimleft $boundary /]]]
+    foreach p [get_bd_pins -quiet -of_objects $cell] {
+        if {$p in $members} {continue}
+        if {[get_property TYPE $p] ni {clk rst} || [get_property DIR $p] ne "I"} {return "PARTITION_FAIL:unexpected boundary signal $p"}
+        foreach side {upper lower} {
+            if {![llength [get_bd_nets -quiet -boundary_type $side -of_objects $p]]} {return "PARTITION_FAIL:open $side side of $p"}
+        }
+    }
+    if {![regexp {^/?[A-Za-z][A-Za-z0-9_]*(/[A-Za-z][A-Za-z0-9_]*)+$} $segment]
+        || ![string match "$hier/*" /[string trimleft $segment /]]} {return "PARTITION_FAIL:expected a target segment inside $hier"}
+    set scope [ipiasm::check_window_scope $segment $spaces $offset $range]
+    if {![string match WINDOW_SCOPE:OK* $scope]} {return "PARTITION_FAIL:$scope"}
+    return "PARTITION:OK $hier target=$segment spaces={$spaces} offset=$offset range=$range"
 }
 
 # Create an RTL module-reference cell from source files, with optional CONFIG properties.
@@ -2166,12 +2940,27 @@ proc ipiasm::connect_intf {src dst} {
     set dn [get_bd_intf_nets -quiet -of_objects $dp]
     if {$sn ne "" && $sn eq $dn} { return "SKIP:already connected $src<->$dst" }
     # 2026.1+ pre-flight: clean machine-readable reason, no thrown error to parse.
-    set pf [ipiasm::check_connect $src $dst]
+    set pf [expr {[ipiasm::_inside_hier_edge $sp $dp] ? "INSIDE_HIER" : [ipiasm::check_connect $src $dst]}]
     if {[string match "ILLEGAL:*" $pf]} { return "INTF_FAIL:illegal:[string range $pf 8 end]" }
     if {[catch {connect_bd_intf_net $sp $dp} e]} {
         return "INTF_FAIL:$e"
     }
     return "SUCCESS:intf $src -> $dst"
+}
+
+# Does this edge join a hierarchy's boundary pin to a pin inside that hierarchy? Vivado
+# 2026.1's can_connect judges the boundary pin from outside the hierarchy, so it calls such an
+# edge illegal ("Destination not legal"); connect_bd_* checks it correctly.
+proc ipiasm::_inside_hier_edge {a b} {
+    foreach {boundary inner} [list $a $b $b $a] {
+        set cell [get_bd_cells -quiet -of_objects $boundary]
+        if {$cell ne "" && [get_property -quiet TYPE $cell] eq "hier"
+            && [string match "[string trimright $cell /]/*" $inner]
+            && [get_bd_cells -quiet -of_objects $inner] ne $cell} {
+            return 1
+        }
+    }
+    return 0
 }
 
 # --- connect two scalar pins (idempotent), e.g. clk/reset/interrupt nets ---
@@ -2185,7 +2974,7 @@ proc ipiasm::connect_net {src dst} {
     set dn [get_bd_nets -quiet -of_objects $dp]
     if {$sn ne "" && $sn eq $dn} { return "SKIP:already connected $src<->$dst" }
     # 2026.1+ pre-flight: clean machine-readable reason, no thrown error to parse.
-    set pf [ipiasm::check_connect $src $dst]
+    set pf [expr {[ipiasm::_inside_hier_edge $sp $dp] ? "INSIDE_HIER" : [ipiasm::check_connect $src $dst]}]
     if {[string match "ILLEGAL:*" $pf]} { return "NET_FAIL:illegal:[string range $pf 8 end]" }
     if {[catch {connect_bd_net $sp $dp} e]} {
         return "NET_FAIL:$e"
@@ -2529,6 +3318,15 @@ proc ipiasm::sync_intf_freq_hz {source target} {
     return "FREQ_SYNC:OK ${source}($freq) -> $target"
 }
 
+# Vivado's axi4 rule names a MicroBlaze data port (M_AXI_DP, classic or V) by its
+# bus label "/<cell> (Periph)". The cell/PIN form fails with "No interface associated
+# with ...", and connect_axi_auto then falls back to a manual connect. Other masters
+# are passed unchanged.
+proc ipiasm::_axi_master_option {master} {
+    if {[regexp {^/?(.+)/M_AXI_DP$} $master -> cell]} { return "/$cell (Periph)" }
+    return $master
+}
+
 # --- AUTOMATION-FIRST: connect an AXI master to a slave ---
 # Tries the axi4 connection-automation rule (auto-inserts smartconnect/NoC and
 # assigns the address). Only if no rule applies (or it errors) does it fall back
@@ -2539,7 +3337,7 @@ proc ipiasm::connect_axi_auto {master slave {rule ""} {config {}}} {
     if {$rule ne ""} {
         set sl [get_bd_intf_pins -quiet $slave]
         set cfg $config
-        if {[llength $cfg] == 0} { set cfg [list Master $master] }
+        if {[llength $cfg] == 0} { set cfg [list Master [ipiasm::_axi_master_option $master]] }
         set r [ipiasm::connect_automation $slave $rule $cfg]
         if {[string match "*ATTEMPT_*" $r]} { return $r }
         if {[string match "SUCCESS:*" $r]} { return "AUTO:$r" }
@@ -2624,24 +3422,38 @@ proc ipiasm::connect_external_axi {port slave {rule ""} {config {}} \
     return "EXT_AXI:OK fallback=$sc_cell port=$port slave=$slave$why"
 }
 
-# --- AUTOMATION-FIRST: build/clock a clock+reset off a source clock pin ---
-# Applies the clkrst rule to a clock source pin (e.g. a PS/clock-wizard clk out).
-# The rule auto-creates a proc_sys_reset and wires slowest_sync_clk/ext_reset for
-# you -- the correct Versal pattern and what bd.tcl was generated from. Manual
-# build_clocks + fanout_domain remain available as the FALLBACK when no clkrst
-# rule is present on this install.
-#   clk_pin: a clock SOURCE pin (cell/PIN)   rule: clkrst bd_rule from the dump
+# Apply the clkrst rule to one unconnected clock INPUT. Supply the clock source
+# in the discovered rule's config (e.g. {Clk /ps/pl0_ref_clk}). The rule has
+# no reset-source option: a newly created synchronizer may still need wiring.
 proc ipiasm::wire_clk_rst_auto {clk_pin rule {config {}}} {
     if {[set g [ipiasm::_need_inventory "wire_clk_rst_auto"]] ne ""} { return $g }
     if {$rule eq ""} { return "CLK_FAIL:no clkrst rule supplied (use build_clocks fallback)" }
-    return [ipiasm::connect_automation $clk_pin $rule $config]
+    set sink [get_bd_pins -quiet $clk_pin]
+    if {[llength $sink] != 1 || [get_property TYPE $sink] ne "clk" || [get_property DIR $sink] ne "I"} {
+        return "CLK_FAIL:pass one clock input pin; put the source in the rule config: {Clk /cell/source}"
+    }
+    if {[llength [get_bd_nets -quiet -of_objects $sink]]} {
+        return "CLK_FAIL:$clk_pin is already connected; inspect its driver instead of rerunning automation"
+    }
+    set resets [get_bd_cells -quiet -filter {VLNV =~ *:proc_sys_reset:*}]
+    set result [ipiasm::connect_automation $clk_pin $rule $config]
+    if {![string match SUCCESS:* $result]} {
+        return "$result (for an AXI-associated clock, use AXI connection automation or wire the domain explicitly)"
+    }
+    foreach cell [get_bd_cells -quiet -filter {VLNV =~ *:proc_sys_reset:*}] {
+        if {$cell ni $resets && [catch {ipiasm::_input_driver $cell/ext_reset_in}]} {
+            return "CLK_FAIL:partial automation: $cell/ext_reset_in has no verified driver. Keep the clock wiring; use ipiasm::ensure_reset_domain with the specified reset source."
+        }
+    }
+    return $result
 }
 
 # --- connection-automation: apply a connection rule discovered via the dump ---
 # The rules dump (see ipcfg::rule_for_vlnv) also enumerates connection rules
 # (axi4, clkrst, board, ...). apply_bd_automation drives them from a pin with a
 # -config {Master <m> Slave <s> ...} payload. This wraps it and reports new cells
-# (e.g. a smartconnect/interconnect the rule may auto-insert).
+# (e.g. a smartconnect/interconnect the rule may auto-insert). Each new cell is also
+# written to the design ledger as auto_cells, so the record outlives this return value.
 #   pin:    the bd intf pin the rule is applied to (cell/PIN)
 #   rule:   xilinx.com:bd_rule:<short>
 #   config: {Key Value ...} from the rule's options
@@ -2663,6 +3475,15 @@ proc ipiasm::connect_automation {pin rule {config {}}} {
     set new {}
     foreach c [get_bd_cells -quiet] {
         if {[lsearch -exact $before $c] < 0} { lappend new $c }
+    }
+    # Automation can create cells the user never named (smartconnect, proc_sys_reset, NoC).
+    # Keep each one in the design ledger with its rule and pin, so the record survives a restart.
+    if {[llength $new] && [llength [info commands ::ipcfg::ledger_entry]]} {
+        set recorded {}
+        set entry [ipcfg::ledger_entry]
+        if {[dict exists $entry auto_cells]} {set recorded [dict get $entry auto_cells]}
+        foreach c $new { dict set recorded $c [list rule $rule pin $pin] }
+        ipcfg::ledger_record auto_cells $recorded
     }
     return "SUCCESS:automation $rule on $pin new_cells={$new}"
 }
@@ -2827,6 +3648,8 @@ proc ipiasm::add_noc_si {noc_cell dest {master ""} {rd_bw ""} {wr_bw ""}} {
     set si [format "S%02d_AXI" $k]
     set new [expr {$cur + 1}]
     if {[catch {set_property CONFIG.NUM_SI $new $nc} e]} { return "NOC_FAIL:NUM_SI=$new: $e" }
+    set restored [ipiasm::_restore_board $noc_cell]
+    if {[string match BOARD_FAIL:* $restored]} { return "NOC_FAIL:NUM_SI=$new: $restored" }
 
     # Route the new ingress to the requested destination. CONFIG.CONNECTIONS is a
     # property of the *interface pin*, not of the cell -- setting it on the cell
@@ -3019,8 +3842,10 @@ proc ipiasm::auto_address {} {
     if {[set g [ipiasm::_need inventory "auto_address"]] ne ""} { return $g }
     if {[llength [ipiasm::_all_noc_cells]] && [set g [ipiasm::_need qos "auto_address"]] ne ""} { return $g }
     set want_mc [ipiasm::_requested_mc]
+    set log_offset [ipiasm::_native_log_size]
     if {[catch {assign_bd_address} e]} {
-        return "ADDR_FAIL:$e"
+        set why [ipiasm::_native_errors_since $log_offset]
+        return "ADDR_FAIL:$e[expr {$why ne "" ? " Vivado: $why" : ""}]"
     }
     set unassigned [ipiasm::_unassigned_segs]
     set ddr [ipiasm::_noc_ddr_segs]
@@ -3349,7 +4174,11 @@ proc ipiasm::enforce_window_scope {name slave_seg allowed_spaces offset range} {
         if {![string match "SUCCESS:*" $result]} { lappend errors $result }
     }
     if {[llength $errors]} {
-        return "WINDOW_SCOPE_FAIL:$name placement errors={$errors}"
+        # One reason usually covers every space (all ten cores of a cluster share a route), so
+        # the first is quoted in full and the rest are counted rather than repeated (the others
+        # may differ; read the receipt for each).
+        set more [expr {[llength $errors] > 1 ? " (+[expr {[llength $errors] - 1}] more spaces also failed)" : ""}]
+        return "WINDOW_SCOPE_FAIL:$name placement errors={[lindex $errors 0]}$more"
     }
     set restricted [ipiasm::restrict_window_to_spaces $slave $allowed]
     if {![string match "WINDOW_SCOPE:RESTRICTED*" $restricted]} {
@@ -3362,6 +4191,17 @@ proc ipiasm::enforce_window_scope {name slave_seg allowed_spaces offset range} {
 # scalar/interface connectivity, and address mappings. A count-only fingerprint
 # misses replacing one mapping with another while keeping the same total.
 proc ipiasm::_delivery_fingerprint {} {
+    set rows [ipiasm::_design_rows]
+    set body [join [lsort $rows] \n]
+    if {![catch {set crc [format %08x [zlib crc32 $body]]}]} {
+        return "$crc:[llength $rows]"
+    }
+    return "[string length $body]:[llength $rows]"
+}
+
+# The design as tab-separated rows: CELL, CFG (each CONFIG value), INTF and NET (each net's
+# ends), ADDR (each mapping). The delivery fingerprint and the lite-path snapshot read these.
+proc ipiasm::_design_rows {} {
     set rows {}
     foreach cell [lsort [get_bd_cells -quiet -hierarchical]] {
         set vlnv [get_property -quiet VLNV $cell]
@@ -3394,11 +4234,7 @@ proc ipiasm::_delivery_fingerprint {} {
             lappend rows "ADDR\t$space\t$mapped\t$target\t$offset\t$range\t$excluded"
         }
     }
-    set body [join [lsort $rows] \n]
-    if {![catch {set crc [format %08x [zlib crc32 $body]]}]} {
-        return "$crc:[llength $rows]"
-    }
-    return "[string length $body]:[llength $rows]"
+    return $rows
 }
 
 # Recheck the exact state after all topology/address repairs. window_specs is a
@@ -3637,6 +4473,9 @@ proc ipiasm::deliver {out {plan_path auto} {spec_path auto}} {
     if {[llength [info commands ::ipiasm::trace_label]]} {ipiasm::trace_label deliver}
     set out [file normalize $out]
     file mkdir $out
+    if {[dict exists $::ipiasm::gates plan_why] && [string match LITE:* [dict get $::ipiasm::gates plan_why]]} {
+        return "DELIVER_FAIL:this design is on the lite path (ipiasm::lite_begin); deliver it with ipiasm::deliver_lite <out>"
+    }
     # Default to the plan this process executed (agents keep it beside the DesignSpec, which is
     # often not Vivado's working directory), and the DesignSpec beside that plan. A plan run
     # stage by stage is recorded only once every stage passes, so before that the plan in
@@ -3768,12 +4607,16 @@ proc ipiasm::deliver_ced {out ced {options {}}} {
     if {[catch {current_project} project] || $project eq ""} { return "DELIVER_FAIL:open the delivery project first" }
     if {[ipiasm::_scratch_project]} { return "DELIVER_FAIL:the current project is a scratch project; open the delivery project" }
     set board [get_property -quiet BOARD_PART $project]
-    if {$board eq ""} { return "DELIVER_FAIL:the delivery project has no board part; set the CED's board first" }
+    set board_why [expr {[dict exists $::ipiasm::gates board_why] ? [dict get $::ipiasm::gates board_why] : ""}]
+    if {$board eq "" && !([ipiasm::_gate_get board] && [string match "OVERRIDE:*" $board_why])} {
+        if {[llength [ipiasm::_board_candidates]]} { return "DELIVER_FAIL:the delivery project has no board part; set the CED's board first" }
+        return "DELIVER_FAIL:the delivery project has no board part and no board file is registered for part [get_property -quiet PART $project]; ipiasm::gate_override board <the user's reason> continues on the bare part, once the user approves building without a board file"
+    }
     set bd [current_bd_design -quiet]
     if {$bd eq ""} { set bd [create_bd_design design_1] }
     if {[llength [get_bd_cells -quiet]]} { return "DELIVER_FAIL:$bd is not empty; a CED is delivered into an empty block design" }
     ipiasm::_gate_set plan 1 "CED:$ced fit=$verdict"
-    ipiasm::_gate_set board 1 "READY:board_part=$board (CED $ced)"
+    if {$board ne ""} { ipiasm::_gate_set board 1 "READY:board_part=$board (CED $ced)" }
     set seeded [ipiasm::instantiate_ced $ced $options]
     if {![string match CED:OK* $seeded]} { return "DELIVER_FAIL:$seeded" }
     dict for {cell values} $changes {
@@ -3797,6 +4640,193 @@ proc ipiasm::deliver_ced {out ced {options {}}} {
     set delivery_fp [ipiasm::_delivery_fingerprint]
     set result [ipiasm::_export_delivery $out]
     if {[string match DELIVERED* $result]} { append result " fit=$verdict ced=$ced changes=[dict size $changes]" }
+    return $result
+}
+
+# --- lite path: a small or incremental change without DesignSpec, scratch project or plan ---
+# SKILL.md "Choose the path" says when it applies. lite_begin records the reason, the existing
+# cells the change may extend (touch) and a snapshot of the design, and opens the plan gate; the
+# board, inventory and qos gates and every check stay. deliver_lite compares the design with the
+# snapshot (scripts/lite_scope.py), runs the delivery checks and exports through the same guard
+# as ipiasm::deliver. <out>/lite_changes.json and the exported BD Tcl record what was built.
+
+# The plan the open design was built from, or "". A new Vivado process has no executed_plan, so
+# this also reads the design ledger's record and, for a design built before plans recorded it
+# there, the receipts of the plans _discover_assembly_plans finds. An empty block design was
+# built by no plan, whatever a removed design of the same name left behind.
+proc ipiasm::_built_from_plan {} {
+    variable executed_plan
+    if {[dict exists $executed_plan path]} {return [dict get $executed_plan path]}
+    if {![llength [get_bd_cells -quiet]]} {return ""}
+    set entry [ipcfg::ledger_entry]
+    if {[dict exists $entry built_from_plan path]} {return [dict get $entry built_from_plan path]}
+    set identity [ipiasm::context_identity]
+    if {$identity eq {}} {return ""}
+    foreach plan [ipiasm::_discover_assembly_plans] {
+        set pattern [file join [ipiasm::_plan_log_dir $plan] ".[file rootname [file tail $plan]].*.result.tcldict"]
+        foreach path [glob -nocomplain $pattern] {
+            set record {}
+            catch {
+                set channel [open $path r]
+                try {
+                    fconfigure $channel -encoding utf-8 -translation lf
+                    set raw [read $channel]
+                } finally {close $channel}
+                if {[dict get $raw schema_version] == 1} {set record [dict get $raw data]}
+            }
+            if {[dict exists $record context] && [lindex [dict get $record context] 2] eq $identity
+                && [dict exists $record completed_stages] && [llength [dict get $record completed_stages]]} {
+                return $plan
+            }
+        }
+    }
+    return ""
+}
+
+# Record in the design ledger that a plan built stages of this design, for _built_from_plan.
+proc ipiasm::_record_built_from_plan {plan} {
+    catch {ipcfg::ledger_record built_from_plan [dict create path [file normalize $plan]]}
+}
+
+# Start or resume a lite-path change in <out>: snapshot, reason, touch list; opens the plan gate. LITE:OK|LITE:RESUMED, LITE_FAIL or LITE_REFUSED.
+proc ipiasm::lite_begin {out reason {touch {}}} {
+    variable initialized
+    if {!$initialized} {return "LITE_FAIL:run ipiasm::init in the delivery project first"}
+    if {[string trim $reason] eq ""} {
+        return "LITE_FAIL:give the reason: the request, and why it meets the lite-path rule in SKILL.md"
+    }
+    if {[catch {current_project} project] || $project eq ""} {return "LITE_FAIL:open the delivery project first"}
+    if {[ipiasm::_scratch_project]} {return "LITE_FAIL:the current project is a scratch project; open the delivery project"}
+    set bd [current_bd_design -quiet]
+    if {$bd eq ""} {return "LITE_FAIL:no block design is open; create_bd_design <name>, or open the design to change, first"}
+    if {[set plan [ipiasm::_built_from_plan]] ne ""} {
+        return "LITE_REFUSED:this design was built from $plan; change it by editing\
+            that plan and rerunning the affected stage (SKILL.md step 5)"
+    }
+    set missing {}
+    foreach cell $touch {
+        if {![llength [get_bd_cells -quiet $cell]]} {lappend missing $cell}
+    }
+    if {[llength $missing]} {return "LITE_FAIL:touch names cells the design does not have: $missing"}
+    set touch [lmap cell $touch {expr {[string match /* $cell] ? $cell : "/$cell"}}]
+    set out [file normalize $out]
+    set directory [file normalize [get_property DIRECTORY $project]]
+    set state_file [file join $out lite state.tcldict]
+    if {[file isfile $state_file]} {
+        set channel [open $state_file r]
+        try {set state [read $channel]} finally {close $channel}
+        if {[dict get $state project_dir] ne $directory || [dict get $state block_design] ne $bd} {
+            return "LITE_FAIL:$out holds a lite change for [dict get $state project_dir] [dict get $state block_design];\
+                use another <out> for this design"
+        }
+        dict set state touch [lsort -unique [concat [dict get $state touch] $touch]]
+        dict lappend state reasons $reason
+        set verdict RESUMED
+    } else {
+        file mkdir [file join $out lite]
+        set rows [ipiasm::_design_rows]
+        set channel [open [file join $out lite baseline.tsv] w]
+        try {
+            fconfigure $channel -encoding utf-8 -translation lf
+            foreach row $rows {puts $channel [string map {\n \\n \r \\r} $row]}
+        } finally {close $channel}
+        set state [dict create project_dir $directory block_design $bd \
+            board_part [get_property -quiet BOARD_PART $project] touch [lsort -unique $touch] reasons [list $reason] \
+            baseline_cells [llength [lsearch -all $rows CELL\t*]] started [clock format [clock seconds] -gmt 1 -format %Y-%m-%dT%H:%M:%SZ]]
+        set verdict OK
+    }
+    set channel [open $state_file w]
+    try {puts -nonewline $channel $state} finally {close $channel}
+    set channel [open [file join $out lite_path.json] w]
+    try {
+        fconfigure $channel -encoding utf-8 -translation lf
+        puts $channel [ipcfg::_json_obj [list path [ipcfg::_json_str lite] \
+            reasons [ipcfg::_json_strlist [dict get $state reasons]] touch [ipcfg::_json_strlist [dict get $state touch]] \
+            project_dir [ipcfg::_json_str $directory] block_design [ipcfg::_json_str $bd] \
+            board_part [ipcfg::_json_str [dict get $state board_part]] baseline_cells [dict get $state baseline_cells] \
+            baseline [ipcfg::_json_str lite/baseline.tsv] started [ipcfg::_json_str [dict get $state started]]]]
+    } finally {close $channel}
+    ipiasm::_gate_set plan 1 "LITE:$reason"
+    return "LITE:$verdict baseline_cells=[dict get $state baseline_cells] touch={[dict get $state touch]}\
+        record=[file join $out lite_path.json]\nNEXT: require_board_preset (board gate);\
+        create the cells (create_cell, ipcfg::create_cell_cfg); gate_inventory {<each IP the request names> <count in\
+        the finished design> ...}; connect and clock with the helpers; on a NoC design apply_qos_plan, check_qos and\
+        check_noc_solution (qos gate); auto_address; then puts \[ipiasm::deliver_lite $out\]"
+}
+
+# One line of a check's result for the DELIVER_FAIL summary. Some checks put the reason on the
+# lines after their verdict (PS_NOC_FAIL:\n  <problem>), so the first line alone can be empty.
+proc ipiasm::_lite_brief {result} {
+    return [string range [regsub -all {\s*\n\s*} [string trim $result] { }] 0 600]
+}
+
+# Deliver a lite-path change: scope against the lite_begin snapshot, validate_bundle, clocks, addresses, then the guarded export. DELIVERED ... path=lite or DELIVER_FAIL.
+proc ipiasm::deliver_lite {out {overmap_limit 0} {required_irqs 0}} {
+    variable library_dir
+    variable delivery_fp
+    if {[llength [info commands ::ipiasm::trace_label]]} {ipiasm::trace_label deliver}
+    set out [file normalize $out]
+    set state_file [file join $out lite state.tcldict]
+    if {![file isfile $state_file]} {
+        return "DELIVER_FAIL:no lite change in $out; run ipiasm::lite_begin <out> <reason> before changing the design"
+    }
+    set channel [open $state_file r]
+    try {set state [read $channel]} finally {close $channel}
+    set why [expr {[dict exists $::ipiasm::gates plan_why] ? [dict get $::ipiasm::gates plan_why] : ""}]
+    if {![string match LITE:* $why]} {
+        return "DELIVER_FAIL:the plan gate was not opened by ipiasm::lite_begin (now: [ipiasm::gate_status]);\
+            run ipiasm::lite_begin $out <reason> again to resume the change"
+    }
+    if {[catch {file normalize [get_property DIRECTORY [current_project]]} directory]
+        || $directory ne [dict get $state project_dir] || [current_bd_design -quiet] ne [dict get $state block_design]} {
+        return "DELIVER_FAIL:the open design is not the one lite_begin recorded ([dict get $state project_dir] [dict get $state block_design])"
+    }
+    set evidence {}
+    set failures {}
+    # No DesignSpec states a controller count, so the NoC's own NUM_MC is checked for consistency.
+    set bundle [ipiasm::validate_bundle [ipiasm::_requested_mc] "" $required_irqs 1 $overmap_limit]
+    lappend evidence $bundle
+    if {![string match BUNDLE:OK* $bundle]} {lappend failures [ipiasm::_lite_brief $bundle]}
+    set unassigned [ipiasm::_unassigned_segs]
+    if {[llength $unassigned]} {
+        lappend failures "ADDRESS_FAIL:[llength $unassigned] slave segment(s) unassigned: [lrange $unassigned 0 7]"
+    } else {
+        lappend evidence "ADDRESS:OK every slave segment is assigned or excluded"
+    }
+    set clocks [ipiasm::check_undriven_clocks]
+    lappend evidence $clocks
+    if {![string match UNDRIVEN_CLK:OK* $clocks]} {lappend failures [ipiasm::_lite_brief $clocks]}
+    foreach {result bad} [list [ipiasm::check_ps_noc_masters] PS_NOC_FAIL* \
+            [ipiasm::check_irq_contracts] IRQ_PATHS_FAIL* [ipiasm::check_clock_contracts] CLOCK_CONTRACT_FAIL*] {
+        lappend evidence $result
+        if {[string match $bad $result]} {lappend failures [ipiasm::_lite_brief $result]}
+    }
+    if {[llength [info procs ::ipcfg::audit_requirements]]} {
+        set req [ipcfg::audit_requirements]
+        lappend evidence $req
+        if {[string match REQ_FAIL:* $req]} {lappend failures $req}
+    }
+    set channel [open [file join $out lite current.tsv] w]
+    try {
+        fconfigure $channel -encoding utf-8 -translation lf
+        foreach row [ipiasm::_design_rows] {puts $channel [string map {\n \\n \r \\r} $row]}
+    } finally {close $channel}
+    set script [file normalize [file join $library_dir .. scripts lite_scope.py]]
+    catch {ipcfg::python_script $script --baseline [file join $out lite baseline.tsv] \
+        --current [file join $out lite current.tsv] --out [file join $out lite_changes.json] \
+        --touch {*}[dict get $state touch]} text
+    if {![regexp {LITE_SCOPE(_FAIL)?:[^\n]*} $text scope]} {set scope "LITE_SCOPE_FAIL:checker error: [string range $text 0 300]"}
+    lappend evidence $scope
+    if {![string match LITE_SCOPE:OK* $scope]} {lappend failures $scope}
+    if {[llength $failures]} {
+        set delivery_fp ""
+        return "DELIVER_FAIL:lite checks: [join $failures { | }]"
+    }
+    set delivery_fp [ipiasm::_delivery_fingerprint]
+    set result [ipiasm::_export_delivery $out]
+    if {[string match DELIVERED* $result]} {append result " path=lite [string range $scope 14 end]"}
+    set channel [open [file join $out lite deliver.result.txt] w]
+    try {puts $channel $result; puts $channel [join $evidence \n]} finally {close $channel}
     return $result
 }
 
@@ -3831,9 +4861,22 @@ proc ipiasm::_export_delivery {out} {
         }
     }
     foreach path [list [file join $out $bd.xsa] [file join $out ${bd}_bd.tcl]] {
-        if {![file isfile $path] || [file size $path] == 0} {return "DELIVER_FAIL:missing or empty $path"}
+        if {![file isfile $path] || [file size $path] == 0} {
+            return "DELIVER_FAIL:missing or empty [ipiasm::_workspace_path $path]"
+        }
     }
-    return "DELIVERED xsa=[file join $out $bd.xsa] bd_tcl=[file join $out ${bd}_bd.tcl] timing=$timing gate=PASS guard=OK context=OK"
+    if {$timing ne "none"} {set timing [ipiasm::_workspace_path $timing]}
+    return "DELIVERED xsa=[ipiasm::_workspace_path [file join $out $bd.xsa]]\
+        bd_tcl=[ipiasm::_workspace_path [file join $out ${bd}_bd.tcl]] timing=$timing gate=PASS guard=OK context=OK"
+}
+
+# A path under the Vivado working directory (the workspace) relative to it, so a final
+# report can quote result paths as they are; any other path is returned unchanged.
+proc ipiasm::_workspace_path {path} {
+    set full [file normalize $path]
+    set here [file normalize [pwd]]
+    if {[string first $here/ $full] == 0} {return [string range $full [string length $here/] end]}
+    return $path
 }
 
 # Prove that the session exposed to the caller still holds the intended final
@@ -3860,6 +4903,95 @@ proc ipiasm::_delivery_context_result {expected_bd expected_project_dir} {
     return "DELIVERY_CONTEXT:OK bd=$bd project_dir=$actual"
 }
 
+# 1 when master address space `space` holds a live (non-excluded) mapping of slave segment
+# `slave` with a real range, else 0. Read-only. A segment left excluded has RANGE 1 or is
+# absent from the plain -of_objects listing; either way it does not count.
+proc ipiasm::_live_mapping_exists {space slave} {
+    foreach mapped [get_bd_addr_segs -quiet -of_objects $space] {
+        if {![ipiasm::_mapped_seg_targets $mapped $slave]} { continue }
+        set range 0
+        catch {set range [get_property -quiet RANGE $mapped]}
+        if {$range ne "" && ![catch {expr {$range > 1}} placed] && $placed} { return 1 }
+    }
+    return 0
+}
+
+# Include every EXCLUDED mapping of slave segment `slave` in master address space `space`.
+# Returns the number included. Side effect: include_bd_addr_seg on the open BD; a refusal by
+# Vivado is ignored here because the caller checks the live mapping afterwards and reports the
+# real state.
+# Why two forms: include_bd_addr_seg takes the mapped segment alone in Vivado 2026.2, where
+# `-target_address_space` is an unknown option (Common 17-170), unlike exclude_bd_addr_seg.
+# The plain form is tried first and the other kept for a release that wants it.
+proc ipiasm::_include_excluded_mappings {space slave} {
+    set included 0
+    foreach excluded [get_bd_addr_segs -quiet -excluded -of_objects $space] {
+        if {![ipiasm::_mapped_seg_targets $excluded $slave]} { continue }
+        if {![catch {include_bd_addr_seg $excluded}]
+            || ![catch {include_bd_addr_seg -target_address_space $space $excluded}]} {
+            incr included
+        }
+    }
+    return $included
+}
+
+# Size in bytes of Vivado's own log, or -1 when there is none to read. Taken before a command
+# whose messages the caller wants to quote afterwards (see _aperture_note).
+proc ipiasm::_native_log_size {} {
+    set log [ipcfg::discover_native_log]
+    if {$log eq "" || [catch {file size $log} size]} { return -1 }
+    return $size
+}
+
+# Vivado's ERROR lines written to its log after `offset` (a _native_log_size reading), joined
+# with "; ", without the "[Common 17-39] ... failed due to earlier errors" wrapper; "" when
+# there is no log. Why: a refused assign_bd_address throws only that wrapper, and the reason
+# (BD 5-126, BD 41-1075) is printed to the log alone.
+proc ipiasm::_native_errors_since {offset} {
+    if {$offset < 0} { return "" }
+    set errors {}
+    foreach line [split [ipcfg::_native_log_since $offset] \n] {
+        set line [string trim $line]
+        if {![string match {ERROR: \[*} $line] || [string match {*\[Common 17-39\]*} $line]} { continue }
+        lappend errors [string range $line 7 end]
+    }
+    return [join $errors "; "]
+}
+
+# The reason Vivado gave for leaving slave segment `slave` unassigned in address space `space`
+# (BD 41-1743: no intersection between the route's network apertures and the slave's free
+# apertures), read from the native log. Returns the text from "no possible intersection" to the
+# end of the latest such message for this pair, or "" when the log holds none.
+# Why: assign_bd_address returns success and leaves the segment excluded; the reason is only in
+# this warning, and the plan's failure said "present=0", which agents read as a library fault
+# instead of a route that cannot carry the window. The warning is printed by the FIRST
+# assignment that meets the problem (often an automatic assignment earlier in the stage), not
+# by a later explicit one, so the whole log is searched; `offset` (the log size taken before
+# the failing command) is only used to prefer a message that command printed.
+proc ipiasm::_aperture_note {offset space slave} {
+    if {$offset < 0} { return "" }
+    set log [ipcfg::discover_native_log]
+    if {$log eq "" || [catch {
+        set channel [open $log rb]
+        set text [read $channel]
+        close $channel
+    }]} { return "" }
+    set slave [string trimleft $slave /]
+    set space [string trimleft $space /]
+    set found ""
+    set fresh ""
+    set position 0
+    foreach line [split $text \n] {
+        incr position [expr {[string length $line] + 1}]
+        if {![string match "*BD 41-1743*" $line]} { continue }
+        if {[string first "'/$slave'" $line] < 0 || [string first "'/$space'" $line] < 0} { continue }
+        if {![regexp {because there is (no possible intersection.*?)\. This assignment} $line -> why]} { continue }
+        set found $why
+        if {$position > $offset} { set fresh $why }
+    }
+    return [expr {$fresh ne "" ? $fresh : $found}]
+}
+
 # --- targeted segment: place ONE slave seg into a master's space ---
 # Used for the spec's named windows (PCIe BAR2/BAR3, BRAM mailbox, ctrl regs).
 # Validated against UG835 assign_bd_address: -offset/-range place a seg at an
@@ -3875,9 +5007,41 @@ proc ipiasm::add_addr_seg {space seg name offset range} {
     set sg [get_bd_addr_segs -quiet $seg]
     if {$sp eq ""} { return "ADDR_FAIL:no addr space $space" }
     if {$sg eq ""} { return "ADDR_FAIL:no addr seg $seg" }
+    set log_offset [ipiasm::_native_log_size]
     # 1) normal explicit placement
     if {![catch {assign_bd_address -target_address_space $sp $sg -offset $offset -range $range} e]} {
+        # An earlier automatic assignment or a restriction can have left this slave's mapping
+        # in the space EXCLUDED (Vivado excludes it itself when the slave is also reached
+        # through another master port with a different aperture, BD 41-1743). assign_bd_address
+        # then sets the excluded mapping's offset and range and returns success, but the mapping
+        # stays excluded, so every later read of the space finds nothing. Including it after the
+        # assignment makes it live at the assigned window (measured on Vivado 2026.2); the
+        # assignment is repeated so the window is the requested one whatever the include kept.
+        if {![ipiasm::_live_mapping_exists $sp $sg] && [ipiasm::_include_excluded_mappings $sp $sg]} {
+            catch {assign_bd_address -target_address_space $sp $sg -offset $offset -range $range}
+        }
+        if {![ipiasm::_live_mapping_exists $sp $sg]} {
+            set why [ipiasm::_aperture_note $log_offset $sp $sg]
+            if {$why eq ""} {
+                set why "no message names the reason; see get_bd_addr_segs -excluded -of_objects <space>"
+            } else {
+                set why "Vivado's message for this route: $why"
+            }
+            return "ADDR_FAIL:assign_bd_address reported success but $seg has no live mapping in $space at $offset ($range); it stayed excluded after include_bd_addr_seg. $why"
+        }
         return "SUCCESS:seg $name @ $offset ($range) in $space"
+    }
+    # Vivado refuses a slave that no connection or NoC route from this space reaches
+    # ([BD 5-126] Cannot assign <seg> into Address Space <space>, log only). -force and
+    # create_bd_addr_seg both accept it and leave a window no transaction can use
+    # (measured on Vivado 2026.1), so the refusal is returned instead.
+    if {[lsearch -exact [ipiasm::_addressable_from $sp] $sg] < 0} {
+        set why [ipiasm::_native_errors_since $log_offset]
+        if {$why eq ""} { set why $e }
+        return "ADDR_FAIL:$seg cannot be addressed from $space: no connection or NoC route\
+from that master reaches it, so the window was not forced. Vivado: $why\n  -> connect the\
+master to the slave (through a NoC, route the master's port to the slave's port with\
+ipiasm::set_qos), confirm with ipiasm::check_window_reachability, then place the window again"
     }
     # 2) retry forcing past validity checks (UG835 -force) -- needed when the
     #    auto-checker rejects a deliberate fixed/overlapping window from the spec
@@ -3888,7 +5052,8 @@ proc ipiasm::add_addr_seg {space seg name offset range} {
     if {![catch {create_bd_addr_seg -range $range -offset $offset $sp $sg $name} e3]} {
         return "SUCCESS:seg $name @ $offset ($range) in $space (manual seg)"
     }
-    return "ADDR_FAIL:$e | $e2 | $e3"
+    set why [ipiasm::_native_errors_since $log_offset]
+    return "ADDR_FAIL:$e | $e2 | $e3[expr {$why ne "" ? " Vivado: $why" : ""}]"
 }
 
 # --- convert a human size ("512M", "128MB", "64K", "2G", "0x...") to a hex range ---
@@ -3938,7 +5103,8 @@ proc ipiasm::place_named_windows {windows} {
             lappend escalate "${name}($r)"
         }
     }
-    set out "NAMED_WINDOWS:placed=[llength $placed]"
+    set out "NAMED_WINDOWS:OK placed=[llength $placed]"
+    if {[llength $escalate]} {set out "NAMED_WINDOWS_FAIL: placed=[llength $placed]"}
     if {[llength $placed] > 0}   { append out " {[join $placed {, }]}" }
     if {[llength $escalate] > 0} { append out " ESCALATE={[join $escalate {; }]}" }
     return $out
@@ -4277,8 +5443,11 @@ proc ipiasm::check_wrapper_boundary {rtl_file {wrapper ""}} {
         }
         if {[llength $best] == 1} { lappend hints "$from -> [lindex $best 0]" }
     }
-    set out "BOUNDARY_FAIL:[llength $missing] of [llength $wanted] port(s) the RTL instance names are not on the wrapper\n  missing: [join $missing { }]"
+    # The renames come before the missing names: they are the repair and are short, while the
+    # missing list of a memory interface alone runs past what a one-line failure summary keeps.
+    set out "BOUNDARY_FAIL:[llength $missing] of [llength $wanted] port(s) the RTL instance names are not on the wrapper"
     if {[llength $hints]} { append out "\n  renames (ipiasm::name_port): [join $hints {; }]" }
+    append out "\n  missing: [join $missing { }]"
     return $out
 }
 
@@ -5199,7 +6368,7 @@ proc ipiasm::record_evidence {label categories result} {
 # A controller-count mismatch can validate clean while violating the DesignSpec
 # bandwidth contract. PG313 defines the legal interleave counts.
 # Call after the NoC/MC automation, before declaring the build done.
-# `want_mc` is the spec's controller count (PG313: must be 0, 1, 2, or 4).
+# `want_mc` is the spec's controller count over all memory NoCs (PG313: 0, 1, 2, or 4 per NoC).
 # --- the DDR windows a memory NoC actually publishes ---
 # CONFIG.NUM_MC is a REQUEST for controllers: it reads back the instant the
 # property is written, whether or not a controller ever materialized. The
@@ -5362,41 +6531,152 @@ spaces={[lsort -unique $good]}"
 # pairs: {<address-space glob> <target-segment glob | DRAM> ...}, one per DesignSpec
 # memory_reachability / control_reachability contract. Every matching master space
 # must be able to address a matching segment; no address values are required.
+# A target is a slave segment path (<cell>/<interface>/<segment>, globs allowed); a bare
+# cell name means any segment of that cell (<cell>/*).
+# Returns "REACH:OK <n> ...", "REACH:NA ..." for an empty list, or "REACH_FAIL:<n> ..." whose
+# first line counts, for each target, the spaces without a path out of the spaces required,
+# followed by one line per target naming those spaces. Read-only.
+# Why the failure is grouped by target: one missing connection fails every pair behind it
+# (187 pairs in one measured plan), and a list of pairs was cut off after the first target.
 proc ipiasm::check_required_reachability {pairs} {
     if {[llength $pairs] % 2} {
         return "REACH_FAIL:pairs must be a flat {space-glob target-glob ...} list"
     }
     if {![llength $pairs]} { return "REACH:NA no reachability contracts supplied" }
-    set bad {}
+    set bad 0
     set ok 0
+    set order {}
+    set required [dict create]
+    set missing [dict create]
+    set notes [dict create]
     foreach {pattern target} $pairs {
+        if {![dict exists $required $target]} {
+            lappend order $target
+            dict set required $target 0
+            dict set missing $target {}
+        }
         set spaces [get_bd_addr_spaces -quiet $pattern]
         if {![llength $spaces]} {
-            lappend bad "$pattern -> $target (no matching address space)"
+            incr bad
+            dict incr required $target
+            dict lappend missing $target "$pattern (no matching address space)"
             continue
         }
+        set glob [ipiasm::_reach_target_glob $target]
         foreach space $spaces {
-            set reachable {}
-            foreach intf [concat [get_bd_intf_pins -quiet -of_objects $space] \
-                              [get_bd_intf_ports -quiet -of_objects $space]] {
-                lappend reachable {*}[get_bd_addr_segs -quiet -addressable -of_objects $intf]
-            }
+            dict incr required $target
+            set reachable [ipiasm::_addressable_from $space]
             set hit 0
             foreach seg $reachable {
                 if {$target eq "DRAM"} {
                     set hit [ipiasm::_is_dram_seg $seg]
                 } else {
-                    set hit [string match "/[string trimleft $target /]" "/[string trimleft $seg /]"]
+                    set hit [string match $glob "/[string trimleft $seg /]"]
                 }
                 if {$hit} { break }
             }
-            if {$hit} { incr ok } else { lappend bad "[string trimleft $space /] -> $target" }
+            if {$hit} { incr ok; continue }
+            incr bad
+            dict lappend missing $target [string trimleft $space /]
+            # A space that reaches other segments of the target's cell has a path to the
+            # cell: the pattern is what misses, not the wiring.
+            if {$target ne "DRAM" && ![dict exists $notes $target]} {
+                set cell [lindex [split [string trim $glob /] /] 0]
+                set same {}
+                foreach seg $reachable {
+                    if {[string match "/$cell/*" "/[string trimleft $seg /]"]} { lappend same [string trimleft $seg /] }
+                }
+                if {[llength $same]} {
+                    dict set notes $target "the pattern matches none of the segments these spaces do reach in that cell: {[lsort -unique $same]}"
+                }
+            }
+        }
+    }
+    if {$bad} {
+        set counts {}
+        set lines {}
+        foreach target $order {
+            set spaces [dict get $missing $target]
+            if {![llength $spaces]} { continue }
+            lappend counts "$target [llength $spaces]/[dict get $required $target]"
+            set line "$target: no path from {$spaces}"
+            if {[dict exists $notes $target]} { append line "; [dict get $notes $target]" }
+            lappend lines $line
+        }
+        return "REACH_FAIL:$bad required path(s) cannot be addressed, to [llength $counts] target(s) (spaces without a path/spaces required): [join $counts {, }]\n  [join $lines "\n  "]"
+    }
+    return "REACH:OK $ok space/target path(s) addressable"
+}
+
+# The glob a reachability target is matched with, against "/<cell>/<interface>/<segment>".
+# target: a segment path or glob, or a bare cell name. Returns the glob with one leading slash;
+# a bare cell name becomes "/<cell>/*", every segment of that cell.
+# Why: a segment path has three parts, so a target with no slash can match no segment at all;
+# a plan that named cells failed every pair as "cannot be addressed" while the paths existed.
+proc ipiasm::_reach_target_glob {target} {
+    set name [string trim $target /]
+    if {[string first / $name] < 0} { return "/$name/*" }
+    return "/$name"
+}
+
+# Every slave segment one master address space can address through the connected topology,
+# whether or not it is mapped yet. space: one bd_addr_space object. Returns bd_addr_seg objects.
+proc ipiasm::_addressable_from {space} {
+    set segs {}
+    foreach intf [concat [get_bd_intf_pins -quiet -of_objects $space] \
+                      [get_bd_intf_ports -quiet -of_objects $space]] {
+        lappend segs {*}[get_bd_addr_segs -quiet -addressable -of_objects $intf]
+    }
+    return $segs
+}
+
+# --- pre-address reachability of every window the plan checks after addressing ---
+# windows: flat {<slave segment> <allowed address spaces> ...}, the first two arguments of each
+# ipiasm::check_window_scope operation. The plan checker adds this operation itself, at the end
+# of the stage before the first window check, so a plan does not list its windows twice.
+# Every allowed space must be able to address its segment before any address is assigned.
+# Returns "REACH:OK <n> window path(s) addressable", "REACH:NA ..." for an empty list, or
+# "REACH_FAIL:<n> ..." with one line per segment naming every space that cannot address it.
+# Read-only.
+# Why: ipiasm::check_required_reachability takes globs and passes when a space reaches one
+# matching segment; a plan whose pair named a cell passed it while one of that cell's three
+# register segments had no route, and the address step then failed in the delivery project.
+proc ipiasm::check_window_reachability {windows} {
+    if {[llength $windows] % 2} {
+        return "REACH_FAIL:windows must be a flat {segment spaces ...} list"
+    }
+    if {![llength $windows]} { return "REACH:NA no window checks in the plan" }
+    set bad {}
+    set ok 0
+    set reach [dict create]
+    foreach {seg allowed} $windows {
+        set slave [get_bd_addr_segs -quiet $seg]
+        if {[llength $slave] != 1} {
+            lappend bad "$seg: [llength $slave] slave segment(s) of that name"
+            continue
+        }
+        set spaces [ipiasm::_resolve_addr_spaces $allowed]
+        if {![llength $spaces]} {
+            lappend bad "$seg: none of the address spaces {$allowed} exists"
+            continue
+        }
+        set unreachable {}
+        foreach space $spaces {
+            if {![dict exists $reach $space]} { dict set reach $space [ipiasm::_addressable_from $space] }
+            if {[lsearch -exact [dict get $reach $space] $slave] < 0} {
+                lappend unreachable [string trimleft $space /]
+            } else {
+                incr ok
+            }
+        }
+        if {[llength $unreachable]} {
+            lappend bad "[string trimleft $slave /] cannot be addressed from {$unreachable}"
         }
     }
     if {[llength $bad]} {
-        return "REACH_FAIL:[llength $bad] required path(s) cannot be addressed\n  [join $bad "\n  "]"
+        return "REACH_FAIL:[llength $bad] window(s) the plan checks after addressing have no path from an allowed master\n  [join $bad "\n  "]\n  -> add the missing route or connection (a NoC path needs ipiasm::set_qos to that port), or remove the space from the window check"
     }
-    return "REACH:OK $ok space/target path(s) addressable"
+    return "REACH:OK $ok window path(s) addressable"
 }
 
 # --- clock inputs with no driver, found before validate_bd_design (BD 41-758) ---
@@ -5443,6 +6723,13 @@ proc ipiasm::check_undriven_clocks {} {
 # that contract: an RTL top declaring four one-bit interrupt inputs does not bind
 # to one four-bit port, and the BD validates either way, so state width whenever
 # the requirements fix the shape as well as the name.
+# An RTL name <base>_io is an inout make_wrapper creates (one IOBUF) from a tri-state
+# triplet, so the BD never has a port of that name: it is satisfied by scalar ports
+# <base>_i/_o/_t, or by an interface port X when <base> is X_<signal> and <signal> is
+# a tri-state signal of X's interface (GPIO_RI_tri_io from GPIO_RI's TRI_I/TRI_O/TRI_T).
+# Such a name is checked for presence and connection only; dir/type/freq/width describe
+# a single port and do not apply to the triplet. A leg wired to something else stops
+# make_wrapper merging it, which this check cannot see; RTL elaboration of the top does.
 proc ipiasm::check_required_ports {ports} {
     set bad {}
     foreach want $ports {
@@ -5450,6 +6737,18 @@ proc ipiasm::check_required_ports {ports} {
         set name [dict get $want name]
         set port [get_bd_ports -quiet -filter "NAME == \"$name\""]
         if {$port eq ""} { set port [get_bd_intf_ports -quiet -filter "NAME == \"$name\""] }
+        if {$port eq ""} {
+            set wrapped [ipiasm::_wrapper_inout_ports $name]
+            if {[llength $wrapped]} {
+                set connected 0
+                foreach part $wrapped {
+                    if {[llength [get_bd_nets -quiet -of_objects $part]] ||
+                        [llength [get_bd_intf_nets -quiet -of_objects $part]]} { set connected 1 }
+                }
+                if {!$connected} { lappend bad "$name unconnected (wrapper inout of {[join $wrapped { }]})" }
+                continue
+            }
+        }
         if {$port eq ""} {
             set near {}
             foreach other [get_bd_ports -quiet] {
@@ -5480,7 +6779,8 @@ proc ipiasm::check_required_ports {ports} {
             }
         }
         if {[llength [get_bd_nets -quiet -of_objects $port]] == 0 &&
-            [llength [get_bd_intf_nets -quiet -of_objects $port]] == 0} {
+            [llength [get_bd_intf_nets -quiet -of_objects $port]] == 0 &&
+            ![ipiasm::_interface_member_connected $port]} {
             lappend bad "$name unconnected"
         }
     }
@@ -5488,6 +6788,73 @@ proc ipiasm::check_required_ports {ports} {
         return "PORTS_FAIL:[llength $bad] problem(s) in [llength $ports] required port(s)\n  [join $bad "\n  "]"
     }
     return "PORTS:OK [llength $ports]"
+}
+
+# 1 when `port` is a signal of an interface port (the BD lists AUTO_IOB_GPIOS_tri_i,
+# UART_4W_RI_rxd, ... as ports of their own) and that interface port is on an interface net.
+# Returns 0 for any other port. Read-only.
+# Why: such a signal never has a net of its own, its connection is the interface net, so a
+# plan that wired the interface port with connect_board_intf was reported "unconnected" by
+# check_required_ports, and two Stage 2 runs lost 10-25 minutes to it (one stopped on it).
+proc ipiasm::_interface_member_connected {port} {
+    if {![llength [info commands get_bd_intf_ports]]} { return 0 }
+    foreach intf [get_bd_intf_ports -quiet] {
+        if {[lsearch -exact [get_bd_ports -quiet -of_objects $intf] $port] < 0} { continue }
+        if {[llength [get_bd_intf_nets -quiet -of_objects $intf]]} { return 1 }
+    }
+    return 0
+}
+
+# BD ports make_wrapper merges into the inout <name> (which must end in _io): the scalar
+# triplet <base>_i/_o/_t, or the one interface port carrying tri-state signal <base>.
+# Returns those ports, or {} when <name> is not such an inout.
+proc ipiasm::_wrapper_inout_ports {name} {
+    if {![regexp {^(.+)_io$} $name -> base]} { return {} }
+    # The interface port first: get_bd_ports also lists an interface port's tri-state
+    # signals as <intf>_<signal>_i/_o/_t, which carry no net of their own.
+    foreach intf [get_bd_intf_ports -quiet] {
+        set prefix "[get_property NAME $intf]_"
+        if {![string match -nocase "${prefix}?*" $base]} { continue }
+        set signal [string tolower [string range $base [string length $prefix] end]]
+        if {$signal in [ipiasm::_tristate_signals [get_property -quiet VLNV $intf]]} { return [list $intf] }
+    }
+    set triplet {}
+    foreach suffix {i o t} {
+        set p [get_bd_ports -quiet -filter "NAME == \"${base}_$suffix\""]
+        if {$p ne ""} { lappend triplet $p }
+    }
+    if {[llength $triplet] == 3} { return $triplet }
+    return {}
+}
+
+# Lowercase logical signal names X for which the interface's abstraction definition has
+# X_I, X_O and X_T (gpio_rtl -> tri, iic_rtl -> scl sda). Read once per VLNV from the
+# install's data/ip/interfaces/*/<name>.xml; {} when the definition is not found.
+namespace eval ipiasm { variable tristate_memo [dict create] }
+proc ipiasm::_tristate_signals {vlnv} {
+    variable tristate_memo
+    if {[dict exists $tristate_memo $vlnv]} { return [dict get $tristate_memo $vlnv] }
+    set signals {}
+    lassign [split $vlnv :] vendor library abstraction version
+    if {$abstraction ne "" && [info exists ::env(XILINX_VIVADO)]} {
+        foreach path [glob -nocomplain -directory [file join $::env(XILINX_VIVADO) data ip interfaces] */$abstraction.xml] {
+            if {[catch {set channel [open $path r]}]} { continue }
+            set xml [read $channel]
+            close $channel
+            # Several versions of one abstraction live in different directories.
+            if {$version ne "" && ![regexp "<spirit:version>[string map {. \\.} $version]</spirit:version>" $xml]} { continue }
+            foreach {- stem} [regexp -all -inline -- {<spirit:logicalName>([A-Za-z0-9_]+)_I</spirit:logicalName>} $xml] {
+                if {[string first "<spirit:logicalName>${stem}_O</spirit:logicalName>" $xml] >= 0 &&
+                    [string first "<spirit:logicalName>${stem}_T</spirit:logicalName>" $xml] >= 0} {
+                    lappend signals [string tolower $stem]
+                }
+            }
+            break
+        }
+    }
+    set signals [lsort -unique $signals]
+    dict set tristate_memo $vlnv $signals
+    return $signals
 }
 
 # The object driving a clock: itself when it is a source, else its connected source.
@@ -5707,15 +7074,18 @@ proc ipiasm::_mc_noc_axi_ingress {} {
     return $out
 }
 
-# Check the number of memory controllers (want_mc 0, 1, 2 or 4) and that memory responds.
+# Check the design's total number of memory controllers (want_mc, summed over its memory NoCs)
+# and that memory responds. NUM_MC 0, 1, 2 or 4 is the rule for each NoC.
 proc ipiasm::check_memory_subsystem {want_mc} {
-    if {$want_mc ni {0 1 2 4}} {
-        return "MEM_FAIL:want_mc=$want_mc is not a legal NUM_MC (PG313: must be 0, 1, 2, or 4)"
+    if {![string is integer -strict $want_mc] || $want_mc < 0} {
+        return "MEM_FAIL:want_mc=$want_mc is not a controller count"
     }
     set total 0
     set detail {}
     set responders {}
-    foreach c [get_bd_cells -quiet] {
+    set illegal {}
+    set mem_nocs 0
+    foreach c [get_bd_cells -hier -quiet] {
         set vlnv [get_property -quiet VLNV $c]
         if {[string match "*:ddrmc*_responder:*" $vlnv]} {
             lappend responders [string trimleft $c /]
@@ -5730,7 +7100,18 @@ proc ipiasm::check_memory_subsystem {want_mc} {
             catch {set mcp [get_property -quiet CONFIG.NUM_MCP $c]}
             lappend detail "[string trimleft $c /]:NUM_MC=$mc,NUM_MCP=$mcp"
             incr total $mc
+            incr mem_nocs
+            if {$mc ni {1 2 4}} { lappend illegal "[string trimleft $c /]:NUM_MC=$mc" }
         }
+    }
+    # PG313's interleave counts bind one NoC instance. A CED can spread its controllers
+    # over several (the VEK385 No PL platform has 2 + 2 + 1), so only a total that one NoC
+    # would have to carry is held to them.
+    if {[llength $illegal]} {
+        return "MEM_FAIL:{[join $illegal {, }]} is not a legal NUM_MC for one NoC (PG313: 0, 1, 2, or 4)"
+    }
+    if {$want_mc ni {0 1 2 4} && $mem_nocs <= 1} {
+        return "MEM_FAIL:want_mc=$want_mc is not a legal NUM_MC for one NoC (PG313: 0, 1, 2, or 4) and the design has $mem_nocs NoC(s) with controllers {[join $detail {; }]}; a total of $want_mc needs controllers on more than one NoC"
     }
     # The controller count agreeing with the request is necessary and NOT
     # sufficient -- see _noc_ddr_segs. Check for the published windows too, or
@@ -5739,7 +7120,7 @@ proc ipiasm::check_memory_subsystem {want_mc} {
         # A controller bound to a board memory interface still needs its memory
         # pins exported, or the DRAM has no package pins in the wrapper.
         set unexported {}
-        foreach c [get_bd_cells -quiet] {
+        foreach c [get_bd_cells -hier -quiet] {
             if {![string match "*:axi_noc*" [get_property -quiet VLNV $c]]} { continue }
             set props {}
             catch {set props [list_property -quiet $c CONFIG.C*_BOARD_INTERFACE]}
@@ -5924,6 +7305,55 @@ proc ipiasm::bw_axi {freq_mhz data_width_bits {utilization_pct 100}} {
 # --- the legal traffic classes, per PG313/PG406 ---
 proc ipiasm::qos_classes {} { return {BEST_EFFORT ISOCHRONOUS LOW_LATENCY} }
 
+# The slave pins of NoC master INI pin $mpin's NoC that route to it (the INI's drivers).
+proc ipiasm::_ini_drivers {mpin} {
+    set noc [get_bd_cells -quiet -of_objects $mpin]
+    set name [file tail $mpin]
+    set out {}
+    foreach q [get_bd_intf_pins -quiet -of_objects $noc] {
+        if {[get_property -quiet MODE $q] ne "Slave"} { continue }
+        set routes [get_property -quiet CONFIG.CONNECTIONS $q]
+        if {![catch {dict exists $routes $name} has] && $has} { lappend out [file tail $q] }
+    }
+    return $out
+}
+
+# Why adding route $dest to NoC slave pin $p leaves an INI with more than one driver and more
+# than one load, or "" when it does not. An INI needs a single driver or a single load
+# (BD 41-2200/41-2202): the VEK385 No PL CED's PS-to-DDR INIs have five drivers each, so a
+# second destination on their NoC_C0_C1 end is refused, while a new INI pair is legal.
+proc ipiasm::_ini_route_conflict {p dest} {
+    set routes [get_property -quiet CONFIG.CONNECTIONS $p]
+    if {[catch {dict exists $routes $dest} has]} { set routes {}; set has 0 }
+    if {$has} { return "" }
+    set noc [get_bd_cells -quiet -of_objects $p]
+    if {[string match *_INI [file tail $p]] && [dict size $routes]} {
+        set far [ipiasm::_intf_far_end $p]
+        set far_noc [expr {$far eq "" ? "" : [get_bd_cells -quiet -of_objects $far]}]
+        if {$far_noc ne "" && [string match "*:axi_noc*" [get_property -quiet VLNV $far_noc]]} {
+            set drivers [ipiasm::_ini_drivers $far]
+            if {[llength $drivers] > 1} {
+                return "[string trimleft $far /] -> [string trimleft $p /] is driven by\
+[string trimleft $far_noc /] {[join $drivers { }]} and already ends at {[join [dict keys $routes] { }]}"
+            }
+        }
+    }
+    if {[regexp {^M\d+_INI$} $dest]} {
+        set mpin [get_bd_intf_pins -quiet $noc/$dest]
+        set far [expr {$mpin eq "" ? "" : [ipiasm::_intf_far_end $mpin]}]
+        if {$far ne ""} {
+            set loads {}
+            catch {set loads [dict keys [get_property -quiet CONFIG.CONNECTIONS $far]]}
+            set drivers [ipiasm::_ini_drivers $mpin]
+            if {[llength $loads] > 1 && [llength $drivers]} {
+                return "[string trimleft $mpin /] -> [string trimleft $far /] is driven by\
+[string trimleft $noc /] {[join $drivers { }]} and ends at {[join $loads { }]}"
+            }
+        }
+    }
+    return ""
+}
+
 # --- set QoS on one NoC connection ---
 #   si_pin   : the NoC slave interface pin carrying the master (noc/S03_AXI)
 #   dest     : the connectivity target (MC_0, M00_AXI, M00_INI)
@@ -5958,6 +7388,16 @@ proc ipiasm::set_qos {si_pin dest read_bw write_bw {tclass ""} {burst 16} {initi
     }
     set p [get_bd_intf_pins -quiet $si_pin]
     if {$p eq ""} { return "QOS_FAIL:no interface pin $si_pin" }
+    set clash ""
+    catch {set clash [ipiasm::_ini_route_conflict $p $dest]}
+    if {$clash ne ""} {
+        return "QOS_FAIL:$si_pin -> $dest would give an INI several drivers and several loads: $clash.\
+Vivado refuses that (BD 41-2200, or BD 41-2202 under INI_STRATEGY auto), and with the PS display\
+enabled before PL configuration it also reports the DC-to-DDR path as missing initial_boot (BD 41-3992)\
+\n  -> leave the existing INI as it is and give the new traffic an INI of its own: one more NUM_NMI\
+on the NoC the masters enter and NUM_NSI on the NoC of $dest, connect the new M<n>_INI to the new\
+S<n>_INI, and route the masters to it and it to $dest. The new routes need no initial_boot."
+    }
 
     set conn ""
     catch {set conn [get_property -quiet CONFIG.CONNECTIONS $p]}
@@ -7496,6 +8936,7 @@ proc ipiasm::_noc_clk_for_port {noc port} {
     if {[catch {set_property CONFIG.NUM_CLKS [expr {$n + 1}] $cell}]} {
         return ""
     }
+    if {[string match BOARD_FAIL:* [ipiasm::_restore_board $noc]]} { return "" }
     return "aclk$n"
 }
 
@@ -8374,6 +9815,9 @@ proc ipiasm::validate {} {
     variable last_validate_console
     variable last_reset_sync_findings
     variable validated_state
+    # Before the state is fingerprinted, so a restore counts as a change and the
+    # design is validated with the board values in place.
+    ipiasm::_restore_board
     # A pass is reused while nothing has changed since it: no BD-, property- or
     # project-mutating command has run (the execution trace behind
     # _mutation_epoch counts them, whoever issued them), and the design context
@@ -8481,7 +9925,9 @@ proc ipiasm::_validate_run {} {
 # One verdict bundle per repair iteration. This prevents a validate-only loop
 # from fixing the next QoS/memory/AIE/clock defect one expensive pass at a time.
 # required_irqs is the number of PL interrupts ps_cell must accept; it is NA in a
-# design without a processing system.
+# design without a processing system. overmap_limit is check_overmap's limit: the
+# bundle needs no runtime limit when the PS is the only master.
+# Compiled PS plans still state an explicit limit before the topology is known.
 proc ipiasm::validate_bundle {{want_mc 0} {ps_cell ""} {required_irqs 0} {force_noc 1} {overmap_limit ""}} {
     set lines {}
     set failed {}
@@ -8492,7 +9938,7 @@ proc ipiasm::validate_bundle {{want_mc 0} {ps_cell ""} {required_irqs 0} {force_
         [ipiasm::validate] \
         [ipiasm::check_qos] \
         [ipiasm::check_memory_subsystem $want_mc] \
-        [ipiasm::check_noc_post_address] \
+        [ipiasm::check_noc_post_address [expr {$want_mc ne "0"}]] \
         [ipiasm::check_aie_config] \
         [ipiasm::check_overmap $overmap_limit] \
         [ipiasm::check_noc_legality $force_noc]]
@@ -8532,7 +9978,14 @@ proc ipiasm::validate_bundle {{want_mc 0} {ps_cell ""} {required_irqs 0} {force_
         }
     }
     if {[llength $failed]} {
-        return "BUNDLE_FAIL:[llength $failed] check(s)\n  [join $lines "\n  "]"
+        # The failed checks lead the result. Every check's full output follows, and the passing
+        # ones are long (QoS notes alone run to kilobytes), so a reader of the first lines, or of
+        # a summary that keeps only the start, saw "1 check(s)" and never which one.
+        set heads {}
+        foreach result $failed {
+            lappend heads [string range [lindex [split $result \n] 0] 0 399]
+        }
+        return "BUNDLE_FAIL:[llength $failed] check(s) failed: [join $heads " | "]\n  [join $lines "\n  "]"
     }
     return "BUNDLE:OK\n  [join $lines "\n  "]"
 }
@@ -8988,8 +10441,11 @@ proc ipiasm::check_overmap {{max_windows ""}} {
     }
     set worst {}
     set total 0
+    set masters 0
     foreach space [get_bd_addr_spaces -quiet] {
         if {[lsearch -exact $ps_spaces $space] >= 0} { continue }
+        if {![ipiasm::_is_master_addr_space $space]} { continue }
+        incr masters
         set n 0
         foreach seg [get_bd_addr_segs -quiet $space/*] {
             set name [get_property -quiet NAME $seg]
@@ -9002,7 +10458,7 @@ proc ipiasm::check_overmap {{max_windows ""}} {
             lappend worst [list $n $space]
         }
     }
-    set masters [llength $worst]
+    if {$masters == 0 && $max_windows eq ""} {set max_windows 0}
     if {![string is integer -strict $max_windows] || $max_windows < 0} {
         return "OVERMAP_FAIL:DesignSpec visibility limit is required; observed\
 $total processing-system window(s) from $masters PL master(s). Pass the\
@@ -9663,21 +11119,28 @@ unset ::ipiasm::source_candidate
 ipiasm::_install_native_guards
 puts "LIBRARY:OK ipiasm"
 
-# Check every coherent PS NoC manager port reaches the NoC the same way.
+# Check every coherent PS NoC manager port is connected and reaches the same memory.
 # The PS drives its coherent (CCI) NoC ports in interleaving mode: if any is used,
 # all must connect to one logical NoC instance (PG450 PS NoC Interfaces; PG352 NoC
 # Interfaces). A partly connected set still validates, with only BD 41-2670
 # "incomplete address path" warnings, and fails at run time. The PS marks these
 # ports itself with CONFIG.MY_CATEGORY ps_cci, so no port names are assumed.
-# Interleaving needs every port to reach the same targets, but not the same memory
-# controller PORT: a NoC interface may use only one port of a DDR controller (BD 41-3265),
-# and PG352's lowest-latency table puts each CCI port on a different DDRMC port. So the
-# MC_<n> ports of one NoC count as that NoC's single memory target.
+# Memory is striped across the ports, so every port must reach the same memory, but not
+# through the same NoC port. Each port's routes are followed through INI links to the
+# memory controllers they end at, and those sets are compared: AMD's VEK385 "No PL" CED
+# stripes its 8 ports over four INIs that all end at one DDR controller port. The MC ports
+# of one NoC count as one memory: a NoC interface may use only one port of a DDR controller
+# (BD 41-3265), and PG352's lowest-latency table puts each CCI port on a different DDRMC
+# port. Other destinations (M<n>_AXI, reached directly or through an INI) may differ: the
+# PL-via-NoC window is not striped and leaves on one port (AM011 Striping NoC Interfaces),
+# and an NMU reaches at most 16 NSUs, so PL targets are split across ports.
 proc ipiasm::check_ps_noc_masters {} {
     if {![llength [info commands get_bd_cells]]} { return "PS_NOC:NA no block design commands in this session" }
     set ps_cells [ipiasm::_ps_cells]
     if {![llength $ps_cells]} { return "PS_NOC:NA no processing system cell" }
     set problems {}
+    set notes {}
+    set reached {}
     set checked 0
     foreach ps $ps_cells {
         set coherent {}
@@ -9685,18 +11148,16 @@ proc ipiasm::check_ps_noc_masters {} {
             if {[get_property -quiet CONFIG.MY_CATEGORY $pin] eq "ps_cci"} { lappend coherent $pin }
         }
         if {![llength $coherent]} { continue }
-        set used {}; set unused {}; set nocs {}; set routes {}
+        set used {}; set unused {}; set nocs {}; set memory {}; set other {}
         foreach pin [lsort $coherent] {
             set name [get_property NAME $pin]
-            set peer {}
-            foreach candidate [find_bd_objs -quiet -relation connected_to $pin] {
-                if {$candidate ne $pin} { set peer $candidate; break }
-            }
+            set peer [ipiasm::_intf_far_end $pin]
             if {$peer eq ""} { lappend unused $name; continue }
             lappend used $name
             dict set nocs $name [get_bd_cells -quiet -of_objects $peer]
-            dict set routes $name [lsort -unique [regsub -all {\mMC_\d+\M} [regexp -all -inline {\m(?:M\d+_(?:AXI|INI)|MC_\d+)\M} \
-                [get_property -quiet CONFIG.CONNECTIONS $peer]] {MC}]]
+            lassign [ipiasm::_noc_route_ends $peer] ends_memory ends_other
+            dict set memory $name $ends_memory
+            dict set other $name $ends_other
         }
         incr checked [llength $coherent]
         if {![llength $used]} { continue }
@@ -9706,15 +11167,79 @@ proc ipiasm::check_ps_noc_masters {} {
         if {[llength [lsort -unique [dict values $nocs]]] > 1} {
             lappend problems "$ps: coherent NoC ports reach different NoC instances {[join [lsort -unique [dict values $nocs]] { }]}; use one"
         }
-        if {[llength [lsort -unique [dict values $routes]]] > 1} {
+        if {[llength [lsort -unique [dict values $memory]]] > 1} {
             set rows {}
-            dict for {name targets} $routes { lappend rows "$name->{$targets}" }
-            lappend problems "$ps: coherent NoC ports route to different targets ([join $rows {; }]; MC = any port of this NoC's memory controller); give each port a route to every target, using one memory-controller port each"
+            dict for {name targets} $memory { lappend rows "$name->{$targets}" }
+            lappend problems "$ps: coherent NoC ports reach different memory ([join $rows {; }]; <noc>:MC = any port of that NoC's memory controller, reached directly or through INI links); give each port a route to every memory, using one memory-controller port each"
+        } else {
+            lappend reached [lindex [dict values $memory] 0]
+        }
+        if {[llength [lsort -unique [dict values $other]]] > 1} {
+            set rows {}
+            dict for {name targets} $other { lappend rows "$name->{$targets}" }
+            lappend notes "$ps non-memory destinations differ by port ([join $rows {; }]); a PL target must sit in the PL-via-NoC window its port serves, so check it with check_required_reachability"
         }
     }
     if {!$checked} { return "PS_NOC:NA no coherent PS NoC manager ports" }
     if {[llength $problems]} { return "PS_NOC_FAIL:\n  [join $problems "\n  "]" }
-    return "PS_NOC:OK coherent_ports=$checked"
+    set out "PS_NOC:OK coherent_ports=$checked"
+    set reached [lsort -unique [concat {*}$reached]]
+    if {[llength $reached]} { append out " memory={[join $reached { }]}" }
+    if {[llength $notes]} { append out "\n  ADVISORY [join $notes "\n  ADVISORY "]" }
+    return $out
+}
+
+# The interface pin or port at the other end of $pin's net, or "" when it is unconnected.
+# -thru_hier follows the net through hierarchy boundaries (the VEK385 CED's VCU_hier and
+# ISP_hier) to the leaf pin; a leaf cell's pin is preferred over a hierarchy boundary pin.
+proc ipiasm::_intf_far_end {pin} {
+    if {[catch {find_bd_objs -quiet -relation connected_to -thru_hier $pin} candidates]} {
+        set candidates [find_bd_objs -quiet -relation connected_to $pin]
+    }
+    set far {}
+    foreach candidate $candidates {
+        if {$candidate eq $pin} { continue }
+        if {$far eq ""} { set far $candidate }
+        set cell [get_bd_cells -quiet -of_objects $candidate]
+        if {$cell ne "" && [get_property -quiet VLNV $cell] ne ""} { return $candidate }
+    }
+    return $far
+}
+
+# Where the routes (CONFIG.CONNECTIONS) of NoC slave pin $pin end, as {memory other}.
+# memory holds <noc>:MC for any port of a NoC's DDR controller and <noc>:HBM for its HBM
+# ports; every M<n>_INI route is followed to the INI slave it connects to and that slave's
+# routes are added. An INI that cannot be followed (unconnected, a NoC without routes yet,
+# an external port or a hierarchy) is kept in memory under its own name, since it may lead
+# there. other holds the remaining destinations: NoC M<n>_AXI ports and non-NoC cell pins.
+proc ipiasm::_noc_route_ends {pin {seen {}}} {
+    set noc [get_bd_cells -quiet -of_objects $pin]
+    lappend seen $pin
+    set memory {}; set other {}
+    foreach {target qos} [get_property -quiet CONFIG.CONNECTIONS $pin] {
+        if {[regexp {^MC_\d+$} $target]} { lappend memory "$noc:MC"; continue }
+        if {[regexp {^HBM\d+_PORT\d+$} $target]} { lappend memory "$noc:HBM"; continue }
+        if {![regexp {^M\d+_INI$} $target]} { lappend other "$noc/$target"; continue }
+        set far [ipiasm::_intf_far_end [get_bd_intf_pins -quiet $noc/$target]]
+        if {$far eq ""} { lappend memory "$noc/$target:unconnected"; continue }
+        if {[lsearch -exact $seen $far] >= 0} { continue }
+        set far_cell [get_bd_cells -quiet -of_objects $far]
+        set far_vlnv [expr {$far_cell eq "" ? "" : [get_property -quiet VLNV $far_cell]}]
+        if {[string match "*:axi_noc*" $far_vlnv]} {
+            if {[get_property -quiet CONFIG.CONNECTIONS $far] eq ""} {
+                lappend memory "$far_cell:no-routes"
+                continue
+            }
+            lassign [ipiasm::_noc_route_ends $far $seen] far_memory far_other
+            lappend memory {*}$far_memory
+            lappend other {*}$far_other
+        } elseif {$far_vlnv ne ""} {
+            lappend other $far
+        } else {
+            lappend memory $far
+        }
+    }
+    return [list [lsort -unique $memory] [lsort -unique $other]]
 }
 
 
@@ -9762,8 +11287,8 @@ proc ipiasm::check_noc_pre_address {{want_mc 0}} {
 
 # Post-address gate: the published aperture must now be present in functional
 # master address spaces. Never override this result; repair addressing instead.
-proc ipiasm::check_noc_post_address {} {
-    set noc [ipiasm::check_noc_solution 1]
+proc ipiasm::check_noc_post_address {{want_memory 1}} {
+    set noc [ipiasm::check_noc_solution $want_memory]
     if {[string match "NOC:OK*" $noc] || [string match "NOC:NA*" $noc]} {
         return "NOC_POST:OK\n  $noc"
     }
@@ -9790,7 +11315,7 @@ proc ipiasm::check_noc_solution {{want_memory 1}} {
 # ends, so scripts/await_result.py can return the moment it does.
 set ::ipiasm::kept_results {
     reference_search {0 dir} example_reference {1 dir} ced_reference {1 dir} scratch_bind {0 dir}
-    assemble_from_plan {0 file} deliver {0 dir}
+    assemble_from_plan {0 file} deliver {0 dir} rehearse_plan {0 file}
 }
 
 # The <out>/logs directory of a traced call: the argument kept_results names (its parent

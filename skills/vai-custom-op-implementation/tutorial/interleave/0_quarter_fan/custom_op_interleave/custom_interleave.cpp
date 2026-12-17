@@ -1,7 +1,7 @@
-/*
-    Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
-    SPDX-License-Identifier: MIT
+// Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+/*
     interleave kernel -- pure data-movement copy.
 
     Each core receives (column-broadcast) the c-th quarter of the four inputs

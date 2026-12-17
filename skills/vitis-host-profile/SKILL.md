@@ -18,7 +18,7 @@ compatibility: >-
 metadata:
   stage: beta
   author: AMD AIG
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 <!--
@@ -59,9 +59,6 @@ kernel overlap, and host/device pipelining.
 - **Runtime vs build:** host profiling from `xrt.ini` is always bounded by what the
   **xclbin** was built to expose; missing PL/AIE trace after enabling flags usually means
   **compile-time** gaps (see **§8**).
-- **Run targets:** **`sw_emu` (`-t sw_emu`) is no longer supported** — new designs
-  **cannot** be built targeting software emulation. Host profiling guidance assumes
-  **hardware** (or **`hw_emu`** where a legacy flow still applies).
 
 ## Core concepts (XRT)
 
@@ -74,38 +71,30 @@ kernel overlap, and host/device pipelining.
      native is the top layer).
    - **HAL / driver** level: `xrt_trace=true` (used from HAL loaders; see XRT build /
      path).
-   - **`lop_trace`** — **OpenCL-only**, low-overhead host trace → `lop_trace.csv` (UG1700).
-     Captures **minimal OpenCL events** with **reduced overhead** vs full
-     **`opencl_trace`**. **Do not** use on **native XRT** apps (`xrt::` APIs): it will
-     **not** record `xrt::bo::sync`, kernel/graph launches, or waits — use
-     **`native_xrt_trace=true`** instead (same mismatch class as **`opencl_trace`** on
-     native hosts). **`lop_trace`** also **omits by design**: device/CU events, memory
-     transfer address/size detail, rich kernel enqueue metadata, and buffer↔enqueue
-     dependencies. Do **not** combine with **`opencl_trace`** or full OpenCL profiling.
-     Details: `references/parameter_outline.md` § **`lop_trace`**.
+   - **`lop_trace`** — **OpenCL-only** low-overhead trace; never on **native XRT** apps
+     (use **`native_xrt_trace=true`**) and never together with **`opencl_trace`**. Details:
+     `references/parameter_outline.md` § **`lop_trace`**.
 
 2. **Device-side context** — Questions about **kernels in parallel** or **device**
    busy time almost always need **`device_trace`** (not `off`) and/or
    **`device_counters=true`** in addition to host trace. Encode that in every
    recommendation unless the user scope is strictly host-only.
 
-3. **Output location** — Set **`profiling_directory`** when you need a stable path for
-   CSVs; otherwise defaults are relative to the process working directory (typical).
+3. **Output location** — Profiling outputs are written relative to the process working
+   directory. Advise running the application from a **dedicated directory** so the CSVs
+   are easy to find and do not mix with other runs.
 
 4. **CSV analysis** — Treat VP trace CSVs as **time-ordered events** with function /
    object names and timestamps (exact columns depend on writer). Correlate **host** API
    intervals with **device** activity windows to answer pipelining questions.
 
-5. **Trace vs user transfers (critical)** — When **PL device trace** (`device_trace` not
-   `off`) and/or **AIE event trace** (`aie_trace=true`) is enabled alongside host
-   profiling, **moving trace data to the host** shows up as ordinary buffer / API
-   activity in host traces. That traffic **does not come from the user’s application
-   logic**; it is infrastructure for profiling. If **continuous offload** of trace data
-   is on (`continuous_trace` for applicable host/OpenCL paths, and/or AIE trace
-   **`periodic_offload`** plus offload intervals in `[AIE_trace_settings]`), expect
-   **many** such transfers and recurring host activity that can **drown out** or distort
-   answers about “my” H2D time and pipelining. Prefer isolating runs (trace off vs on),
-   or interpret host CSVs with this contamination in mind. See
+5. **Trace vs user transfers (critical)** — **PL device trace** (`device_trace` not
+   `off`), **AIE event trace** (`aie_trace=true`), and **continuous offload**
+   (`continuous_trace` for PL trace offload, AIE **`periodic_offload`**) move **trace
+   data** to the host, and that traffic appears in host traces as ordinary buffer / API
+   activity. It **does not come from the user’s application logic**, and can drown out
+   or distort answers about “my” H2D time and pipelining. Prefer isolating runs (trace
+   off vs on), or interpret host CSVs with this contamination in mind. See
    `references/parameter_outline.md` § “Host trace contamination”.
 
 6. **Timestamp alignment** — **PL device trace** (`device_trace_*.csv`) and **host**
@@ -114,9 +103,9 @@ kernel overlap, and host/device pipelining.
    this skill. **AIE event trace** is **not** on that timebase in raw capture; for
    **unified host + PL + AIE** timeline in Vitis Analyzer, set
    **`enable_system_timeline=true`** in **`[AIE_trace_settings]`** at **runtime** (handled
-   by **`vitis-aie-profile`**) — it requires **no extra compile flags** beyond normal
-   trace builds, adds **small overhead** from polling AIE timestamps, and alignment is
-   done in **post-processing**.
+   by **`vitis-aie-profile`**). It needs **both AIE event trace and PL data trace** in
+   the build, so it works on **hardware only**; it adds **small overhead** from polling
+   AIE timestamps, and alignment is done in **post-processing**.
 
 7. **Skill focus** — Prefer **host-only** performance analysis, or **host plus limited PL**
    (host trace + `device_trace` / `device_counters` where correlation is
@@ -130,22 +119,23 @@ kernel overlap, and host/device pipelining.
    that information **will not appear** in traces or CSVs **even when** the matching ini
    flags are set. When more hardware visibility is required, **recommend recompiling**
    via **`vitis-pl-profile`** (PL monitors, trace fabric) or **`vitis-aie-profile`** (AIE
-   event trace). Do **not** emit **`v++` / link / packaging commands** from this skill.
+   event trace). Do **not** emit **`v++` compile, link, or packaging commands** from this
+   skill.
 
 9. **Augmenting host code — prefer XDP User events and ranges** — When the user will
    add timing markers or phase measurements in application code, recommend **XDP User
    events and ranges** (`xrt::profile::user_event`, `xrt::profile::user_range` in
-   `xrt/experimental/xrt_profile.h`, or C APIs `xrtUEMark` / `xrtURStart` /
-   `xrtUREnd`) instead of **`std::chrono::steady_clock::now()`** or equivalent ad-hoc
-   timers. User events use the **same `xrt_core::time_ns()` timebase** as other host
-   trace events, so they land in **`user_events.csv`** and appear on the **same
-   Vitis Analyzer timeline** as `native_trace.csv` / `opencl_trace.csv` — giving
-   **direct visual context** for how much host time different phases consume relative to
-   XRT API calls, buffer transfers, and (when enabled) PL device trace. Custom
-   `chrono` timestamps are **not** aligned with XDP host trace and cannot be overlaid
-   without manual conversion. Enable a **host trace flag** in `xrt.ini` so the timeline
-   is captured; use **`user_range`** for durations and **`user_event::mark()`** for
-   instant markers.
+   `xrt/experimental/xrt_profile.h`, or the C-linkage APIs `xrtUEMark` / `xrtURStart` /
+   `xrtUREnd`, which are still called from C++ code) instead of
+   **`std::chrono::steady_clock::now()`** or equivalent ad-hoc timers. User events use
+   the **same `xrt_core::time_ns()` timebase** as other host trace events, so they land in
+   **`user_events.csv`** and appear on the **same Vitis Analyzer timeline** as
+   `native_trace.csv` / `opencl_trace.csv`, showing how much host time each phase uses
+   relative to XRT API calls, buffer transfers, and (when enabled) PL device trace.
+   Enable a **host trace flag** in `xrt.ini` so the timeline is captured; use
+   **`user_range`** for durations and **`user_event::mark()`** for instant markers. Link
+   the host application with **`-lxrt_coreutil`** (OpenCL host builds must add it
+   explicitly or they fail to link).
 
 ## Workflow
 
@@ -174,10 +164,6 @@ kernel overlap, and host/device pipelining.
   queues or in-order queues.
 - Note **synchronization**: blocking reads, `finish`, `wait`, single-queue vs
   out-of-order.
-- If the user will **instrument phases** in host code, recommend **XDP User ranges /
-  events** (not `std::chrono::steady_clock::now()` or printf timing) so markers share
-  the host trace timebase and appear in Vitis Analyzer alongside XRT API spans (see
-  core concept **§9**).
 
 ### 2. Propose `[Debug]` xrt.ini (minimal but sufficient)
 
@@ -187,22 +173,16 @@ kernel overlap, and host/device pipelining.
 - **Default:** steer toward **host-only** or **host + limited PL**; treat **AIE event
   trace** as optional and only when the user will **post-process** for time alignment
   (§6) and accepts contamination risk (§5).
-- Set **`profiling_directory`** for predictable artifact pickup.
-- **Do not** routinely suggest **`profile_api`** (see `references/parameter_outline.md`):
-  it enables **in-host probing of PL profiling monitors** so the application can read
-  counter values at runtime—only when the **app must branch on live PL data**. PL
-  counters for analysis are already captured via **`device_trace`** / related flags;
-  this skill targets **host performance**, not hardware-side live queries.
-- Optional: **`continuous_trace`**, **`trace_file_dump_interval_s`**, buffer sizes when
-  runs are long or traces large (see `references/parameter_outline.md`).
+- Advise running the application from a **dedicated directory** for predictable artifact
+  pickup (§3).
+- Optional: **`continuous_trace`** (PL trace offload only), **`trace_file_dump_interval_s`**,
+  buffer sizes when runs are long or traces large (see
+  `references/parameter_outline.md`).
 
-**Before enabling PL / AIE trace or continuous offload:** confirm whether the user
-still wants to read **application** H2D from host CSVs. If yes, call out that
-**`device_trace`**, **`aie_trace`**, and **continuous trace offload** will inject
-**non-user** transfers into host profiling; recommend a **baseline run** (host
-profiling only, or device/AIE trace off) for comparison, or separate runs. Also confirm
-the **xclbin** actually includes the requested PL/AIE trace support—otherwise ini
-changes alone will not produce data (§8).
+**Before enabling PL / AIE trace or continuous offload:** if the user still wants
+**application** H2D from host CSVs, apply §5 (baseline run, or separate runs) and
+confirm the **xclbin** actually includes the requested PL/AIE trace support—otherwise
+ini changes alone will not produce data (§8).
 
 Document **conflicts** (e.g., avoid redundant overlapping trace modes that only add
 overhead without new signal). Never pair **`lop_trace`** with **`opencl_trace`**; never
@@ -236,8 +216,9 @@ before blaming runtime (§8).
 
 When the user wants **official documentation**, **Analyzer UI steps**, or **platform-level**
 detail beyond a minimal ini recipe, cite **`references/user_guides.md`** (typically
-**UG1702** for ini keys, **UG1700** for profiling flow and **`lop_trace`**, **UG1701** on
-edge). Add one or two relevant links — do not paste the full guide list in every answer.
+**UG1700** for `opencl_trace`, `lop_trace`, and the profiling flow; **UG1702** for the
+`xrt.ini` File page and Analyzer views; **UG1701** on edge). Add one or two relevant
+links — do not paste the full guide list in every answer.
 
 ## Guardrails
 
@@ -247,20 +228,22 @@ edge). Add one or two relevant links — do not paste the full guide list in eve
 - Prefer **smallest** set of flags that still answers the question.
 - Whenever **PL device trace**, **AIE event trace**, or **continuous trace offload** is
   enabled with host profiling, **warn explicitly** that host traces will show **trace
-  traffic**, not only user buffers — especially under **continuous offload**, which can
-  produce **large volumes** of non-user transfers.
+  traffic**, not only user buffers (§5).
 - **Avoid suggesting `profile_api`** unless the user explicitly needs **runtime PL
-  counter reads from host code**; it is out of scope for normal host-performance work
-  covered here.
+  counter reads from host code** (the app must branch on live PL data); PL counters for
+  analysis are already captured via **`device_trace`** / related flags.
 - **Prefer** recommendations that stay within **host-only** or **host + limited PL**
   (aligned timestamps, §6); for **AIE + host** unified timeline, point to
-  **`enable_system_timeline=true`** in **`vitis-aie-profile`** (runtime-only).
+  **`enable_system_timeline=true`** in **`vitis-aie-profile`** (see §6 for build
+  requirements).
 - **Do not suggest `lop_trace`** for **native XRT** applications — use
   **`native_xrt_trace`**. **`lop_trace`** is **OpenCL-only** and records **less** than
   **`opencl_trace`**, not a low-overhead native alternative.
-- **Compile / link / v++ out of scope:** never emit **v++**, **package**, or detailed
-  **synthesis/implementation flags** from this skill; recommend rebuild via
-  **`vitis-pl-profile`** or **`vitis-aie-profile`** for exact compile commands (§8).
+- **v++ compile / link / package out of scope:** never emit **v++** compile, link, or
+  **package** commands, or detailed **synthesis/implementation flags**, from this skill;
+  recommend rebuild via **`vitis-pl-profile`** or **`vitis-aie-profile`** for exact
+  commands (§8). Host application compiler/link settings (e.g. `-lxrt_coreutil`, §9)
+  are fine.
 - When suggesting **host code instrumentation**, prefer **`xrt::profile::user_range`** /
   **`xrt::profile::user_event`** (or C `xrtUR*` / `xrtUE*`) over **`std::chrono`** or
   wall-clock timers — only XDP user markers share the host trace timebase and Vitis
@@ -270,25 +253,6 @@ edge). Add one or two relevant links — do not paste the full guide list in eve
 
 ## References
 
-### In-skill references
-
 - [Host profiling flags](references/parameter_outline.md)
 - [Artifacts and CSV roles](references/artifact_map.md)
-- [AMD user guides — when to cite](references/user_guides.md)
-
-### User guides (cite when appropriate)
-
-When the user needs official documentation beyond a minimal ini recipe — full key tables,
-Analyzer UI steps, or **`lop_trace`** product guidance — point to
-**`references/user_guides.md`** and include **one or two** relevant links.
-
-| Topic | Primary guide |
-|-------|----------------|
-| **`xrt.ini`** host trace keys | **UG1702** — *xrt.ini File* |
-| **`lop_trace`** (low-overhead OpenCL) | **UG1700** — *Enabling Low Overhead Profiling* |
-| Profiling flow + Profile Summary | **UG1700** — *Enabling Profiling in Your Application* |
-| Vitis Analyzer timelines | **UG1702** — *Working with the Analysis View* |
-| Missing PL device trace in xclbin | **UG1700** link instrumentation + **`vitis-pl-profile`** |
-| Edge / embedded host trace | **UG1701** — *Enabling Profiling / Trace in Your Application* |
-
-Direct URLs and a question→guide table: [references/user_guides.md](references/user_guides.md).
+- [AMD user guides — when to cite, topic → guide table, direct URLs](references/user_guides.md)

@@ -9,15 +9,19 @@ Fill in all `[bracketed]` fields before sending.
 
 ---
 
-Task: Apply [specific technique] to `src/*.cpp`.
+Task: Apply [specific technique] to [source file(s), from `source_files` of the `hls-component-basic-info` skill].
 
-Goal: [state the optimization criteria, e.g. "minimize true latency in seconds"].
+Component: [component directory, the one that contains `vitis-comp.json`]
+
+Previous attempts: read `OPTIMIZED.md` in the component directory for the baseline, what was already tried, and the lessons learned. Do not repeat an attempt recorded there.
+
+Goal: [state the optimization criteria, e.g. "minimize true latency"].
 
 Baseline:
 - cosim latency: [X] cycles
 - post-route clock: [Y] ns
-- true latency: [Z] ms  (= X × Y)
-- LUT: [A], FF: [B], DSP: [C], BRAM: [D]
+- true latency: [Z] ns  (= X × Y)
+- LUT: [A], FF: [B], DSP: [C], BRAM: [D], URAM: [E]
 
 Hypothesis:
 - What you will change: [describe exactly what pragma or algorithmic change to apply and where]
@@ -25,16 +29,16 @@ Hypothesis:
 - What would confirm the hypothesis: [e.g. "csynth loop table shows the hot loop's II reduced from N to M"]
 - What would falsify it: [e.g. "II unchanged, meaning the bottleneck is a recurrence rather than a memory dependency"]
 
+Read every report through its skill (`hls-synth-report`, `hls-cosim-report`, `hls-impl-report`), not by opening `.rpt` files: the skills find the right files and filter the logs. Run every flow with the `hls-run-flow` skill.
+
+Do not revert your change and do not run git commands: report the result, and the main agent records it and decides whether to keep or revert it.
+
 Steps:
 
 ### 1. Read the current kernel
 
-Read `src/*.cpp`. Understand the current implementation before touching anything.
-Also run:
-```bash
-python3 .claude/skills/synth/scripts/report_summary.py $TOP_FUNCTION/hls/syn/report/$TOP_FUNCTION_csynth.rpt
-```
-to confirm you understand the baseline loop structure and bottlenecks.
+Read the source file(s). Understand the current implementation before touching anything.
+Also call the `hls-synth-report` skill and read `synthesisReportContent` to confirm you understand the baseline loop structure and bottlenecks.
 
 ### 2. Apply the change
 
@@ -43,67 +47,48 @@ while you are in here — even if you notice an opportunity. One change per atte
 
 ### 3. Run csim
 
-```bash
-vitis-run --mode hls --config $CONFIG --work_dir $TOP_FUNCTION --csim
-```
+Run csim with the `hls-run-flow` skill (`run csim`).
 
-Read `$TOP_FUNCTION/hls/csim/report/$TOP_FUNCTION_csim.log`. If it ends with `FAIL` or a non-zero error count,
-fix the logic error (if trivial) or abort and report why. Do not proceed to csynth after a
-failing csim.
+csim failed if `vitis-run` exits non-zero, the output contains `ERR: [SIM 100]`, or the testbench printed `FAIL`; a pass prints `CSim done with 0 errors`.
+On failure, fix the logic error (if trivial) or stop and report why. Do not proceed to csynth after a failing csim.
 
 ### 4. Run csynth
 
-```bash
-v++ --mode hls --config $CONFIG --work_dir $TOP_FUNCTION --compiler
-```
+Run csynth with the `hls-run-flow` skill (`run csynth`), then call the `hls-synth-report` skill again. Investigate **thoroughly**:
 
-Then investigate **thoroughly**:
+#### 4a. Loop table
 
-#### 4a. Quick summary
-```bash
-python3 .claude/skills/synth/scripts/report_summary.py $TOP_FUNCTION/hls/syn/report/$TOP_FUNCTION_csynth.rpt
-```
-
-Check:
+In the new `synthesisReportContent`, check:
 - Did II change on the loop you targeted?
 - Did II change on any other loop (side effect)?
 - Did total latency change? By the expected factor?
 - Did resource usage change? By how much?
+- After `LOOP_FLATTEN`: is there a single `<outer>_<inner>` row instead of two nested loops?
+- Did the estimated clock change? It is only an early warning (true latency uses the post-route clock from impl), so ignore small changes. If it now exceeds the target by a wide margin (a negative `Slack` on the top module, `HLS 200-871` / `HLS 200-886` in `synthesisLogContent`), say so prominently in your report: the cycle gain may be lost after place and route, and impl may take very long or fail to meet timing.
 
-#### 4b. Violation Report
-Open `$TOP_FUNCTION/hls/syn/report/$TOP_FUNCTION_csynth.rpt` and read the `Violation Report` section completely.
+#### 4b. II violations
+
+In `synthesisReportContent`, read the targeted loop's `Issue Type` / `Violation Type`. In `synthesisLogContent`, read its II-violation warnings (e.g. `HLS 200-448`, `HLS 200-880`): they name the array, its RAM core and the conflicting operations.
 Does the remaining violation match your hypothesis about what is limiting II?
-If the violation is different from what you expected, note it — the tool is telling you
-the actual bottleneck.
+If it is different from what you expected, note it — the tool is telling you the actual bottleneck. If the cause is not clear, the `hls-ii-diagnose` skill classifies it.
 
 #### 4c. Inferred directives
-Read `$TOP_FUNCTION/hls/syn/inferred_directives.ini`. Did HLS auto-apply any directive that interacts
-with your change (e.g. auto-partition, auto-flatten, auto-pipeline)?
+
+Find and read the inferred directives file:
+
+```bash
+find [component] -name "inferred_directives.ini" 2>/dev/null
+```
+
+Did HLS auto-apply any directive that interacts with your change (e.g. auto-partition, auto-flatten, auto-pipeline)?
 
 #### 4d. Warnings in the synthesis log
-```bash
-grep -i "warning\|violation" $TOP_FUNCTION/hls/syn/report/$TOP_FUNCTION_csynth.rpt | head -40
-```
-
-#### 4e. IR inspection (when verifying compiler behavior)
-When you want to confirm the compiler actually applied the transformation you intended
-(e.g. that an array was partitioned, or a loop was unrolled in the IR):
 
 ```bash
-VITIS_BASE=$(dirname $(dirname $(which vitis-run)))
-export LD_LIBRARY_PATH="$VITIS_BASE/lib/lnx64.o:$VITIS_BASE/lnx64/lib/lnx64.o${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-"$VITIS_BASE/lnx64/tools/clang-3.9-csynth/bin/llvm-dis" $TOP_FUNCTION/hls/.autopilot/db/a.g.bc -o - 2>/dev/null | grep -A30 "<pattern of interest>"
+echo "$synthesisLogContent" | grep -i "warning\|violation" | head -40
 ```
 
-Things to look for:
-- **After `ARRAY_PARTITION`**: multiple GEP chains or multiple `alloca`s for the partitioned array.
-- **After `UNROLL factor=N`**: N repetitions of the loop body in the IR.
-- **After `LOOP_FLATTEN`**: single induction variable instead of nested loop counters.
-
-#### 4f. Log the QoR
-```bash
-python3 .claude/skills/synth/scripts/qor_log.py --label "[technique-applied]" --csv qor_history.csv
-```
+Check in particular for warnings that your pragma was ignored or could not be applied: then the change was not applied, and the reports show the unmodified schedule.
 
 ### 5. Assess vs. hypothesis
 
@@ -118,24 +103,20 @@ This assessment determines the next step.
 
 | csynth result | Action |
 |---|---|
-| Latency improved ≥ 10% OR II reduced on dominant loop | Run `run cosim` |
-| Latency unchanged, but hypothesis confirmed (e.g. "acknowledge II" change) | Commit; move to next idea |
-| Latency got worse | Investigate. Do not immediately revert — understand why first. Then decide. |
-| csim FAIL | Fix or revert. |
+| Latency improved ≥ 10% OR II reduced on dominant loop | Run cosim (if the estimated clock now exceeds the target by a wide margin, only impl tells whether the gain is real; expect a long impl run) |
+| Latency unchanged, but hypothesis confirmed (e.g. "acknowledge II" change) | Report it; move to next idea |
+| Latency got worse | Investigate why, then report it (do not revert) |
+| csim FAIL | Fix (if trivial) or report it |
 
 #### If running cosim:
-```bash
-vitis-run --mode hls --config $CONFIG --work_dir $TOP_FUNCTION --cosim
-```
-Read `$TOP_FUNCTION/hls/sim/report/$TOP_FUNCTION_cosim.rpt`. Compare cosim cycles to csynth estimate.
-Note any discrepancy (cosim includes stall cycles; csynth does not).
+
+Run cosim with the `hls-run-flow` skill (`run cosim`), then get the cosim cycles from `coSimulationReportContent` with the `hls-cosim-report` skill.
+Compare cosim cycles to the csynth estimate and note any discrepancy: csynth is a static estimate; cosim measures the test data and can be higher (e.g. stalls) or lower.
 
 #### If running impl:
-```bash
-vitis-run --mode hls --config $CONFIG --work_dir $TOP_FUNCTION --impl
-```
-Read `$TOP_FUNCTION/hls/reports/hls_impl_pnr.rpt` for the post-route clock period.
-Compute: `true latency = cosim_cycles × period_ns`.
+
+Only when cosim confirms the improvement. Run impl with the `hls-run-flow` skill (`run impl`), then get the post-route clock period from the `Post-Route` row of `implementationReportContent` with the `hls-impl-report` skill.
+Compute: `true latency = cosim_cycles × period_ns` (in ns).
 
 ### 7. Report back
 
@@ -143,7 +124,8 @@ Provide a concise summary:
 
 ```
 Technique applied: [exact pragma or code change]
-File changed: src/*.cpp lines [N-M]
+File changed: [source file] lines [N-M]
+Change as a diff or snippet: [unless it is a one-line pragma]
 
 Hypothesis: [what you expected]
 Confirmed: [yes/no/partial]
@@ -153,18 +135,17 @@ csynth result:
   Latency: [baseline] → [new] cycles (csynth estimate)
   II (targeted loop): [baseline] → [new]
   II (other loops): [any unexpected changes]
-  Resources: LUT [A]→[A'], FF [B]→[B'], DSP [C]→[C'], BRAM [D]→[D']
-  Timing: [estimated] ns (target: [X] ns)
-  Violations: [list any new or resolved violations]
+  Resources: LUT [A]→[A'], FF [B]→[B'], DSP [C]→[C'], BRAM [D]→[D'], URAM [E]→[E']
+  Estimated clock (csynth): [estimated] ns (target: [X] ns)
+  Violations: [list any new or resolved II violations]
   Inferred directives: [any surprises?]
-  IR observation: [what you saw in a.g.bc, if inspected]
 
 cosim result (if run):
   Latency: [X'] cycles (vs csynth estimate [Y'] — delta: [Z%])
 
 impl result (if run):
   Post-route clock: [Y'] ns
-  True latency: [Z'] ms (vs baseline [Z] ms)
+  True latency: [Z'] ns (vs baseline [Z] ns)
 
 Recommendation: [keep / revert / investigate further]
 ```

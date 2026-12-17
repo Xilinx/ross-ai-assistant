@@ -1,0 +1,11 @@
+$ pdi_dbg_util decode -c plm -a versal 0x032B0000
+PLM Major Error: 0x032B
+--------------------------------------------------
+Name: XLOADER_ERR_DEFERRED_CDO_PROCESS
+Description: Error if the expected value is not same as actual value for the
+address polled using mask_poll CDO cmd, but the CDO command is configured to
+defer it till the whole CDO processing is complete.
+
+PLM Minor Error: 0x0000
+--------------------------------------------------
+Name: XST_SUCCESS

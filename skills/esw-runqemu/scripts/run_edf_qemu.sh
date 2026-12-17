@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-command -v runqemu >/dev/null || { echo "ERROR: runqemu is not on PATH; source the EDF initializer or EDF SDK environment" >&2; exit 3; }
+command -v runqemu >/dev/null || { echo "ERROR: runqemu is not on PATH; source the Yocto build or SDK environment" >&2; exit 3; }
 [[ -f "$qemuboot" ]] || { echo "ERROR: qemuboot file not found: $qemuboot" >&2; exit 4; }
 [[ -f "$rootfs" ]] || { echo "ERROR: rootfs not found: $rootfs" >&2; exit 4; }
 
@@ -48,8 +48,8 @@ rootfs_dir=$(cd "$(dirname "$rootfs")" && pwd -P)
 rootfs="$rootfs_dir/$(basename "$rootfs")"
 case "$rootfs" in
   *.wic.xz|*.xz) echo "ERROR: decompress the rootfs before runqemu: $rootfs" >&2; exit 4 ;;
-  *.wic|*.wic.qemu-sd) ;;
-  *) echo "WARNING: rootfs is not a .wic or .wic.qemu-sd image: $rootfs" >&2 ;;
+  *.wic|*.wic.qemu-sd|*.wic.ufs) ;;
+  *) echo "WARNING: rootfs is not a .wic, .wic.qemu-sd, or .wic.ufs image: $rootfs" >&2 ;;
 esac
 
 conf_dir=$(dirname "$qemuboot")
@@ -61,6 +61,14 @@ system_name=$(conf_value qb_system_name)
 kernel=$(conf_value qb_default_kernel)
 dtb=$(conf_value qb_dtb)
 default_fstype=$(conf_value qb_default_fstype)
+boot_options=$(conf_value qb_opt_append)
+zynqmp_qspi=false
+# K24 uses QSPI firmware even though its rootfs is attached as an SD disk.
+if [[ "$boot_options" =~ [[:space:]]?-boot[[:space:]]+arch=zynqmp([[:space:]]|$) &&
+      "$boot_options" =~ [[:space:]]?-boot[[:space:]]+mode=2([[:space:]]|$) &&
+      "$boot_options" == *',if=mtd,'* ]]; then
+  zynqmp_qspi=true
+fi
 
 [[ -n "$machine" ]] || { echo "ERROR: qemuboot file has no machine entry" >&2; exit 4; }
 [[ -n "$system_name" ]] || { echo "ERROR: qemuboot file has no qb_system_name" >&2; exit 4; }
@@ -79,7 +87,7 @@ while IFS= read -r item; do
   }
 done < <(grep -oE '@DEPLOY_DIR_IMAGE@/[A-Za-z0-9_./+-]+' "$qemuboot" | sort -u)
 
-if [[ "$default_fstype" == "wic.qemu-sd" ]]; then
+if [[ "$default_fstype" == "wic.qemu-sd" && "$zynqmp_qspi" == false ]]; then
   # SDK shells need no BUILDDIR. Discover build-shell mtools from the
   # evaluated component directory rather than assuming TMPDIR.
   if ! command -v mdir >/dev/null; then
@@ -98,10 +106,22 @@ if [[ "$default_fstype" == "wic.qemu-sd" ]]; then
     PATH="$(dirname "$mdir_path"):$PATH"
     export PATH
   fi
-  command -v wic >/dev/null || {
-    echo "ERROR: wic is unavailable; source the EDF SDK or Yocto environment providing wic" >&2
-    exit 3
-  }
+  if ! command -v wic >/dev/null; then
+    wic_sysroot=""
+    if command -v bitbake >/dev/null; then
+      wic_sysroot=$(cd "${BUILDDIR:-.}" && MACHINE="$machine" bitbake -e qemu-helper-native |
+        sed -n 's/^RECIPE_SYSROOT_NATIVE="\(.*\)"$/\1/p') || wic_sysroot=""
+    fi
+    if [[ -z "$wic_sysroot" || ! -f "$wic_sysroot/usr/bin/wic" || ! -x "$wic_sysroot/usr/bin/wic" ]]; then
+      echo "ERROR: wic is unavailable on PATH and could not be found in qemu-helper-native's native sysroot" >&2
+      echo '       In the matching Yocto build shell, build qemu-helper-native and check RECIPE_SYSROOT_NATIVE with bitbake -e qemu-helper-native. Add its usr/bin to PATH, or use an SDK that provides wic.' >&2
+      exit 3
+    fi
+    export PATH="$wic_sysroot/usr/bin:$PATH"
+  fi
+fi
+
+if [[ "$default_fstype" == "wic.qemu-sd" ]]; then
   [[ "$rootfs" == *.wic.qemu-sd ]] || {
     echo "ERROR: qemuboot requires wic.qemu-sd; pass the raw WIC through a *.wic.qemu-sd name" >&2
     exit 4

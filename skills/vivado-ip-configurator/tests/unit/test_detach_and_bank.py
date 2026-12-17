@@ -77,6 +77,41 @@ class DetachRecoveryTests(unittest.TestCase):
             asyncio.run(session(up, self.tmp).native('[slow_proc]'))
 
 
+class ExitedUpstream:
+    """vivado_execute reports that Vivado exited, the way vivado-mcp-server does (output empty)."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def call_tool(self, name, arguments):
+        self.calls.append((name, arguments))
+        return reply({'error': "Vivado exited while the command was running: 'set __ipcfg_request_seq 1' "
+                               'did not complete (the proxy saw Vivado exit). The session has ended',
+                      'error_type': 'VIVADO_EXITED', 'exit_code': 1,
+                      'recovery_hint': 'start a new session to run it again'}, error=True)
+
+
+class VivadoExitedTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=os.environ.get('TMPDIR'))
+
+    def test_a_vivado_exit_is_named_and_ends_the_session(self):
+        up = ExitedUpstream()
+        s = session(up, self.tmp)
+        with self.assertRaisesRegex(ValueError, r'^SESSION_ENDED: .*Call vivado_start.*Vivado exited while'):
+            asyncio.run(s.native('[lite::live_parameters x]'))
+        with self.assertRaisesRegex(ValueError, '^SESSION_ENDED'):
+            asyncio.run(s.native('[lite::status]'))
+        self.assertEqual(len(up.calls), 1)        # the dead session is not asked again
+
+    def test_another_failure_with_no_output_carries_the_server_error(self):
+        class Failing:
+            async def call_tool(self, name, arguments):
+                return reply({'error': 'invalid command name "lite::nope"', 'exit_code': 1}, error=True)
+        with self.assertRaisesRegex(ValueError, r'^NATIVE_ERROR: invalid command name "lite::nope"; evidence='):
+            asyncio.run(session(Failing(), self.tmp).native('[lite::nope]'))
+
+
 class BankMissingRefusalTests(unittest.TestCase):
     def test_received_clock_quantities_are_still_refused(self):
         for row in [dict(key='CONFIG.REF_CLK_FREQ', value_src='DEFAULT'),

@@ -14,10 +14,11 @@
 #   --custom-dts <path>  Additional custom/overlay DTSI; emitted as -user_dts
 #   --zephyr-dts <dtsi>  Local or repository Zephyr DTSI; -user_zephyr_dts
 #   --rm-xsa <path>      Reconfigurable-module XSA for DFX (repeatable); -rm_xsa
-#   --domain pmc         Restrict generation to the PMC domain; emitted as -domain
+#   --domain pmc         Restrict generation to the PMC domain (Versal XSAs only); emitted as -domain
 #   --list-boards        List available board DTS names from the SDT repo and exit
 #   --outdir <path>      Output directory (default: $SDTGEN_OUTDIR, else ./sdt_output)
 #   --debug              Enable debug and trace output
+#   -- <native args>    Pass additional set_dt_param arguments to SDTGen
 #   --validate-only      Only validate existing SDT output (no sdtgen needed)
 #   --env-check          Only check environment readiness
 #   --clean              Clean output dir before generation
@@ -52,7 +53,9 @@ BOARD_DTSI=""            # BOARD_DTS normalised once to a .dtsi filename
 CUSTOM_DTSI=""
 ZEPHYR_DTSI=""
 DOMAIN=""
+ZOCL_DOMAIN_YAML=""
 RM_XSA=()
+NATIVE_ARGS=()
 SDT_OUTDIR="${SDTGEN_OUTDIR:-./sdt_output}"
 DEBUG_MODE=0
 VALIDATE_ONLY=0
@@ -71,6 +74,7 @@ log_error() { echo -e "${RED}[FAIL]${NC} $*"; }
 
 # --- Parse arguments ---
 parse_args() {
+    local arg i zocl_value native_zocl=0
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --board-dts)    BOARD_DTS="$2"; shift 2 ;;
@@ -84,11 +88,44 @@ parse_args() {
             --env-check)    ENV_CHECK_ONLY=1; shift ;;
             --list-boards)  LIST_BOARDS=1; shift ;;
             --clean)        CLEAN_FIRST=1; shift ;;
+            --)             shift; NATIVE_ARGS=("$@"); break ;;
             -h|--help)      show_help; exit 0 ;;
             -*)             log_error "Unknown option: $1"; show_help; exit 1 ;;
             *)              XSA_PATH="$1"; shift ;;
         esac
     done
+
+    for i in "${!NATIVE_ARGS[@]}"; do
+        arg="${NATIVE_ARGS[i]}"
+        case "$arg" in
+            -xsa|-dir)
+                log_error "$arg is managed by the wrapper; use the XSA positional argument or --outdir"
+                exit 1 ;;
+            -help|-list_boards)
+                log_error "$arg is a query; invoke SDTGen directly or use the wrapper's --list-boards"
+                exit 1 ;;
+            -zocl)
+                if [[ "$native_zocl" == 1 ]]; then
+                    log_error "Specify native -zocl only once"
+                    exit 1
+                fi
+                native_zocl=1
+                zocl_value="${NATIVE_ARGS[i+1]:-}"
+                if [[ -z "$zocl_value" || "$zocl_value" == -* ]]; then
+                    log_error "Native -zocl requires a value"
+                    exit 1
+                fi
+                normalize_native_zocl "$zocl_value" "$((i + 1))" ;;
+        esac
+    done
+
+    if [[ -n "$ZOCL_DOMAIN_YAML" ]]; then
+        check_no_whitespace "ZOCL domain YAML" "$ZOCL_DOMAIN_YAML" || exit 1
+        if [[ ! -f "$ZOCL_DOMAIN_YAML" ]]; then
+            log_error "ZOCL domain YAML not found: $ZOCL_DOMAIN_YAML"
+            exit 1
+        fi
+    fi
 
     if [ -n "$DOMAIN" ] && [ "$DOMAIN" != pmc ]; then
         log_error "Invalid domain: $DOMAIN; only pmc is supported"
@@ -116,6 +153,22 @@ parse_args() {
             *.dtsi|*.dtso) BOARD_DTSI="${BOARD_DTS}" ;;
             *)             BOARD_DTSI="${BOARD_DTS}.dtsi" ;;
         esac
+    fi
+}
+
+# SDTGen reads native ZOCL parameters as a Tcl list. Use Tcl to extract
+# the domain file without changing the meaning of quoted values or other keys.
+normalize_native_zocl() {
+    local params="$1" index="$2" result
+    [[ "$params" != enable && "$params" != disable ]] || return 0
+    if ! command -v tclsh >/dev/null; then
+        log_error "tclsh is required to validate native structured -zocl options"
+        return 1
+    fi
+    result=$(ESW_SDTGEN_INSPECT_ZOCL="$params" tclsh "$SCRIPT_DIR/gen_sdt.tcl") || return 1
+    if [[ -n "$result" ]]; then
+        ZOCL_DOMAIN_YAML="${result%%$'\n'*}"
+        NATIVE_ARGS[index]="${result#*$'\n'}"
     fi
 }
 
@@ -197,8 +250,8 @@ check_environment() {
         log_info "  Fix: source <Vitis_install>/settings64.sh"
         log_info "   OR: export XILINX_VITIS=<install_root>/Vitis"
         log_info "  Ask the user which install to use — do NOT guess an install"
-        log_info "  root, and do not assume a shared//proj build is the intended"
-        log_info "  toolchain. See references/troubleshooting.md."
+        log_info "  root, and do not assume a readable path or a shared build area"
+        log_info "  is the intended toolchain. See references/troubleshooting.md."
         status=1
     fi
 
@@ -340,6 +393,32 @@ generate_sdt() {
         rm -rf "${SDT_OUTDIR}"
     fi
 
+    local run_dir="$PWD"
+    # Keep caller-relative lookup in normal runs. Resolve file inputs before
+    # switching directories when the caller cannot host SDTGen's .Xil workspace.
+    if [[ ! -w . || ( -e .Xil && ( ! -d .Xil || ! -w .Xil ) ) ]]; then
+        local path_var i
+        for path_var in XSA_PATH SDT_OUTDIR CUSTOM_DTSI ZEPHYR_DTSI ZOCL_DOMAIN_YAML CUSTOM_SDT_REPO; do
+            local path_value="${!path_var-}"
+            [[ -n "$path_value" && "$path_value" != /* ]] || continue
+            if [[ "$path_var" == ZEPHYR_DTSI && "$path_value" != */* && ! -f "$path_value" ]]; then
+                continue  # A repository board filename, resolved by SDTGen.
+            fi
+            printf -v "$path_var" '%s/%s' "$PWD" "$path_value"
+        done
+        if [[ -n "$BOARD_DTSI" && "$BOARD_DTSI" != /* && -f "$BOARD_DTSI" ]]; then
+            BOARD_DTSI="$PWD/$BOARD_DTSI"
+        fi
+        for i in "${!RM_XSA[@]}"; do
+            [[ "${RM_XSA[i]}" == /* ]] || RM_XSA[i]="$PWD/${RM_XSA[i]}"
+        done
+        preflight_paths
+        if ! run_dir=$(mktemp -d); then
+            log_error "Cannot create a writable working directory for SDTGen's .Xil workspace"
+            exit 1
+        fi
+    fi
+
     # Preserve argument boundaries.
     local -a cmd=( "${SDTGEN_BIN}" -xsa "${XSA_PATH}" -dir "${SDT_OUTDIR}" )
 
@@ -391,7 +470,9 @@ generate_sdt() {
         cmd+=( -debug enable -trace enable )
     fi
 
-    log_info "Executing: $(printf '%q ' "${cmd[@]}")"
+    cmd+=( "${NATIVE_ARGS[@]}" )
+
+    log_info "SDTGen parameters: $(printf '%q ' "${cmd[@]:1}")"
 
     # The output dir may not exist yet, so log alongside it during the run and
     # copy the log inside afterwards, so it ships with the handoff artefact.
@@ -402,7 +483,19 @@ generate_sdt() {
     start_time=$(date +%s)
     local rc=0
 
-    "${cmd[@]}" 2>&1 | tee "${LOG_FILE}" || rc=$?
+    (
+        cd "$run_dir" || exit 1
+        # A NUL-delimited file keeps each shell argument intact, including
+        # quoted native values. The driver reads data and never evaluates it.
+        local args_file
+        args_file=$(mktemp) || exit 1
+        trap 'rm -f -- "$args_file"' EXIT
+        printf '%s\0' "${cmd[@]:1}" > "$args_file" || exit 1
+        ESW_SDTGEN_ARGS_FILE="$args_file" "$SDTGEN_BIN" "$SCRIPT_DIR/gen_sdt.tcl"
+    ) 2>&1 | tee "${LOG_FILE}" || rc=$?
+    if [[ "$run_dir" != "$PWD" ]]; then
+        rm -rf -- "$run_dir"
+    fi
 
     local duration=$(( $(date +%s) - start_time ))
 
@@ -447,7 +540,11 @@ validate_output() {
     fi
 
     local rc=0
-    bash "${validator}" "${SDT_OUTDIR}" || rc=$?
+    local -a validation_args=( "${SDT_OUTDIR}" )
+    if [[ -n "$ZOCL_DOMAIN_YAML" ]]; then
+        validation_args+=( --vitis-zocl "$ZOCL_DOMAIN_YAML" )
+    fi
+    bash "${validator}" "${validation_args[@]}" || rc=$?
 
     # Board DTSI presence is a wrapper-level concern: validate_sdt.sh is board
     # agnostic and cannot know which board DTS was requested.
@@ -472,7 +569,11 @@ validate_output() {
             exit 1
             ;;
     esac
-    log_info "Next step: gen-machine-conf parse-sdt --hw-description ${SDT_OUTDIR}"
+    local -a handoff=( gen-machine-conf --hw-description "$SDT_OUTDIR" parse-sdt )
+    if [[ -n "$ZOCL_DOMAIN_YAML" ]]; then
+        handoff+=( --domain-file "$ZOCL_DOMAIN_YAML" )
+    fi
+    log_info "Next step: $(printf '%q ' "${handoff[@]}")"
 }
 
 # =============================================================================
@@ -494,6 +595,9 @@ diagnose_failure() {
     elif grep -qE "(board_dts|user_dts|board file).*not found|could neither be located" "${log_file}"; then
         log_error "Diagnosis: Specified board/user DTS was not found in the SDT repo"
         log_info "  Fix: Check the --board-dts name (run --list-boards) or the --custom-dts path"
+    elif grep -qiE '(error|denied|cannot|could not).*\.Xil|\.Xil.*(error|denied|cannot|could not)' "${log_file}"; then
+        log_error "Diagnosis: SDTGen could not create or write its .Xil workspace"
+        log_info "  Run from a writable working directory with a writable .Xil location"
     elif grep -qi "permission denied" "${log_file}"; then
         log_error "Diagnosis: Cannot write to output directory"
         log_info "  Fix: Check permissions on ${SDT_OUTDIR} or use --outdir <writable_path>"
@@ -565,7 +669,6 @@ main() {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     log_ok "SDTGen Agent completed successfully"
     log_info "Output: ${SDT_OUTDIR}"
-    log_info "Next:   gen-machine-conf parse-sdt --hw-description ${SDT_OUTDIR} ..."
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 }
 

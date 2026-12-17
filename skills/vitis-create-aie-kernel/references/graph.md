@@ -117,9 +117,13 @@ public:
 
 ## Define Graph Port Dimensions
 
-* All kernel ports using buffers require the graph to define the sizes of those buffers in terms of # of samples.
+* A kernel buffer port with no size in the `run()` signature (no `extents<N>`, or `extents<inherited_extent>`) requires the graph to
+  define its size in # of samples with `dimensions()`. Without it the compile fails with `[aiecompiler 77-6317]`. A port declared
+  as `output_buffer<int32, extents<16>>` needs no `dimensions()`.
 * Kernel stream ports do not require graph port dimensions.
-* Kernel buffer port sizes have been defined previously in `KERNEL.hpp` using `static constexpr unsigned NSAMP_<portname>` identifiers.
+* Kernel buffer port sizes have been defined previously in `KERNEL.hpp` using `static constexpr unsigned NSAMP_<PORTNAME>`
+  identifiers. The port name is upper case (`sig_o_0` becomes `NSAMP_SIG_O_0`). Any other case does not compile
+  (`no member named 'NSAMP_sig_o_0' in 'KERNEL'`).
 
 Example: Assume the following kernel run signature in `KERNEL.hpp`:
 ```
@@ -171,6 +175,8 @@ public:
 * Name each vector exactly as the corresponding parameter of the kernel constructor, including letter case (ie. `TAPS_i`, not `TAPS` or `TAPS_I`).
 * Pass the vectors to `kernel::create_object` in the same order as the kernel constructor parameters.
 * Initialize each private member as part of the graph constructor using the LUT size defined in `KERNEL.hpp`.
+* Fill every vector with its values **before** calling `kernel::create_object`. Values written after the call are not seen by the
+  kernel: it runs with all-zero LUTs, the compile and the wiring still succeed, and the output is silently wrong (checked in x86sim).
 
 Example: Assume the kernel has two LUTs defined in the kernel constructor `KERNEL.cpp`:
 ```
@@ -205,6 +211,10 @@ public:
   output_port sig_o_1;
   KERNEL_graph( void ) : COEFF_i(KERNEL::COEFF_SIZE), TAPS_i(KERNEL::TAPS_SIZE)
   {
+    // 1. Fill the LUTs first.
+    for (unsigned i = 0; i < KERNEL::COEFF_SIZE; i++) COEFF_i[i] = /* value */ 0;
+    for (unsigned i = 0; i < KERNEL::TAPS_SIZE;  i++) TAPS_i[i]  = /* value */ 0.0f;
+    // 2. Then create the kernel object.
     kk = kernel::create_object<KERNEL>(TAPS_i, COEFF_i);
     ...
   }

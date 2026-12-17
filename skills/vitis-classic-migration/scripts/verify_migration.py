@@ -10,7 +10,8 @@ Checks (each row PASS/FAIL):
   - every Classic BSP library is present, and every user-set BSP parameter has the same value
   - every mapped Classic app build setting has the same value in <app>/src/UserConfig.cmake
   - every Classic app source file exists in Unified and is byte-identical (no data loss)
-  - every Classic BSP source edit is present in the Unified BSP sources (with --classic-embeddedsw)
+  - every Classic BSP source edit is present in the Unified BSP sources (--classic-embeddedsw is required when the
+    workspace has BSP sources: without it nothing is checked and the run is refused)
 Not checked: system projects, Linux and boot (FSBL/PMUFW/PLM) domains, and library projects. Expected app settings and
 BSP parameter names come from classic2unified.py's own mapping, so a mapping error there is not caught here.
 Writes <unified_ws>/verification_report.md. Exit 0 when nothing FAILs. Run after migrate.py --build.
@@ -277,7 +278,7 @@ class Verifier:
         report = ["# Migration verification report", "",
                   f"Classic: `{self.cws}`  ", f"Unified: `{self.uws}`", "",
                   f"**Result: {'PASS' if not fails else 'FAIL'}** - {npass} passed, {len(fails)} failed, {len(warns)} warnings, {len(skips)} skipped"
-                  + ("" if self.esw else " (BSP source edits not checked: no --classic-embeddedsw)"), "",
+                  + ("" if self.esw else " (BSP source edits not checked: the workspace has no BSP sources)"), "",
                   "Not covered by this check: system projects, Linux and boot domains, library projects. Expected values "
                   "come from the generator's own mapping (classic2unified.py).", "",
                   "| Status | Area | Item | Detail |", "|---|---|---|---|"]
@@ -301,10 +302,18 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     cws = os.path.abspath(a.classic_ws)
     esw = os.path.abspath(a.classic_embeddedsw) if a.classic_embeddedsw else None
+    if not os.path.isdir(cws):
+        print(f"ERROR: {cws} is not a folder. Nothing was checked. Pass the Classic workspace folder")
+        return 2
+    libsrcs = [l for d in os.listdir(cws) if os.path.isfile(os.path.join(cws, d, "platform.spr"))
+               for l in bsp_edits.classic_libsrc_dirs(os.path.join(cws, d))]
+    release, _ = bsp_edits.classic_release(cws, libsrcs)
+    if libsrcs and not esw:
+        print("ERROR: the workspace has BSP sources; rerun with --classic-embeddedsw <dir> with the embeddedsw of its "
+              f"Classic release ({release or 'unknown'}) so user edits to them are checked: the data/embeddedsw of the "
+              "Classic install that created the workspace")
+        return 2
     if esw:
-        libsrcs = [l for d in os.listdir(cws) if os.path.isfile(os.path.join(cws, d, "platform.spr"))
-                   for l in bsp_edits.classic_libsrc_dirs(os.path.join(cws, d))]
-        release, _ = bsp_edits.classic_release(cws, libsrcs)
         ref = bsp_edits.reference_release(esw)
         if libsrcs and ref != release:
             print(f"ERROR: --classic-embeddedsw {esw} " + (

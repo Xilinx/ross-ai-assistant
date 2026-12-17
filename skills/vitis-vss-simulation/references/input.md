@@ -5,7 +5,7 @@ description: >
   interactively, and runs the output-folder and WORK_DIR checks right after each is
   answered. Always launched first.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # vitis-vss-simulation — Input Gathering
@@ -90,7 +90,7 @@ Notes:
   name, so the file lands in the directory `simulate.sh` runs from (`SIM_SCRIPTS_DIR`).
 - **The wrapper only exists after STEP 2 (import).** If the user does not know its port names
   yet, offer to stop after STEP 2, so they can read
-  `<COMPILED_OUT_DIRECTORY>/vss_prj/vss_prj.srcs/sources_1/imports/hdl/<VSS_IMPORT>_wrapper.v`,
+  `<COMPILED_OUT_DIRECTORY>/<PRJ_NAME>/<PRJ_NAME>.srcs/sources_1/imports/hdl/<VSS_IMPORT>_wrapper.v`,
   and then continue with their testbench.
 
 ## Captured values (hand off to the rest of the flow)

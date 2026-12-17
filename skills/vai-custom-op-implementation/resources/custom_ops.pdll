@@ -1,0 +1,116 @@
+// Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#once
+
+/// Determines if the op appears directly in the model as a top-level operation,
+/// and is not nested.
+/// Prevents matching ops that are nested within other compiler structures.
+Constraint isTopLevel(op: Op);
+
+/// Succeeds when opName exactly matches an entry in ops-blocklist.
+/// To let a pattern be disabled, guard it before creating or replacing ops:
+///
+///   let opName = "vaiml_local_ops.bevlift_fused_gridsample";
+///   not isBlocklisted(opName);
+///   replace root with createPythonCustomOp(
+///       root, (input), opName, "configs/op.yaml");
+///
+/// Use the same opName for the guard and the custom-op creation rewrite.
+/// A blocked pattern leaves the original IR unmodified available for other matching.
+/// Patterns must explicitly call this constraint to honor ops-blocklist.
+/// It also succeeds for every opName missing from a non-empty ops-allowlist.
+Constraint isBlocklisted(opName: Attr);
+
+/// Attribute type for string attributes.
+Constraint StringAttr(attr: Attr);
+
+/// Deprecated. Use the dedicated functions below to create custom ops
+/// and specify how the op is to be implemented.
+Rewrite createCustomOp(op: Op, inputs: ValueRange, opName: Attr) -> Op;
+/// Create a custom op whose tiling is done by a Python script.
+/// The op YAML must contain a `tiling` entry pointing to the Python script.
+/// That op YAML may also contain data format information.
+Rewrite createPythonCustomOp(op: Op, inputs: ValueRange, opName: StringAttr, pythonOpYaml: StringAttr) -> Op;
+/// Create a custom op whose data movement is implemented by the specified MLIR file.
+Rewrite createExternalMLIRCustomOp(op: Op, inputs: ValueRange, opName: StringAttr, mlirFile: StringAttr) -> Op;
+/// Create a custom op whose data movement is implemented by an ML-ADF header file.
+/// The op YAML must contain a `ml_adf_header` entry pointing to the said ML-ADF header,
+/// and a `kernel_yaml` entry pointing to the kernel YAML file.
+/// Only supported if the ML-ADF C++ flow is explicitly used in the compiler (default: no).
+Rewrite createMlAdfCustomOp(op: Op, inputs: ValueRange, opName: StringAttr, mlAdfOpYaml: StringAttr) -> Op;
+
+/// The same three functions, with the custom op's result types given
+/// explicitly instead of taken from `op`.
+Rewrite createPythonCustomOpWithResultTypes(op: Op, inputs: ValueRange, resultTypes: TypeRange, opName: StringAttr, pythonOpYaml: StringAttr) -> Op;
+Rewrite createExternalMLIRCustomOpWithResultTypes(op: Op, inputs: ValueRange, resultTypes: TypeRange, opName: StringAttr, mlirFile: StringAttr) -> Op;
+Rewrite createMlAdfCustomOpWithResultTypes(op: Op, inputs: ValueRange, resultTypes: TypeRange, opName: StringAttr, mlAdfOpYaml: StringAttr) -> Op;
+
+/// Set the attribute `attrName` of `op` to `attrValue`, overwriting any
+/// existing attribute of that name.
+/// Typically used on the op returned by one of the functions above, to add
+/// attributes to the created custom op.
+Rewrite setAttribute(op: Op, attrName: StringAttr, attrValue: Attr);
+
+/// Remove the attribute of `op` designated by `path`. Does nothing if that
+/// attribute does not exist.
+/// A plain name designates a top-level attribute. Nested entries are reached
+/// with `/`-separated dictionary keys and `#<index>` array indices, e.g.
+/// "operands/#1/port".
+/// Typically used on the op returned by one of the functions above, to remove
+/// attributes it inherited from the matched op.
+Rewrite removeAttrUsingPath(op: Op, path: StringAttr);
+
+//===----------------------------------------------------------------------===//
+// Helpers to constrain the match and to build the operands of the custom op.
+//===----------------------------------------------------------------------===//
+
+/// Succeeds if `type` is a ranked tensor type of rank `rank` (an integer
+/// attribute, e.g. `2 : i64`).
+Constraint hasRank(type: Type, rank: Attr);
+
+/// Succeeds if the attributes `lhs` and `rhs` are identical. Integer
+/// attributes must also have the same type: `4 : i64` differs from `4 : i32`.
+Constraint isEqual(lhs: Attr, rhs: Attr);
+
+/// Succeeds if `val` is produced by an op that can be constant-folded, i.e.
+/// it is computed from constants only. Fails on block arguments (e.g. graph
+/// inputs). Use it to require that an operand packed in the pattern folds
+/// into a constant, so that no op is added to the compiled graph.
+Constraint isConstantFoldable(val: Value);
+
+/// Returns the size of dimension `firstElementId` (an integer attribute) of the
+/// ranked tensor type `type`, as an `i64` attribute. A negative index counts
+/// from the last dimension. Fails if `type` is not ranked or the index is out
+/// of range.
+Rewrite getElementFromTensorTypeShape(firstElementId: Attr, type: Type) -> Attr;
+Constraint getElementFromTensorTypeShapeConstraint(firstElementId: Attr, type: Type) -> Attr;
+
+/// Returns the number of elements of the statically shaped type `shapeType`
+/// (the product of its dimensions), as an `i64` attribute. Fails if the shape
+/// is not static.
+Rewrite shapeProduct(shapeType: Type) -> Attr;
+Constraint shapeProductConstraint(shapeType: Type) -> Attr;
+
+/// Returns the element type of the tensor type `tensorType`, e.g. `bf16` for
+/// `tensor<4x8xbf16>`.
+Rewrite getDTypeFromTensor(tensorType: Type) -> Type;
+Constraint getDTypeFromTensorConstraint(tensorType: Type) -> Type;
+
+/// Returns the ranked tensor type with shape `dimensions` (an array of integer
+/// attributes, e.g. `[N, K]`) and element type `dtype`.
+/// Every op created in a rewrite needs an explicit result type: build it with
+/// this function.
+Rewrite getTensorTypeFromArray(dimensions: Attr, dtype: Type) -> Type;
+Constraint getTensorTypeFromArrayConstraint(dimensions: Attr, dtype: Type) -> Type;
+
+/// Creates an `onnx.Constant` holding the 1-D `i64` tensor of the integer
+/// array `array` (e.g. `[N, K]`), located at `srcOp`. Typically used for the
+/// shape operand of `onnx.Reshape` or the pads of `onnx.Pad`.
+Rewrite createOnnxI64ConstantFromArrayAttr(array: Attr, srcOp: Op) -> Value;
+
+/// Returns `numerator / divisor` rounded up, as an integer attribute of the
+/// type of `numerator`. Both arguments are integer attributes; `divisor` must
+/// not be zero.
+Rewrite divCeil(numerator: Attr, divisor: Attr) -> Attr;
+Constraint divCeilConstraint(numerator: Attr, divisor: Attr) -> Attr;

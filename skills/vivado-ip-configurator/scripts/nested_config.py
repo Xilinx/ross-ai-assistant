@@ -5,7 +5,7 @@
 import re
 from pathlib import Path
 
-from structured_config import dict_tcl
+from structured_config import dict_tcl, inner_fields, split_tcl
 
 
 def load_schema(path, run_root):
@@ -36,7 +36,7 @@ def load_schema(path, run_root):
                        label=subkey.replace('_', ' '), help='', help_source='unavailable',
                        range='RANGE_NONE', range_scope='unavailable', schema_evidence=str(path))
             if item.get('shape') == 'dictionary':
-                row.update(shape='dictionary', type='dictionary', fields=list(dict_tcl(item['default'])))
+                row.update(shape='dictionary', type='dictionary', fields=inner_fields(item['default']))
             rows.append(row)
     return rows
 
@@ -74,8 +74,7 @@ def word_alias(word):
     return (sorted(terms(word)) or [word])[0] if len(terms(word)) == 1 else word
 
 
-def index_score(name, pairs):
-    """An index names one word ("gen4", "clock 0"); fields without that word are not penalized."""
+def index_parts(name):
     numbered, bare, numbers = [], set(), set()
     for token in name.lower().split('_'):
         match = re.fullmatch(r'([a-z]+)([0-9]+)', token)
@@ -84,24 +83,81 @@ def index_score(name, pairs):
             numbers.add(match[2])
         elif token.isalpha():
             bare.add(word_alias(token))
-    related = lambda a, b: len(a) >= 2 and len(b) >= 2 and (a.startswith(b) or b.startswith(a))
+    return numbered, bare, numbers
+
+
+def index_related(a, b):
+    return len(a) >= 2 and len(b) >= 2 and (a.startswith(b) or b.startswith(a))
+
+
+def index_fit(name, words, wanted):
+    """How a field's own name relates to one requested (word, index) pair.
+
+    'same' (the word carries the index), 'other' (it carries another index),
+    'bare_same'/'bare_other'/'bare' (the word is unnumbered; the field's index is
+    or is not the requested one, or it has none), or None when the field lacks the word."""
+    numbered, bare, numbers = index_parts(name)
+    same = {n for w, n in numbered if any(index_related(w, word) for word in words)}
+    if same:
+        return 'same' if same & wanted else 'other'
+    if any(index_related(b, word) for b in bare for word in words):
+        return 'bare' if not numbers else 'bare_same' if numbers & wanted else 'bare_other'
+    return None
+
+
+def index_context(names, pairs):
+    """For each requested pair: does any field name its word, and does any carry its index?
+
+    A request can number an instance in a scheme its source does not use ("PS BSCAN0" where the
+    PS has BSCAN_USER1..4). Then no field realizes that index, and the index must neither hide
+    every field that names the word nor promote unrelated fields that merely carry the number."""
+    context = {}
+    for words, wanted in pairs:
+        fits = [index_fit(name, words, wanted) for name in names]
+        context[words] = (any(fits), any(f in ('same', 'bare_same') for f in fits))
+    return context
+
+
+def index_score(name, pairs, context=None):
+    """An index names one word ("gen4", "clock 0"); fields without that word are not penalized."""
+    numbers = index_parts(name)[2]
     score = 0
     for words, wanted in pairs:
-        same = {n for w, n in numbered if any(related(w, word) for word in words)}
-        if same & wanted:
+        named, realized = (context or {}).get(words, (False, True))
+        fit = index_fit(name, words, wanted)
+        if fit == 'same':
             score += 4
-        elif same:
-            score -= 12
-        elif any(related(b, word) for b in bare for word in words):
-            score -= 6 if numbers and not numbers & wanted else 0
-        elif numbers & wanted and not set(words) & {'gen','generation'}:
+        elif fit in ('other', 'bare_other'):
+            score -= (12 if fit == 'other' else 6) if realized else 0
+        elif fit is None and not named and numbers & wanted and not set(words) & {'gen','generation'}:
             # Physical indices often use abbreviated source names. Keep that
-            # weak fallback, but generation values are not physical indices.
+            # weak fallback, but generation values are not physical indices,
+            # and a word the source spells is not abbreviated elsewhere.
             score += 2
     return score
 
 
 STOPWORDS = {'on', 'at', 'of', 'in', 'to', 'the', 'for', 'and', 'with', 'as', 'by', 'is', 'be', 'an', 'or'}
+
+
+def slot_name(row):
+    """The NAME an inner-dictionary row carries in its live value, lower case, or ''.
+
+    Some containers index channels by slot and say what each slot measures in a NAME
+    field: CIPS SMON_MEAS72 holds {NAME VCCO_502} on xcvp1502 while SMON_MEAS57 holds
+    it on xcvp1052.  A request names the rail, never the slot, and the slot's own name
+    shares no word with the rail, so ranking must read the value.
+    """
+    if row.get('shape') != 'dictionary':
+        return ''
+    try:
+        parts = split_tcl(row.get('current') or row.get('default', ''))
+        pairs = [split_tcl(p) for p in parts]
+        fields = (dict(p for p in pairs if len(p) == 2) if parts and all(len(p) == 2 for p in pairs)
+                  else dict_tcl(row.get('current') or row.get('default', '')))
+    except ValueError:
+        return ''
+    return str(fields.get('NAME', '')).lower()
 
 
 def rank_fields(rows, query, limit=12):
@@ -126,6 +182,7 @@ def rank_fields(rows, query, limit=12):
     # Field names often glue two words into one token ("controller type" -> CONTROLLERTYPE).
     words = [w for w in re.findall(r'[a-z]+', query.lower()) if w not in STOPWORDS]
     compounds = {(a + b, a, b) for a, b in zip(words, words[1:]) if len(a) >= 3 and len(b) >= 3}
+    context = index_context([row['subkey'] for row in rows], pairs)
     found, counts = [], {}
     for row in rows:
         choices = ' '.join(str(c.get('value', '')) + ' ' + str(c.get('label', '')) for c in row.get('choices', []))
@@ -141,6 +198,8 @@ def rank_fields(rows, query, limit=12):
             matches |= {a, b} & wanted
         if glued:
             matches.add('+compound')
+        if slot_name(row) and slot_name(row) in identifiers:
+            matches.add('+slot_name')
         if matches:
             found.append((row, matches))
             for q in matches:
@@ -150,9 +209,12 @@ def rank_fields(rows, query, limit=12):
     ranked = []
     for row, matches in found:
         score = len(matches) + sum(rarity(q) for q in matches) + 3 * ('+compound' in matches)
+        # The requested rail/channel is the slot carrying its NAME: an exact identifier, so it
+        # outranks any field whose own name merely shares a broad word with the request.
+        score += 20 * ('+slot_name' in matches)
         # Preserve explicit interface/parameter identifiers ahead of broad words.
         score += 8 * sum(bool(re.search(r'(?:^|_)' + re.escape(name) + r'(?:_|$)', row['subkey'].lower())) for name in identifiers)
-        score += index_score(row['subkey'], pairs)
+        score += index_score(row['subkey'], pairs, context)
         # In "RESET on PIN_3", RESET is the assignment being configured;
         # the pin identifier is its value, not a substitute for that setting.
         subjects = re.split(r'\b(?:on|at|to|via)\b', query, maxsplit=1, flags=re.I)

@@ -3,7 +3,9 @@
 #
 # Fill in the values, save a copy (e.g. hwemu_inputs.md), and pass its path to the
 # skill. Lines are `KEY = VALUE`; blank lines and `#` comments are ignored.
-# Leave a key blank (or omit it) to be prompted for just that one.
+# Leave a required key blank (or omit it) to be prompted for just that one. The optional keys
+# (AIE_WORK_DIR, EXTRA_FILES) are never prompted for: blank or omitted means their default, as
+# noted on each key.
 # Keys that your FLOW does not use are ignored (see the notes on each key).
 #
 # This skill only RUNS the emulation — the product below must already be built
@@ -41,6 +43,11 @@ HOST_EXE               =
 # executable. No default.
 RUN_SCRIPT             =
 
+# EXTRA_FILES — optional, edf only: other files or directories to copy into the rootfs next to the
+# host, for example the data directory the host reads by relative path (data/). Absolute paths,
+# separated by spaces or commas; for many files give the directory that holds them. Blank = none.
+EXTRA_FILES            =
+
 # YOCTO_ENV — SDK environment-setup script, sourced before `wic cp`. edf, and baremetal on the
 # SD boards (vck190, vek280); not used for baremetal on vek385 / vrk160. Site-specific.
 YOCTO_ENV              =
@@ -60,3 +67,4 @@ CAPTURE_VCD            = no
 # `.target`, which reads `hw`). Optional: leave blank to capture the VCD without it; the
 # run summary then has no AIE compiler summary and no GMIO throughput.
 AIE_WORK_DIR           =
+

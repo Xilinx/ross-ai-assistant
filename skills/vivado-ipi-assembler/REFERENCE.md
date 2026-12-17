@@ -98,7 +98,7 @@ does not mean PASS. `NA`, empty, partial and `*_FAIL` are not interchangeable.
 | `ipiasm::api_inventory {{pattern *}}` | Dict: public proc name to list of argument dicts (`name`, optional `default`) | R; glob-filtered local signatures. Mutation semantics remain in this table, not inferred from names. |
 | `ipiasm::check_wrapper_boundary {rtl_file {wrapper ""}}` | `BOUNDARY:OK ports=N`, `BOUNDARY:NA ...` or `BOUNDARY_FAIL:` with each missing name and suggested renames | R; every named connection of the RTL instance of `<BD>_wrapper` must exist on the wrapper (scalar ports, interface members, or a buffered `X_io`). |
 | `ipiasm::name_port {current wanted}` | `PORT_NAME:OK ...` or `PORT_NAME_FAIL:...` | M; renames one exported scalar or interface port in place. Re-running is safe; refuses when both names exist. |
-| `ipiasm::check_ps_noc_masters {}` | `PS_NOC:OK coherent_ports=N`, `PS_NOC:NA ...` or `PS_NOC_FAIL:` listing each problem | R; connect and final stages. Every PS NoC manager port marked `CONFIG.MY_CATEGORY ps_cci` must connect to one NoC instance with identical CONNECTIONS once any is used (PG450, PG352). Also run inside `final_contract_gate`. |
+| `ipiasm::check_ps_noc_masters {}` | `PS_NOC:OK coherent_ports=N memory={...}`, `PS_NOC:NA ...` or `PS_NOC_FAIL:` listing each problem | R; connect, qos and final stages; required in the connect stage of a plan that creates a processing system and a NoC, where it proves the wiring before qos writes routes. Every PS NoC manager port marked `CONFIG.MY_CATEGORY ps_cci` must connect to one NoC instance once any is used, and each must reach the same memory (PG450, PG352). Each port's routes are followed through `M<n>_INI` links into other NoCs to the memory controllers they end at (`<noc>:MC`, any port of that NoC's controller), so ports striped over different INIs into one controller pass, as in the VEK385 "No PL" CED. An INI that cannot be followed (unconnected, or into a NoC with no routes yet) is compared by name. Other destinations (`M<n>_AXI`, directly or through an INI) may differ by port, since the PL-via-NoC window is not striped (AM011), and are reported as ADVISORY. Also run inside `final_contract_gate`. |
 | `ipiasm::create_port {name dir {type ""} {pin ""} {properties {}}}` | `PORT:OK name=... dir=... [pin=...]` or `PORT_FAIL:...` | M; after the inventory gate. Creates one exactly named scalar top-level port (dir I/O; type clk/rst/intr/data/ce), applies CONFIG properties and optionally connects it to one cell pin. Reuses an existing port with the same direction; refuses a direction mismatch. |
 | `ipiasm::api {{pat ""}}` | Text: numbered build-flow steps with gate tokens and helper names; with a pattern, `ipcfg::help` output for matching `ipiasm::` helpers | R; an index for finding a helper, not the rules — those stay in SKILL.md. |
 | `ipiasm::api_preflight {calls}` | Dict: `status checks failures`; status PASS/FAIL | R; calls are a list of `{procedure argument-list}` pairs. Checks existence and positional/optional/variadic arity; does not execute calls or validate hardware semantics. |
@@ -279,15 +279,34 @@ while a compiler-specific route is unresolved. Delivery therefore requires:
 Classify diagnostics by documented message meaning and current graph evidence.
 Do not preserve a one-design warning allowlist or corrective wiring recipe.
 
-## Hierarchy is out of reach
+## Hierarchies with a static-to-partition NoC INI
 
-`ipiasm::*` has no hierarchy-creation operation and never calls `group_bd_cells`:
-every cell it makes lands in the flat top-level namespace. A design whose
-reference implementation nests cells under hierarchies is therefore not
-reproducible name-for-name, and two cells that share a leaf name in different
-hierarchies (`/video/axi_gpio_0` and `/ctrl/axi_gpio_0`) cannot both exist here.
-Give each one a distinct semantic name instead (standing rule in SKILL § *Cells*)
-and record the flattening as a divergence rather than trying to emulate it.
+Keep the requested blocks separate from the start. In `binding_intent.json`, set
+each nested role's `instance` to `blockA/gpio`, `blockB/bram`, etc. In the plan's
+cells stage, call `ipiasm::create_hier blockA {clk clk rstn rst}` (and `blockB`) before the ordinary
+bound `create_cell` operations. This places IP directly at its final path rather
+than moving live cells and invalidating binding, addressing or configuration evidence.
+Use `connect_net` to drive the **outside** of each hierarchy clock/reset input. Inside
+use `ipiasm::connect_hier_control blockA/clk blockA/noc/aclk0` (likewise for reset).
+
+For each block, use a `call` in the connect stage, for example
+`ipiasm::hier_ini connect static_noc/M00_INI blockA/S_INI blockA/noc/S00_INI`.
+Bind the actual NoC family, port counts and routing first. The helper only joins
+existing NoC endpoints through the hierarchy, never sets INI strategy or QoS.
+Keep the existing subsystem-automation rule for hardened fabric coupling.
+Use `check_window_scope` ops for the required PS spaces, offsets and sizes so the
+compiler also derives its pre-address reachability checks. After assigning addresses and validating the BD,
+call `ipiasm::check_ini_partition` with the same three interface paths followed by
+`segment spaces offset range`, once per target. It rejects an open INI, extra data
+boundary or misplaced window. Report the checked addresses, then validate and run
+the final gate as usual. This is a flat-BD structural check, not DFX qualification;
+BDC conversion, strategy/ownership DRCs, Pblocks and RM implementation belong to
+`vivado-convert-flat-to-dfx` in a copy of the original project.
+
+On the [lite path](SKILL.md#lite-path), `ipiasm::lite_begin` opens the `plan` gate, so call
+`create_hier`, `connect_hier_control` and `hier_ini` directly in the build instead of from plan
+operations. `connect_intf` and `connect_net` also join any other hierarchy boundary pin to a pin
+inside it.
 
 ## Speed rules (in priority order)
 
@@ -359,7 +378,7 @@ and record the flattening as a divergence rather than trying to emulate it.
 `DISCONNECT_REFUSED:<reason>|DISCONNECT_FAIL:<detail>` ·
 `FABRIC:coupled|none` · `MEM:OK|MEM_FAIL` · `QOS:OK|QOS_FAIL|QOS:NA` · `NOC:OK|NOC_FAIL|NOC:NA` ·
 `NOCLEGAL:OK|NOCLEGAL_FAIL|NOCLEGAL:NA` · `AIE:OK|AIE_FAIL|AIE:NA` ·
-`SUCCESS:auto_address` / `ADDR_FAIL` · `NAMED_WINDOWS:placed=N ESCALATE={..}` ·
+`SUCCESS:auto_address` / `ADDR_FAIL` · `NAMED_WINDOWS:OK placed=N` / `NAMED_WINDOWS_FAIL: ... ESCALATE={..}` ·
 `WINDOW_SCOPE:OK required=N present=N extra=0 moved=0` ·
 `VISIBILITY:OK slave=.. allowed=N` / `VISIBILITY_FAIL:extra={..}` ·
 `FINAL_CONTRACT:PASS` / `FINAL_CONTRACT_FAIL` ·
@@ -389,7 +408,7 @@ can take longer than that:
 |---|---|---|
 | `ipiasm::reference_search`, `ipiasm::ced_reference` | 60–70 s, whichever runs first | the first `get_example_designs` in a Vivado process loads the CED catalog (about 60 s, however filtered); later calls take milliseconds |
 | `ipiasm::example_reference` | 60–120 s | generates the IP's example project |
-| `ipiasm::assemble_from_plan` (whole plan) | 20–100 s | `instantiate_ced` alone takes 7–15 s once the catalog is loaded |
+| `ipiasm::assemble_from_plan` (whole plan) | 20–100 s | `instantiate_ced` alone takes 7–15 s once the catalog is loaded, and 80–230 s for the VEK385 No PL CED, which a rehearsal rebuilds from its saved seed in about 80 s, validation included |
 | `ipiasm::deliver` | 25–60 s; 4–5 min on Versal with NoC/AI Engine | output products (about 90 s there) and XSA (about 120 s) |
 
 Each of these, and `scratch_bind`, marks itself running in `<out>/logs/<proc>.running`

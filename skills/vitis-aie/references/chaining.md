@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Inputs & outputs (artifact contract)
 
 What this skill consumes and produces. It does not orchestrate or name other skills — it
-operates on artifacts on disk (or, within an in-console session, on the component by name). The
+operates on artifacts on disk (the component, referenced by name in its workspace). The
 calling agent decides what to run before or after, from these inputs/outputs.
 
 ## This skill's step
@@ -29,5 +29,5 @@ never dead-end.
 
 ## On-disk / by-name handoff
 
-Report the component **by name** (prefer re-fetching by name so it survives a console restart,
+Report the component **by name** (prefer re-fetching by name so it survives a new run,
 not the live object) and, after a build, its `libadf.a` path — so a later step can consume it.

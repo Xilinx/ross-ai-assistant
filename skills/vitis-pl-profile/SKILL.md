@@ -19,7 +19,7 @@ compatibility: >-
 metadata:
   stage: beta
   author: AMD AIG
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 <!--
@@ -53,9 +53,8 @@ Vitis link, verify **`DEBUG_IP_LAYOUT`**, configure **runtime** `xrt.ini`, and
 - User shares an **xclbin**, **Makefile**, **link config**, or **`v++` command**.
 - User shares **PL profiling CSVs** from a run with `Debug.device_trace` enabled.
 
-**Run targets:** **`sw_emu` (`-t sw_emu`) is no longer supported** — new designs
-**cannot** be built targeting software emulation. Target **`hw`** for production profiling;
-**`hw_emu`** only where an existing emulation flow still applies.
+**Run targets:** **`sw_emu` is not supported.** Target **`hw`** for production profiling;
+**`hw_emu`** only for an existing emulation flow.
 
 ## Core concepts
 
@@ -64,8 +63,11 @@ Vitis link, verify **`DEBUG_IP_LAYOUT`**, configure **runtime** `xrt.ini`, and
 1. **Link phase inserts IP** — `--profile.data`, `--profile.exec`, and trace fabric are
    applied during **`v++ --link`**. Monitors appear in **`DEBUG_IP_LAYOUT`**.
 
-2. **Stall needs compile + link** — `--profile.stall` on **both** kernel compile and link;
-   HLS: `syn.rtl.kernel_profile=1` in `hls_config.cfg` (UG1702).
+2. **Stall needs a compile-side and a link-side setting** — `--profile.stall` goes on the
+   link. On the compile side, the classic `v++ -c -k` flow takes `--profile.stall`; the HLS
+   component flow (`v++ -c --mode hls`) takes `syn.rtl.kernel_profile=1` under `[hls]` and
+   rejects `--profile.stall` and any `[profile]` key (UG1702). Without the compile side, the
+   stall trace is empty.
 
 3. **Counters vs trace** — Profile options accept `:counters` or `:all` (default **`all`**).
    **`counters`** = summary counters only; **`all`** = trace + counters (`m_properties & 0x1`).
@@ -77,13 +79,12 @@ Vitis link, verify **`DEBUG_IP_LAYOUT`**, configure **runtime** `xrt.ini`, and
 5. **`profile.trace_memory`** — **hw** only; platform-specific memory name (link fails if wrong).
 
 6. **Config mapping** — `--profile.<option> <value>` → `[profile]` section `<option>=<value>`.
-
    **CU scoping** — the `<cu>` field is the CU's instance name (`connectivity.nk` names, or the
    defaults `<kernel>_1`, `<kernel>_2`, …). If the user names a CU (e.g. "cu2 of kernel k1"), use
    it as written: `--profile.stall k1:cu2` (UG1702's example). Don't swap in a guessed default.
 
 7. **Discouraged** — **`--profile.aie`** → use **`vitis-aie-profile`**; **`--profile.memory`**
-   only for isolated aggregate DDR tests.
+   only for isolated aggregate DDR tests (memory-subsystem platforms only, not Versal base).
 
 Details: `references/profile_options.md`, `references/vpp_workflow.md`.
 
@@ -97,7 +98,7 @@ Details: `references/profile_options.md`, `references/vpp_workflow.md`.
 
 3. **Primary `[Debug]` keys** — `device_trace` (`off`|`fine`|`coarse`|`accel` — **never `all`**),
    `device_counters` (only when `device_trace=off`), `stall_trace`, `pl_deadlock_detection`,
-   `profiling_directory`, `power_profile` (Alveo only).
+   `profiling_directory` (relative folder name), `power_profile` (Alveo only).
 
 4. **`device_trace` vs `device_counters`** — When `device_trace` is `fine`/`coarse`/`accel`,
    **omit** `device_counters=true` — counters flow into **`summary.csv`** automatically.
@@ -135,36 +136,22 @@ interpretation and hand back a specific recipe when any of the following is uncl
 - **Existing build state** — is there already an instrumented xclbin to inspect, or is
   this starting from scratch?
 
-**Even when the user explicitly asks to skip clarification** ("just give me the config",
-"I don't know, just pick something") — **still ask first.** Acknowledge the request in one
-short clause, then ask the specific question(s) that are actually blocking a correct
-answer. A response that gives a full, ready-to-run recipe and merely *notes* the ambiguity
-in a caveat (e.g. "you'll need to supply your platform's real memory name here") is **not**
-a clarifying question and is the wrong shape of answer, even if the recipe itself is
-technically correct. It is fine to sketch the likely default in the same breath (e.g. "a
-reasonable default for all PL kernels/CUs is `--profile.data all:all:all` — but first: is
-this AIE, PL, or host profiling?"), but the message must still end on the open question,
-not on a finished, directly-runnable command block.
+**How to ask** (when any item above is unclear):
 
-**Phrase every clarifying question as an actual interrogative sentence ending in a literal
-`?`** — e.g. "Is this AIE, PL, or host-side profiling?" or "Do you already have a linked
-xclbin, or are we starting from scratch?". Do **not** phrase it as an imperative instead
-("Tell me the platform and I'll fill in the recipe", "Let me know if you need X") — that
-reads as a footnote on a decision you already made, not as a real question the user needs
-to answer before you can proceed. When more than one thing is unclear, lead with the
-**domain** question first (AIE vs PL vs host) — resolve that before scope/build-state,
-since it determines which skill even applies. Once domain/scope/build-state are clear
-(from the user's original message or their answer), proceed with the steps below.
+- Ask even if the user says "just give me the config" or "just pick something": acknowledge in one clause, then ask only the question(s) blocking a correct answer.
+- A ready-to-run recipe that only notes the ambiguity in a caveat is not asking. You may sketch the likely default (e.g. `--profile.data all:all:all`), but end on the question, not on a runnable command block.
+- Write each question as an interrogative ending in `?` ("Is this AIE, PL, or host-side profiling?"), not "Tell me…" / "Let me know…".
+- When several are unclear, ask the domain question (AIE vs PL vs host) first; once domain, scope and build state are clear (from the request or the answer), continue below.
 
 - Map the user's question:
 
 | Question theme | Build need | Runtime focus |
 |----------------|------------|---------------|
 | **Pipelining between PL kernels** | AM + trace fabric | `device_trace=fine`, `stall_trace=all` |
-| **Right amount of data in/out** | AIM/ASM | `device_trace=fine` or counters-only |
-| **Hang / which kernel** | AM + stall; optional ADD | **`hw` only:** `device_trace=fine`, `stall_trace=all`, `pl_deadlock_detection`. **`hw_emu` instead:** `compiler.deadlockDetection=true` at kernel **compile** (`v++ --compile`; UG1702) — not an `xrt.ini` runtime key at all |
+| **Right amount of data in/out** | AIM/ASM: `--profile.data all:all:all`; `:counters` only if the link fails for lack of resources | `device_trace=fine` or counters-only |
+| **Hang / which kernel** | AM + stall; optional ADD | `device_trace=fine` (also works in `hw_emu`, but not as a hang diagnostic there). **`hw` only:** `stall_trace=all`, `pl_deadlock_detection`. **`hw_emu`:** emulation deadlock detection is on by default (UG1702); rebuild with the compile-side flag, then read `DEADLOCK DETECTED` in the simulation output; no `xrt-smi` reports |
 | **"High X stalls — what does it mean / how do I fix it?"** (Intra-Kernel Dataflow, External Memory, Inter-Kernel Pipe) | — (interpretation) | Explain the category and cite **UG1315 Kernel Stall**'s documented resolution — see §6 |
-| **Gaps between kernel executions** on the timeline | — (interpretation) | CU idle between launches → **host side** (launch/enqueue overhead, transfers not overlapped with compute); not kernel-internal stalls — see §6 |
+| **Gaps between kernel executions** on the timeline | — (interpretation) | See `references/artifact_map.md` § Gaps between kernel executions |
 
 ### 2. Inspect xclbin `debug_ip_layout`
 
@@ -175,22 +162,23 @@ xclbinutil --input <path/to/design.xclbin> \
 
 | Finding | Meaning | Next step |
 |---------|---------|-----------|
-| Section absent / `m_count` = 0 | No profiling IP | Continue to **§3** (compile-time instrumentation) |
-| AM/AIM/ASM, no TRACE_S2MM | Counters-only build | `device_counters=true` works; timeline needs **§3** rebuild with trace |
-| Monitors present, no `m_properties` bit 0 | Counters only | `device_trace` timelines unavailable — rebuild with `:all` |
+| Section absent (`ERROR: Section 'DEBUG_IP_LAYOUT' does not exist`, exit 100) / `m_count` = 0 | No profiling IP | Continue to **§3** (compile-time instrumentation) |
+| Monitors present, no `m_properties` bit 0 | Counters-only build | `device_counters=true` works; `device_trace` timelines need a **§3** rebuild with `:all` |
 | Layout matches goal | Ready for runtime | Continue to **§5** |
 
 Interpretation: `references/debug_ip_layout.md`.
 
 ### 3. Add compile-time instrumentation (when required)
 
-| Question theme | Link (`v++ -l`) | Compile (`v++ -c` / HLS) |
-|----------------|-----------------|--------------------------|
-| **Pipelining** | `--profile.data all:all:all` + `--profile.stall all:all` | `--profile.stall all:all` + `syn.rtl.kernel_profile=1` |
-| **Data volumes** | `--profile.data all:all:all` (or `:counters`) | — |
-| **Hang** | `--profile.data all:all:all` + `--profile.stall all:all` | stall + HLS profile |
-| **Gaps between executions** | A gap **between** CU executions = CU idle = host side (enqueue/launch overhead, transfer not overlapped, serialized dependency) per **UG1700** *Best Practices for Host Programming*; kernel-internal stalls appear **inside** an execution interval. Confirm with host trace (`vitis-host-profile`). |
+| Question theme | Link (`v++ -l`) | Compile |
+|----------------|-----------------|---------|
+| **Pipelining** | `--profile.data all:all:all` + `--profile.stall all:all` | Classic `v++ -c -k`: `--profile.stall all:all`. HLS component: `[hls] syn.rtl.kernel_profile=1` |
+| **Data volumes** | `--profile.data all:all:all`. If the link fails for lack of resources, relink with `--profile.data all:all:all:counters` | — |
+| **Hang** | `--profile.data all:all:all` + `--profile.stall all:all` | Same as pipelining |
 | **Execution trace only** | `--profile.exec all:all` | — |
+
+**Default is trace (`:all`).** Fall back to `:counters` only when the link fails for lack of
+resources, and say in the answer that `device_trace` timelines need the `:all` build.
 
 **Recommended full PL visibility:**
 
@@ -205,6 +193,17 @@ v++ -l -t hw --platform <platform> \
 Replace **`DDR[0]`** with a **platform-valid** memory name. Do **not** add `--profile.exec`
 when using `--profile.data … :all`.
 
+**Versal:** the link writes an `.xsa` (`-o <name>.xsa`), and `v++ -p` packages the `.xclbin` from
+it. Keep the `--profile.*` options on the `v++ -l` link. Exact `v++ -p` flags are not covered here.
+
+```bash
+v++ -l -t hw --platform <platform.xpfm> \
+  --profile.data all:all:all \
+  --profile.stall all:all \
+  --profile.trace_memory <platform-memory> \
+  -o binary_container.xsa <kernel.xo ...>
+```
+
 **Config-file equivalent** (`link.cfg`):
 
 ```ini
@@ -214,19 +213,28 @@ stall=all:all
 trace_memory=DDR[0]
 ```
 
-**Kernel compile** with stall:
+**Kernel compile with stall** — choose the flow:
+
+Classic kernel flow (`v++ -c -k`):
+
+```bash
+v++ -c -t hw --platform <platform.xpfm> --profile.stall all:all \
+  -k <kernel_name> -o <kernel>.xo <kernel_source>.cpp
+```
+
+HLS component flow (`v++ -c --mode hls`, with the usual `syn.file`, `syn.top`, `flow_target` and `package.output.format` settings):
 
 ```ini
-[profile]
-stall=all:all
-
 [hls]
 syn.rtl.kernel_profile=1
 ```
 
+Do not pass `--profile.stall` or any `[profile]` key to `v++ -c --mode hls`; it rejects them.
+
 ### 4. Verify the xclbin
 
-After link, confirm instrumentation before recommending a profiled run:
+After the link (on Versal, the `.xclbin` that `v++ -p` produces), confirm instrumentation
+before recommending a profiled run:
 
 ```bash
 xclbinutil --input binary_container.xclbin \
@@ -238,8 +246,8 @@ Checklist (`references/verification.md`):
 - [ ] `m_count` > 0
 - [ ] `ACCEL_MONITOR` when exec or data trace requested
 - [ ] `AXI_MM_MONITOR` / `AXI_STREAM_MONITOR` when `--profile.data` used
-- [ ] `TRACE_S2MM` (+ funnel/FIFO) when trace (`:all`) requested
-- [ ] AM `m_properties` bit 0 (trace), bit 2 (stall) as expected
+- [ ] Trace offload present when `:all` requested: `TRACE_S2MM`, or `AXI_MONITOR_FIFO_LITE` / `AXI_MONITOR_FIFO_FULL` (FIFO offload)
+- [ ] `m_properties` bit 0 (trace) set on AM/AIM/ASM, and bit 2 (stall) set on AM when stall was requested (test the bits, not the values)
 
 If verification fails, adjust profile options and **re-link** (and **re-compile** for stall).
 
@@ -249,7 +257,7 @@ If verification fails, adjust profile options and **re-link** (and **re-compile*
 |----------------|------------------------------|
 | **Pipelining** | `device_trace=fine`, `stall_trace=all` |
 | **Data volumes** | `device_trace=fine` (or `device_counters=true`, `device_trace=off`) |
-| **Hang** | **`hw` only** — `device_trace=fine`, `stall_trace=all`, `pl_deadlock_detection=true` (if ADD present). **`hw_emu` deadlocks use `compiler.deadlockDetection=true` on the kernel compile (`v++ --compile`) instead — see below, not this table.** |
+| **Hang** | `device_trace=fine` (also works in `hw_emu`, but not as a hang diagnostic there). **`hw` only:** `stall_trace=all`, `pl_deadlock_detection=true` (if ADD present). **`hw_emu`:** see below |
 
 **Full PL visibility example (hardware only):**
 
@@ -258,30 +266,26 @@ If verification fails, adjust profile options and **re-link** (and **re-compile*
 device_trace=fine
 stall_trace=all
 pl_deadlock_detection=true
-profiling_directory=/path/to/profile_output
 ```
 
-**`hw_emu` deadlock/hang diagnosis is a different, build-time mechanism — not an
-`xrt.ini` key at all.** None of `device_trace`, `stall_trace`, `pl_deadlock_detection`,
-or any other `[Debug]` runtime key diagnoses a hang in `hw_emu`; `--profile.trace_memory`
-is also **hardware only** and does not apply. For an `hw_emu` hang/deadlock, enable
-`compiler.deadlockDetection` when **compiling** the kernel — UG1702 (*--advanced Options*)
-lists it as applying to `v++ --compile` (and Vitis HLS `config_export`), Boolean, default
-false. Not a link option:
+Run from a dedicated directory so the artifacts are easy to find.
 
-```bash
-v++ --compile -t hw_emu ... --advanced.param compiler.deadlockDetection=true
-```
+**`hw_emu` hang/deadlock:** `stall_trace` and `pl_deadlock_detection` are runtime keys for
+hardware only. In `hw_emu` they do nothing, so putting them in `xrt.ini` won't report a stuck
+kernel (`--profile.trace_memory` is also hardware only). Emulation deadlock detection is on by
+default (UG1702). To report the stuck port, first rebuild with the compile-side setting for your
+flow (not `xrt.ini`; both require a rebuild). Then run the `hw_emu` test and read the output:
+- **Classic `v++ -c -t hw_emu -k` compile:** `--advanced.param compiler.deadlockDetection=true`.
+  This option is documented in UG1702.
+- **HLS component flow:** `syn.rtl.deadlock_diagnosis=1`.
 
-or in the kernel's compile config file (`v++ -c --config compile.cfg`):
+After the rebuild, when the deadlock is detected, the simulation output prints a line like
+`DEADLOCK DETECTED` that names the stuck stream/port (check `simulate.log`). Report that
+printed line. Don't infer a stuck port from other output or present a guessed message as the
+tool's output.
 
-```ini
-[advanced]
-param=compiler.deadlockDetection=true
-```
-
-Emulation then stops with a deadlock message identifying the stuck stream/port — no
-runtime ini changes needed or applicable.
+For an `hw_emu` hang, don't answer with hardware-only commands (`xrt-smi examine`
+`dynamic-regions` / `debug-ip-status`), and don't present `device_trace` as a hang diagnostic for `hw_emu`. Device trace itself does work in `hw_emu`; it just doesn't report the deadlock.
 
 **Counters-only example:**
 
@@ -289,14 +293,13 @@ runtime ini changes needed or applicable.
 [Debug]
 device_trace=off
 device_counters=true
-profiling_directory=/path/to/profile_output
 ```
 
 Tune `trace_buffer_size`, `continuous_trace`, etc. when runs are long — see
-`references/parameter_outline.md`.
+`references/parameter_outline.md`. Both apply to memory-bank offload only; FIFO offload ignores them.
 
-**Live hang diagnosis** (device loaded): `xrt-smi examine --device <bdf> --report
-dynamic-regions` and `--report debug-ip-status`.
+**Live hang diagnosis (hardware only):** with a hardware device loaded, `xrt-smi examine --device <bdf> --report
+dynamic-regions` and `--report debug-ip-status`. These don't apply to `hw_emu`, so don't suggest them for an emulation hang.
 
 ### 6. After the run — artifacts and answers
 
@@ -305,9 +308,9 @@ Use `references/artifact_map.md`. Open `xrt.run_summary` in Vitis Analyzer.
 | Question | Where to look |
 |----------|---------------|
 | **Pipelining** | `device_trace_*.csv`, `summary.csv` — overlapping AM intervals, stall events |
-| **Data volumes** | `summary.csv`, `debug-ip-status` — AIM bytes, ASM packet counts |
-| **Hang** | `dynamic-regions`, `debug-ip-status`, trace timeline, ADD |
-| **Stall percentages** (Profile Summary) | Meaning + documented resolution per category: **UG1315 Kernel Stall** — Intra-Kernel Dataflow → hw_emu detail + increase internal FIFO sizing; External Memory → port contention, increase number of memory ports; Inter-Kernel Pipe → increase inter-kernel FIFO depth / speed up the slower side. Run Guidance flags kernel stall > 50%. **Kernel Internals** detail is **hw_emu** only (`[Emulation] debug_mode=batch`). See `references/artifact_map.md`. |
+| **Data volumes** | `summary.csv`; on hardware also `debug-ip-status` — AIM bytes, ASM packet counts |
+| **Hang** | Hardware: `dynamic-regions`, `debug-ip-status`, trace timeline, ADD. `hw_emu`: the `DEADLOCK DETECTED` line in the simulation output (`simulate.log`) after the compile-side rebuild (no `xrt-smi` reports) |
+| **Stall percentages** (Profile Summary) | Category meaning and UG1315 documented resolution: `references/artifact_map.md` § Kernel stall categories |
 
 When the user wants **official documentation**, **Analyzer UI steps**, or **platform-level**
 detail beyond a minimal ini recipe, cite **`references/user_guides.md`** (typically
@@ -317,18 +320,11 @@ relevant links — do not paste the full guide list in every answer.
 
 ## Guardrails
 
-- **Do not silently pick one interpretation of an ambiguous request.** If domain (AIE vs
-  PL vs host), scope (HLS-level vs system-level profiling), or existing build state is
-  unclear, ask a brief clarifying question first — ending in a literal `?` — even if the
-  user asks to "just give me the config." Noting the ambiguity as a caveat inside an
-  otherwise complete, ready-to-run recipe does **not** count as asking. See Workflow §1.
+- **Ask before recommending** when domain (AIE vs PL vs host), scope (HLS-level vs system-level profiling), or existing build state is unclear (Workflow §1).
 - **Always** mention **area, timing, and compile time** impact of `:all` vs `:counters`.
-- **`--profile.stall` on compile and link** — missing compile-phase stall empties stall trace.
+- **Stall needs a compile-side and a link-side setting** (§3). Without the compile side, the stall trace is empty. `v++ -c --mode hls` rejects `--profile.stall`.
 - **`--profile.trace_memory`** — **hw** only; platform-specific name; never guess.
-- **`hw_emu` hang/deadlock diagnosis** — use `compiler.deadlockDetection=true` when
-  **compiling** the kernel (`v++ --compile`, per UG1702 — not the link config), **never** the runtime `[Debug]` keys (`device_trace`, `stall_trace`,
-  `pl_deadlock_detection`) — those, and `--profile.trace_memory`, are **hardware only**
-  and do not diagnose an `hw_emu` hang.
+- **`hw_emu` hang/deadlock** — `stall_trace`, `pl_deadlock_detection` and `--profile.trace_memory` are hardware only and do nothing in `hw_emu`. Emulation deadlock detection is on by default (UG1702). To report the stuck port, use a compile-side rebuild: `--advanced.param compiler.deadlockDetection=true` on a classic `v++ -c -t hw_emu -k` compile, or `syn.rtl.deadlock_diagnosis=1` in the HLS component flow (see §5). Do not suggest `xrt-smi examine` reports (`dynamic-regions`, `debug-ip-status`) for `hw_emu`; they are hardware only.
 - **Do not** set runtime ini as substitute for missing compile-time IP.
 - **Pipelining / overlap questions always include stall profiling** ("does CU B start while
   CU A is still streaming?", "are my kernels overlapping?"): `--profile.stall all:all` on the
@@ -348,7 +344,6 @@ relevant links — do not paste the full guide list in every answer.
 - **Do not recommend `--profile.aie`** — use **`vitis-aie-profile`**.
 - **`power_profile`** — Alveo only; not on edge boards.
 - Prefer **smallest** profile scope that answers the question.
-- **`sw_emu` is not supported** for new designs.
 
 ## References
 
@@ -361,21 +356,3 @@ relevant links — do not paste the full guide list in every answer.
 - [PL runtime ini keys](references/parameter_outline.md)
 - [PL artifacts and analysis](references/artifact_map.md)
 - [AMD user guides — when to cite](references/user_guides.md)
-
-### User guides (cite when appropriate)
-
-When the user needs official documentation beyond a minimal ini recipe — full key tables,
-`--profile` compile options, or Analyzer hang-debug steps — point to
-**`references/user_guides.md`** and include **one or two** relevant links.
-
-| Topic | Primary guide |
-|-------|----------------|
-| **`xrt.ini`** PL keys (`device_trace`, `stall_trace`, buffers) | **UG1702** — *xrt.ini File* |
-| **`--profile.data` / `.exec` / `.stall` / `.trace_memory`** | **UG1702** — *--profile Options* |
-| Profiling flow + Profile Summary | **UG1700** — *Enabling Profiling in Your Application* |
-| Why xclbin lacks monitors / trace fabric | **UG1700** — *Enabling Profile and Debug when Linking* |
-| Live hang / `debug-ip-status` / `dynamic-regions` | **UG1700** + **XRT Debug FAQ** |
-| Host + PL correlation | **`vitis-host-profile`** + UG1702 *xrt.ini* |
-| Edge / embedded PL trace | **UG1701** — *Enabling Trace in Your Application* |
-
-Direct URLs and a question→guide table: [references/user_guides.md](references/user_guides.md).

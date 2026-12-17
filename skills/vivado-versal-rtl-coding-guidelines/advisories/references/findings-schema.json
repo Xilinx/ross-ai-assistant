@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "vivado-versal-rtl-design-advisories/findings-schema.json",
+  "title": "Versal RTL design advisories findings (gate contract)",
+  "description": "Written by scripts/render_report.py. Consumers such as vivado-versal-rtl-coding-guidelines read gate_pass, counts, and checks. Copyright (C) 2026, Advanced Micro Devices, Inc. SPDX-License-Identifier: MIT",
+  "type": "object",
+  "required": ["schema_version", "skill", "generated", "audience", "design", "applicability", "counts", "status_counts", "gate_pass", "checks", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "skill": {"const": "vivado-versal-rtl-design-advisories"},
+    "generated": {"type": "string"},
+    "audience": {"enum": ["customer", "internal"]},
+    "report_path": {"type": "string"},
+    "review": {
+      "type": "object",
+      "description": "How the scanner and Tcl candidates were triaged by the agent.",
+      "required": ["candidates", "confirmed", "rejected", "manual"],
+      "properties": {
+        "candidates": {"type": "integer", "minimum": 0},
+        "confirmed": {"type": "integer", "minimum": 0},
+        "rejected": {"type": "integer", "minimum": 0},
+        "manual": {"type": "integer", "minimum": 0},
+        "rejected_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "id", "reason"],
+            "properties": {
+              "key": {"type": "string"},
+              "id": {"type": "string"},
+              "location": {"type": ["string", "null"]},
+              "reason": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "design": {
+      "type": "object",
+      "required": ["part", "versal", "sources", "synthesis_available", "implementation_available", "migration_from_usplus"],
+      "properties": {
+        "project": {"type": ["string", "null"]},
+        "top": {"type": ["string", "null"]},
+        "part": {"type": ["string", "null"]},
+        "versal": {"type": ["boolean", "null"]},
+        "sources": {"type": "array", "items": {"type": "string"}},
+        "synthesis_available": {"type": "boolean"},
+        "implementation_available": {"type": "boolean"},
+        "migration_from_usplus": {"type": "boolean"}
+      }
+    },
+    "applicability": {
+      "type": "object",
+      "additionalProperties": {"type": "boolean"}
+    },
+    "counts": {
+      "type": "object",
+      "required": ["HIGH", "MEDIUM", "LOW"],
+      "additionalProperties": false,
+      "properties": {
+        "HIGH": {"type": "integer", "minimum": 0},
+        "MEDIUM": {"type": "integer", "minimum": 0},
+        "LOW": {"type": "integer", "minimum": 0}
+      }
+    },
+    "status_counts": {
+      "type": "object",
+      "required": ["FINDING", "PASS", "SKIPPED", "NOT_VERIFIED"],
+      "additionalProperties": false,
+      "properties": {
+        "FINDING": {"type": "integer", "minimum": 0},
+        "PASS": {"type": "integer", "minimum": 0},
+        "SKIPPED": {"type": "integer", "minimum": 0},
+        "NOT_VERIFIED": {"type": "integer", "minimum": 0}
+      }
+    },
+    "gate_pass": {
+      "type": "boolean",
+      "description": "True when there are zero HIGH and zero MEDIUM findings."
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "severity", "title", "detect_mode", "status", "note"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^VRDA-[A-Z][0-9]+$"},
+          "category": {"enum": ["dsp", "dspcplx", "memory", "carry", "style", "timing", "bram_safety", "migration"]},
+          "severity": {"enum": ["HIGH", "MEDIUM", "LOW"]},
+          "title": {"type": "string"},
+          "detect_mode": {"enum": ["rtl", "hls", "synth", "rtl+synth", "impl", "context"]},
+          "status": {"enum": ["FINDING", "PASS", "SKIPPED", "NOT_VERIFIED"]},
+          "note": {"type": "string"},
+          "finding_count": {"type": "integer", "minimum": 0},
+          "reported_as": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "severity", "title", "file", "line", "location", "snippet", "fix", "explanation", "evidence", "guide", "citation"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^VRDA-[A-Z][0-9]+$"},
+          "category": {"type": "string"},
+          "severity": {"enum": ["HIGH", "MEDIUM", "LOW"]},
+          "title": {"type": "string"},
+          "file": {"type": ["string", "null"]},
+          "line": {"type": ["integer", "null"], "minimum": 1},
+          "location": {"type": ["string", "null"]},
+          "snippet": {"type": "string", "minLength": 1},
+          "fix": {"type": "string", "minLength": 1},
+          "fix_snippet": {"type": ["string", "null"]},
+          "explanation": {"type": "string", "minLength": 1},
+          "evidence": {
+            "type": "object",
+            "required": ["source", "key"],
+            "properties": {
+              "source": {"enum": ["rtl-scanner", "synth-check", "manual"]},
+              "key": {"type": "string"},
+              "rule": {"type": ["string", "null"]}
+            }
+          },
+          "guide": {"type": "string"},
+          "also_matches": {"type": "array", "items": {"type": "string"}},
+          "citation": {
+            "type": "object",
+            "required": ["advisory", "public_refs"],
+            "properties": {
+              "advisory": {"type": "string"},
+              "public_refs": {"type": "array", "items": {"type": "string"}},
+              "source_cr": {"type": "string"},
+              "source_link": {"type": "string"}
+            }
+          }
+        }
+      }
+    }
+  }
+}
