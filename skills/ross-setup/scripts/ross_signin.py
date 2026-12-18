@@ -158,9 +158,19 @@ def run_authtokengen(xsetup, email, password, log):
     the prompts and any line that contains the e-mail address (the terminal echoes it back).
     Returns (ok, valid_until_or_error_text).
     """
-    import pty  # Unix only; imported here so --help works everywhere
+    import fcntl  # Unix only; imported here so --help works everywhere
+    import pty
+    import struct
+    import termios
 
     master, slave = pty.openpty()
+    # Give the pseudo-terminal a normal width (pty.openpty() leaves it at 0x0).
+    # JLine-based xsetup (2026.1 / 2026.1.1) truncates "E-mail Address:" to
+    # ">...." when TIOCGWINSZ reports 0 columns, so the prompt never matches.
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    except OSError:
+        pass
     proc = subprocess.Popen([xsetup, "-b", "AuthTokenGen"], stdin=slave, stdout=slave,
                             stderr=slave, start_new_session=True, close_fds=True)
     os.close(slave)
@@ -199,7 +209,7 @@ def run_authtokengen(xsetup, email, password, log):
             for line in full:
                 show(line)
             # A prompt has no newline after it, so it is still in 'pending'.
-            if answers and answers[0][0].search(pending):
+            if answers and answers[0][0].search(ANSI.sub("", pending)):
                 pending = ""
                 os.write(master, answers.pop(0)[1].encode() + b"\n")
         else:

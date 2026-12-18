@@ -41,10 +41,21 @@ import datetime
 import hashlib
 import json
 import os
+import ssl
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# Common Linux CA bundle paths used as a fallback when an embedded Python
+# (such as Vivado's RHEL-built Python 3.13 running on Ubuntu/Debian/SUSE)
+# has no default CA file or directory.
+CA_BUNDLE_FALLBACKS = (
+    "/etc/ssl/certs/ca-certificates.crt",  # Debian / Ubuntu
+    "/etc/pki/tls/certs/ca-bundle.crt",    # RHEL / CentOS / Rocky / Fedora
+    "/etc/ssl/ca-bundle.pem",              # openSUSE / SLES
+    "/etc/ssl/cert.pem",                   # Alpine / macOS
+)
 
 VALIDATE_URL = "https://www.xilinx.com/bin/public/webinstall/oauth/validate"
 DOWNLOADLINK_URL = "https://amd.entitlenow.com/wi/v1/downloadlink"
@@ -85,9 +96,26 @@ def redact(url):
     return f"{p.scheme}://{p.netloc}{p.path}" + ("?<signed query redacted>" if p.query else "")
 
 
+def _ssl_context(url):
+    """Return an SSLContext using a system CA bundle when Python's default CA paths are missing."""
+    if not str(url).startswith("https://"):
+        return None
+    vp = ssl.get_default_verify_paths()
+    if vp.cafile or vp.capath:
+        return None
+    if os.environ.get(vp.openssl_cafile_env) or os.environ.get(vp.openssl_capath_env):
+        return None
+    for path in CA_BUNDLE_FALLBACKS:
+        if os.path.isfile(path):
+            return ssl.create_default_context(cafile=path)
+    return None
+
+
 def http(req, timeout=120):
+    ctx = _ssl_context(req.full_url if isinstance(req, urllib.request.Request) else req)
+    kw = {"context": ctx} if ctx is not None else {}
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout, **kw) as r:
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
@@ -167,7 +195,9 @@ def download(name, link, out_dir):
     dest = os.path.join(out_dir, name)
     md5, sha256, n = hashlib.md5(), hashlib.sha256(), 0
     start = datetime.datetime.now()
-    with urllib.request.urlopen(link, timeout=300) as r, open(dest + ".part", "wb") as f:
+    ctx = _ssl_context(link)
+    kw = {"context": ctx} if ctx is not None else {}
+    with urllib.request.urlopen(link, timeout=300, **kw) as r, open(dest + ".part", "wb") as f:
         print(f"[get] {name} HTTP {r.status} Content-Length={r.headers.get('Content-Length')}")
         while True:
             b = r.read(8 << 20)

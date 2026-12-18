@@ -20,7 +20,7 @@ compatibility: >-
   The optional scripted download needs an AMD installer (xsetup) for the token and Python: the
   one Vivado ships when Vivado is installed, otherwise python3 (3.8+) (references/download.md).
 metadata:
-  version: "1.0.1"
+  version: "1.0.2"
   stage: beta
 ---
 

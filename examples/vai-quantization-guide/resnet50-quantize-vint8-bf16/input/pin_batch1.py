@@ -1,4 +1,4 @@
-# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 # Pin the dynamic batch dimension of an ONNX model's input/output to 1 (VAIML
 # requires fully-static shapes).

@@ -2,7 +2,7 @@
   "passes": [
     { "name": "init", "plugin": "vaip-pass_init" },
     { "name": "vaiml_partition", "plugin": "vaip-pass_vaiml_partition",
-      "vaiml_config": { "keep_outputs": true, "enable_f32_to_bf16_conversion": true, "preferred_data_storage": "auto", "device": "ve2-xc2ve3858" } }
+      "vaiml_config": { "keep_outputs": true, "enable_f32_to_bf16_conversion": true, "preferred_data_storage": "auto", "device": "ve2" } }
   ],
   "target": "VAIML",
   "targets": [ { "name": "VAIML", "pass": ["init","vaiml_partition"] } ]

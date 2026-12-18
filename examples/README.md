@@ -108,7 +108,6 @@ These examples program a board. Start `hw_server` on the board host first.
 | Example | What you do | Skill | You need |
 |---------|-------------|-------|----------|
 | [resnet50-quantize-vint8-bf16](vai-quantization-guide/resnet50-quantize-vint8-bf16/) | Quantize ResNet50 to VINT8 and BF16, and compare it with the BF16 design | [vai-quantization-guide](../skills/vai-quantization-guide/) | Vitis AI environment, PyTorch, CIFAR-10 |
-| [vit-encoder-full-offload](vai-quantization-guide/vit-encoder-full-offload/) | Quantize and compile a ViT encoder from a free-form prompt for full NPU offload | [vai-quantization-guide](../skills/vai-quantization-guide/) | Vitis AI environment. A VE2 board for the board steps. |
 | [multi-input-multi-node-custom-op](vai-custom-op/multi-input-multi-node-custom-op/) | Replace a nine-node ONNX subgraph with one generated AI Engine operator | [vai-custom-op](../skills/vai-custom-op/) | Vitis AI environment. A VE2 board for the board steps. |
 
 ## Vitis Model Composer
