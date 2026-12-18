@@ -1,7 +1,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-release_tag: 2026.11.1
-generated_at: '2026-11-24T18:48:50Z'
+release_tag: 2026.12.1
+generated_at: '2026-12-18T19:57:32Z'
 skills:
 - name: esw-gen-machine-conf
   path: skills/esw-gen-machine-conf
@@ -12,28 +12,31 @@ skills:
     or a URL, which is passed to --hw-description verbatim. Use when the user asks
     to run gen-machine-conf, convert an SDT directory, SDT tarball, or SDT download
     URL into Yocto machine metadata, inspect its global or parse-sdt options, customize
-    generation, or validate generated output. Requires an already sourced Yocto environment;
-    use $esw-yocto-source-setup when it is not active.
-  version: 1.0.0
+    generation, or validate generated output. Also use for creating or repairing EDF
+    Yocto PL firmware application recipes, including existing PDI and device-tree
+    overlay pairs, full PL firmware, and DFX Manager discovery of static and partial
+    reconfigurable modules. Running Yocto tools requires a sourced environment; use
+    $esw-yocto-source-setup when it is not active.
+  version: 1.0.2
   stage: beta
-  content_sha256: 4e868341cdecd5c01bdb1069ab955d8d65fce42046104c83fbecf1ea32842f9a
+  content_sha256: 0401791e0d091ab0885a6dda08e8372ca7bdc9b7145692f91965ed31485dcec2
 - name: esw-jtag-boot
   path: skills/esw-jtag-boot
-  description: Load and run an AMD Embedded Development Framework (EDF) boot image
-    on a Versal, Versal Net (versal-net), Versal Gen 2 (versal-2ve-2vm), Zynq UltraScale+
-    MPSoC (zynqmp) or Zynq-7000 (zynq) board over JTAG through a local or remote hw_server,
-    without writing flash. On AMD evaluation boards the JTAG connection is the USB
-    cable to the board's JTAG/UART port. Use when the user asks to boot, run, test
-    or load a build on a board over JTAG, load boot.bin or a boot PDI with XSDB, prepare
-    a hardware boot command, or diagnose device programming failures. Use also when
-    reviewing JTAG helper logs or deciding whether IMAGE_DOWNLOADED or IMAGES_LOADED
-    proves that U-Boot or Linux booted. Also discovers companion Zynq/ZynqMP ELF files
-    from a supplied boot.bin path. Reports the exact commands used. To write the image
-    to flash use $esw-program-flash; for missing boot artifacts use $esw-yocto-build;
-    for emulation use $esw-runqemu.
-  version: 1.0.0
+  description: Diagnose AMD EDF XSDB and JTAG boot logs or excerpts offline. Explain
+    boot-mode errors and suggest next steps without accessing hardware. Interpret
+    IMAGE_DOWNLOADED or IMAGES_LOADED when UART evidence is missing. Also load and
+    run an AMD Embedded Development Framework (EDF) boot image on a Versal, Versal
+    Net (versal-net), Versal Gen 2 (versal-2ve-2vm), Zynq UltraScale+ MPSoC (zynqmp)
+    or Zynq-7000 (zynq) board over JTAG through a local or remote hw_server, without
+    writing flash. Use when the user asks to boot, run, test or load a build on a
+    board over JTAG, load boot.bin or a boot PDI with XSDB, prepare a hardware boot
+    command, or diagnose device programming failures. Use also for offline requests
+    to find or explain how to find companion Zynq/ZynqMP firmware ELFs and the optional
+    DTB from a supplied boot.bin or deploy path. To write the image to flash use $esw-program-flash;
+    for missing boot artifacts use $esw-yocto-build; for emulation use $esw-runqemu.
+  version: 1.0.1
   stage: beta
-  content_sha256: 9e07b2c87c210465589fe531c6bcc0ddd787a6f83736f71e7fd44ae8e661a158
+  content_sha256: 758309e9769f46c2f051e492e6c753c37027a4566d27d0e4964fb097d7924ffb
 - name: esw-program-flash
   path: skills/esw-program-flash
   description: Write (flash) a boot image to the QSPI or OSPI flash on an AMD Zynq-7000,
@@ -53,22 +56,23 @@ skills:
   description: Boot AMD EDF images in QEMU when validating WIC userspace without hardware,
     pairing board boot artifacts with a common-machine rootfs, or troubleshooting
     runqemu startup, serial console, and networking failures. Supports Yocto build
-    shells and the EDF SDK shipped with Vitis.
-  version: 1.0.0
+    shells and the EDF SDK shipped with Vitis. Also use for OpenBMC QEMU boots with
+    the machine’s deployed configuration and root filesystem.
+  version: 1.0.2
   stage: beta
-  content_sha256: df5df428fd802257e94f71c36fac9e1465da0f5f5145cb353097f2722bbb9cd0
+  content_sha256: c7de027461a601ffe44fdefe2351458c4dccb080c889cb4d006bfe163ebc8856
 - name: esw-xsa-to-sdt
   path: skills/esw-xsa-to-sdt
   description: Generate a System Device Tree (SDT) from a Xilinx Support Archive (XSA)
     for AMD Zynq, ZynqMP, Versal, Versal Gen 2, and Versal-Net platforms. SDTGen has
     limited support for MicroBlaze and MicroBlaze V and does not generate Linux device
-    trees for either. Use when the user asks to generate an SDT, run sdtgen, or turn
-    an XSA exported by Vivado into a device tree. Produces the SDT directory consumed
-    by the downstream gen-machine-conf step. For a runtime device tree overlay (.dtbo)
-    to reload the PL, use /segcfg-petalinux-build or /segcfg-yocto-build instead.
-  version: 1.0.0
+    trees for either. Use for XSA-to-SDT generation and for questions about configuring
+    or troubleshooting SDTGen. Covers native and legacy Tcl options, Vitis ZOCL domain
+    YAML and reserved memory, and input, output, or working-directory errors. Produces
+    the SDT directory consumed by the downstream gen-machine-conf step.
+  version: 1.1.1
   stage: beta
-  content_sha256: 08770c74f6a1a870e2ae8a2e988626cb085e6a984a6a6e3e4e7e5b18b626ca0f
+  content_sha256: 6382c88fab89977a402264ceb3e7a196e31ff6afec1ad0f95ed8e5118c76222f
 - name: esw-yocto-build
   path: skills/esw-yocto-build
   description: Run AMD EDF (Embedded Development Framework) Yocto/BitBake builds and
@@ -77,12 +81,16 @@ skills:
     targets, DISTRO overrides, long-running detached builds, WIC contents, and failure
     triage. Use when the user asks to build, bitbake, or rebuild an EDF image, packagegroup-boot-artifacts,
     boot.bin, OSPI/QSPI image, SDK or container target; inspect or modify a .wic/.wic.xz
-    image; check what EDF targets are available; or diagnose a failed EDF build. Requires
-    an already sourced Yocto environment; use $esw-yocto-source-setup when it is not
-    active, and $esw-gen-machine-conf to create a machine that does not exist yet.
-  version: 1.0.0
+    image; check what EDF targets are available; diagnose a failed EDF build; or assess
+    EDF/Yocto build-host readiness without launching tasks, including CPU, RAM, swap,
+    disk space and inodes for TMPDIR, DL_DIR, SSTATE_DIR and /tmp, or BB_DISKMON_DIRS
+    thresholds. Requires an already sourced Yocto environment; use $esw-yocto-source-setup
+    when it is not active, and $esw-gen-machine-conf to create a machine that does
+    not exist yet. Also use for OpenBMC image builds after selecting the native machine
+    template.
+  version: 1.1.1
   stage: beta
-  content_sha256: 618710ea0b271d5c32dea657f06fa30fc7874b6ab8d0f83a720ca83688e9921d
+  content_sha256: c6a4b032fdf3f66682eb9f983cdd05414995a074862053d3e46d102eb48ff8cf
 - name: esw-yocto-source-setup
   path: skills/esw-yocto-source-setup
   description: Fetch and initialize a Yocto/OpenEmbedded build environment, including
@@ -90,174 +98,197 @@ skills:
     asks to get/clone Yocto sources, source edf-init-build-env, prepare a Yocto shell,
     select or create a build directory, check required layers, or make gen-machine-conf
     and bitbake available. Do not parse an SDT or generate a machine configuration;
-    hand that work to $esw-gen-machine-conf. Do not run bitbake; hand builds to $esw-yocto-build
-    in the same initialized shell.
+    hand that work to $esw-gen-machine-conf. Use BitBake only for configuration and
+    parse checks; hand builds to $esw-yocto-build in the same initialized shell. Also
+    use for OpenBMC checkout and machine-template setup with the native setup script.
   version: 1.0.0
   stage: beta
-  content_sha256: acfe9930610399a19ed8550724edf840400edc59780bf2ab5bfd9760dae38e7d
+  content_sha256: b6f44a8964024dc81f177159faa055acecabb15173b3abf3ce78cf4bb905ebb4
 - name: hls-architect
   path: skills/hls-architect
-  description: HLS Design Architecture — convert input code to multi-stage HLS dataflow,
-    validate with hls* skills, then hand off to optimize.
-  version: 1.0.0
+  description: Convert input code to a multi-stage HLS dataflow, validate with the
+    other hls skills, then hand off to optimize. Use when starting an HLS design from
+    software code.
+  version: 1.0.2
   stage: beta
-  content_sha256: f2b9fdec05bea6d8f1de0d29975ad64348a2104e6adffbd1e8a460f8ef749675
+  content_sha256: 0cc5361dda2bf5b530d1f12cee9acd852631db69dd064527bb042c3a720ee930
 - name: hls-array-to-stream
   path: skills/hls-array-to-stream
   description: 'Analyze whether a given C/C++ code snippet follows the recommended
     coding style for array-to-stream conversion in Vitis HLS. Keywords: array, stream,
     HLS, pragma, ap_fifo, axis, interface'
-  version: 1.0.1
+  version: 1.0.2
   stage: beta
-  content_sha256: 38a03e141aecf3ef6072c84a95fb4da028319241c19c0d753bb192fa6df6e00c
+  content_sha256: fc589d82c3a66861239ee5449c640dd80c71aec37955af775b921d734689ec90
 - name: hls-burst-inference
   path: skills/hls-burst-inference
   description: 'Analyze whether burst inference optimization can be applied to a given
     C/C++ code snippet in Vitis HLS. Keywords: burst, HLS, pragma, m_axi, AXI, memory,
     optimization'
-  version: 1.0.1
+  version: 1.0.5
   stage: beta
-  content_sha256: 0ebd7cc980f7ada9c7e005d5a8879b9d4f446d4a3f9fc0ed27a31afd565f2bc8
+  content_sha256: f9e35e60db406a42dca444e1fcd99246906471ba7c8424ff3e6fce355531fa4c
 - name: hls-component-basic-info
   path: skills/hls-component-basic-info
   description: Get Vitis HLS component basic informations for a given HLS component.
     The basic informations includes component name, source files, testbench files,
     include paths and top function
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: c8b508ac9d66c393c54d57dd03903a76dce4df2fdf482cb12fe8c929890bac13
+  content_sha256: 3d549256954de8afbe716ec26f939ac943140b7826000b0a56358d4e900165f5
 - name: hls-cosim-report
   path: skills/hls-cosim-report
   description: Get Vitis HLS cosimulation report information for a given HLS component.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: fb505dc90f77a6e533a5763d887e8b7a3072082bfd3988c653cf83f1b5e855fb
+  content_sha256: 3029a677aff75630a07a79d5ef5a868a3477c323e8069a77122673d63cadb385
 - name: hls-dataflow
   path: skills/hls-dataflow
   description: 'Analyze whether a given C/C++ code snippet contains a canonical dataflow
     region for Vitis HLS. Keywords: dataflow, HLS, pragma, canonical, stream, PIPO,
     hls::task'
-  version: 1.0.1
+  version: 1.0.2
   stage: beta
-  content_sha256: 3a9e242d09e74671ab4cb41f396eee74973ea418b17686eb43ef6378f4897742
+  content_sha256: d884e7451f49a9a9994065069a67ddf45c59506c580d13b062461c7f20961d16
 - name: hls-dataflow-infos
   path: skills/hls-dataflow-infos
   description: Get Vitis HLS dataflow process/channel informations for a given HLS
     component.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: 8b304b05efbc186f00f496d1da951c36f5dc7e720ca9f83abe47aeb7c7ed9431
+  content_sha256: c8768e164907e56dc60d707b4e5c4fc1fefb79211791bac66ac563e75f9b735d
 - name: hls-flattenable
   path: skills/hls-flattenable
   description: 'Analyze whether a C/C++ loop nest is flattenable for Vitis HLS, and
     rewrite a non-flattenable loop nest into a flattenable one. Use when the user
     asks if loops can be flattened, wants to make/convert/restructure/fix a loop nest
     so it flattens (or so the inner pipeline does not restart per outer iteration),
-    before adding LOOP_FLATTEN, or when HLS reports the nest was not flattened (HLS
-    200-957, 200-1991, 200-1992). Keywords: loop flatten, LOOP_FLATTEN, flattenable,
+    before adding LOOP_FLATTEN, or when HLS did not flatten the nest (a "Cannot flatten
+    loop nest" warning, no HLS 200-2259 flatten message, or no merged <outer>_<inner>
+    loop in the csynth report). Keywords: loop flatten, LOOP_FLATTEN, flattenable,
     nested loop, loop nest, perfect loop nest, merge loops, collapse loops, rewind'
-  version: 1.0.1
+  version: 1.0.3
   stage: beta
-  content_sha256: a37897636107a0af8146e03412c9df382db5e53e1738c4731f0504182ac1d671
+  content_sha256: af798a8eb62a08009d89984db63ae82c10d10e92acf5236879bd477e52ea9788
 - name: hls-ii-diagnose
   path: skills/hls-ii-diagnose
   description: Diagnose the root cause of an II (initiation interval) violation in
     a synthesized Vitis HLS component, classify the bottleneck, and cite the supporting
     evidence — without modifying source or running flows.
-  version: 1.0.0
+  version: 1.5.2
   stage: beta
-  content_sha256: 2c6b8e526b6a09685cad2c9f55dbd52032d400a02085106e30036b68bd6bf0b8
+  content_sha256: 143539ed2b99991240cf7470e207de426a28bb0ba45a00aebff49c6c9c184a1b
 - name: hls-impl-report
   path: skills/hls-impl-report
   description: Get Vitis HLS implementation report information (post-route clock,
-    resource utilization,Fail Fast table gives utilization percentages) for a given
-    HLS component.
-  version: 1.0.0
+    resource utilization) for a given HLS component.
+  version: 1.0.2
   stage: beta
-  content_sha256: 273ac3eef18887438818c7eb52b003841e1d9b89d3f77faa5e64e3d449c27f6d
+  content_sha256: 06acc945d6714d59bfe1e791c42f4129b45f9813dfb3fbaf128f2c1b0e03a5bf
 - name: hls-line-buffer
   path: skills/hls-line-buffer
-  description: HLS line/window buffer for stencil kernels. The LLM generates the structure;
-    this skill fills the gap on TOTAL_ITER drain and verification.
-  version: 1.0.0
+  description: Fill the HLS line-buffer and window-buffer gap for stencil kernels,
+    including TOTAL_ITER drain and verification. Use when generated buffer code misses
+    the drain or the check.
+  version: 1.0.1
   stage: beta
-  content_sha256: f851d0ebe534cd1812c855a9de07376c6042cab664a433e4b82b1e7721916a30
+  content_sha256: 401ba5014f93afe56b8a174f2c164d1c9f09aeafd9b69be91ad20b0c0f86f8d6
 - name: hls-matlab-to-cpp
   path: skills/hls-matlab-to-cpp
   description: Convert MATLAB sample-based code to plain C++ frame-based loops — analyze
     algorithm, generate C++ that compiles with g++, verify against MATLAB golden,
     then hand off to /hls-architect for HLS dataflow architecture.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: 74f93547f51ae34f9d9e6e16535bed612d54b73b3a8bf03828e4d9734a5b7aef
+  content_sha256: f056c769a70a2d99c4efebbf3809701d47607df03ee15857f009bc1c572a700c
 - name: hls-optimize
   path: skills/hls-optimize
   description: Iteratively optimize the HLS kernel against a given criteria (e.g.
     minimize latency, reduce DSP usage, maximize throughput) by applying and measuring
     pragma and algorithmic changes.
-  version: 1.0.2
+  version: 1.0.4
   stage: beta
-  content_sha256: 68f14fd0847de71f894779145195ec697aecbf0bee29ba764066cf66decad17d
+  content_sha256: ae07890748ad9805706cce804115cb43bcefaa0c8f329e15859233f6c9dc7eed
 - name: hls-perf-pragma
   path: skills/hls-perf-pragma
-  description: Vitis HLS Performance Pragma — calculate target_ti from a throughput
+  description: 'Vitis HLS Performance Pragma — calculate target_ti from a throughput
     target, cascade through architecture and loops, and present the pragma placement
-    table for user confirmation. Run this before placing any
-  version: 1.0.0
+    table for user confirmation. Run this before placing any #pragma HLS performance.'
+  version: 1.0.2
   stage: beta
-  content_sha256: de9333f693b3970cfc719dfecd66f624be13b9de64d9cfd87a27ffecef610dac
+  content_sha256: 0b6bd7eb6ff0d540516a27f87b9010fabdbad18e2f8f186d28d8de8f30bdc277
 - name: hls-pipe-decomp
   path: skills/hls-pipe-decomp
   description: 'Decompose a Vitis HLS pipelined region that accesses many streams
     into a linear chain of smaller sub-pipelines inside a dataflow region, to reduce
     pipeline-control complexity and improve timing. Keywords: pipeline, dataflow,
     stream, FIFO, timing, frequency, split pipeline, decompose'
-  version: 1.0.1
+  version: 1.0.2
   stage: beta
-  content_sha256: 15d601911516214bba2cb039b5695c0b19494d0f422b6ac7610a9ed8c8674230
+  content_sha256: 24c902e4a92ac5cd462b8abd31dd1dd531e8405546b46b13b73642f26d24b49c
 - name: hls-pipeline
   path: skills/hls-pipeline
   description: Guide users on how to apply pipeline pragma in C/C++ regions, analyze
     region validity for pipelining, and configure II, rewind, and style options
-  version: 1.0.1
+  version: 1.0.2
   stage: beta
-  content_sha256: 4dc21742bc82bd856bc006b414c46fcfc5eadf958092091e3805bfec1efc9c91
+  content_sha256: 650690652b778120a550a798729105e51dca64decf4a3fcafd31a2360e8af2b9
 - name: hls-pragma-scope
   path: skills/hls-pragma-scope
-  description: Defines HLS pragma scope rules. Must be referenced when analyzing HLS
-    designs or generating any code for HLS designs to ensure pragmas are placed in
-    the correct scope.
-  version: 1.0.0
+  description: Check that every HLS pragma is placed in a legal scope (function body,
+    loop body, region, variable visibility). Use whenever analyzing an HLS design
+    or generating or reviewing HLS C/C++ code, so pragmas end up in the correct scope.
+  version: 1.0.1
   stage: beta
-  content_sha256: e2008918b47ee775c3db305b4d88d5c5dd847781f87f501b3da92b29ad7645a3
+  content_sha256: 65e42550e46730dbab8c1059d77a96e4211e2f008edab7b8d059bdbd0ae3ad9f
 - name: hls-run-flow
   path: skills/hls-run-flow
   description: Run HLS Flow including C Simulation (csim), C Synthesis (csynth), C/RTL
     Co-Simulation (cosim), Implementation (impl).
-  version: 1.0.1
+  version: 1.0.3
   stage: beta
-  content_sha256: 99997d12382b290a371fc67201488e08ff06e7e0e0ac9e2d50161a9f83761847
+  content_sha256: 74530004c9cc536fa442bdcf1fb98b9c86e19c9229c29a82fd129a107ea97e95
 - name: hls-stencil-pattern
   path: skills/hls-stencil-pattern
   description: 'Analyze whether stencil pattern optimization can be applied to a given
-    C/C++ code snippet in Vitis HLS. Keywords: stencil, HLS, pragma, array_stencil,
-    window, optimization'
-  version: 1.0.1
+    C/C++ code snippet in Vitis HLS. Use when the user asks whether stencil pattern
+    optimization can be applied or requests array_stencil pragma analysis. Keywords:
+    stencil, HLS, pragma, array_stencil, window, optimization'
+  version: 1.0.3
   stage: beta
-  content_sha256: 667b1feb1ef68fff2742aa721d9d56166d4bd1f13c07adc568cfaf1909797a2b
+  content_sha256: de8309dcc82d93c48e141c9fdb6b0a3e5126ff4d6600f6fa8befc5382f089f87
 - name: hls-synth-report
   path: skills/hls-synth-report
   description: Get Vitis HLS synthesis report information (synth report, pragma report,
     and filtered synthesis log) for a given HLS component.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: 93210b257a555a60be030d4cfeae5c93750afea0f4ef8208fa150e77832b2481
+  content_sha256: 4b38162ec0bb0a4b300c87968b2f51a8cfda58d5e32ffda18f7e0f5510d38c35
 - name: hls-synthesizable
   path: skills/hls-synthesizable
   description: Analyze whether user code is synthesizable for HLS
+  version: 1.0.2
+  stage: beta
+  content_sha256: dfca09a43a5147176e71f989bdc3dc23c287d8c47cf7babedcdbc2294dde3315
+- name: hw-boot-config-debug
+  path: skills/hw-boot-config-debug
+  description: 'Triage an AMD Versal device that does not boot, or a PDI that fails
+    to load in hardware. Follows the Versal boot debug checklist: enumerates JTAG
+    targets, confirms the device and its IDCODE, proves JTAG boot first, captures
+    the full PLM log, reads boot and error status, and decodes BootROM and PLM error
+    codes with pdi_dbg_util. Classifies the failure into a documented domain (power,
+    clock or reset, BootROM, IDCODE mismatch, DDR calibration, PDI or CDO, boot device,
+    post-handoff software), states the evidence source of every finding, and hands
+    off to hw-ddrmc-debug, hw-noc-debug or hw-ibert-gt-debug with the evidence. Read
+    only by default. Use when the user says "board does not boot", "PDI fails to load",
+    "device program failed", "PLM error", "BootROM error", "boot hangs", "no UART
+    output", "IDCODE mismatch", "read the PLM log", or pastes a PLM log or a boot
+    error code.
+
+    '
   version: 1.0.1
   stage: beta
-  content_sha256: e1de647dee5b95fb4fb0e1658849c5680c10b139c88f71e74a64c41488cab70a
+  content_sha256: 2e8cb224b7f0fcf40a933ddbd18ad87e7f2e79ebe520b39047d2c0d316298d80
 - name: hw-ddrmc-debug
   path: skills/hw-ddrmc-debug
   description: 'Debug DDR memory controller (DDRMC) calibration and health on live
@@ -271,9 +302,9 @@ skills:
     status", "memory calibration", "DDR window analysis", or "check DDR controller".
 
     '
-  version: 1.3.0
+  version: 1.3.1
   stage: beta
-  content_sha256: e09fa0809d84010c35b83220cf8afad7692972fb15999dd5ecc2acb4163e7852
+  content_sha256: ea94663e6628710aca7aa03c6cd2ce71ea7f3e2e61e20aea16fb080c304a95c2
 - name: hw-ibert-gt-debug
   path: skills/hw-ibert-gt-debug
   description: 'Debug serial transceiver links and run eye/YK scans on live FPGA/SoC
@@ -286,20 +317,20 @@ skills:
     "IBERT loopback test", or "serial link debug".
 
     '
-  version: 1.3.4
+  version: 1.3.11
   stage: beta
-  content_sha256: ef9a2f3f0a0554619717c7f4c953b217e1d21e3f445be5393e98c7747b57c305
+  content_sha256: 9c7f5164e7d6d89659436fc71cecccd4b68b295e0116e404bc223b37b7576776
 - name: hw-ila-debug
   path: skills/hw-ila-debug
-  description: Interact with ILA debug cores via vivado-mcp or chipscope-mcp. Discover
-    cores, configure triggers, arm, capture, upload, export waveform data (CSV/VCD),
-    and analyze results. ILA in vivado-mcp supports every device family supported
-    by Vivado. chipscope-mcp supports Versal only. Use when user asks to "capture
-    ILA data", "set ILA trigger", "trigger on signal", "export waveform", "arm ILA",
-    or "trigger immediately".
-  version: 1.2.4
+  description: 'Use for every ILA (Integrated Logic Analyzer) task on connected hardware,
+    even when a Vivado Hardware Manager session is already open: discover, list and
+    count ILA cores, set triggers, arm, capture, upload and export waveforms (CSV/VCD).
+    Load it before running any ILA command through vivado_execute or a chipscope-mcp
+    ILA tool. chipscope-mcp supports Versal only. Not for adding ILA cores to a design
+    (use vivado-netlist-debug-insert or vivado-bd-ila-instantiate).'
+  version: 1.2.5
   stage: beta
-  content_sha256: cb84c8782b2c27ca1a283d0c7f677d978b3bfd8a2e5e937c2cd7b44cbcb14022
+  content_sha256: e2ab3083798528f6fd92c40a7ac93748eebd9d176612f6bdfa61177b8050fdca
 - name: hw-noc-debug
   path: skills/hw-noc-debug
   description: 'Debug Versal NoC issues using chipscope-mcp and sysdbg_noc with Vivado
@@ -307,9 +338,9 @@ skills:
     design-preparation → analysis-and-root-cause. Use when user mentions NoC errors,
     AXI failures, decode errors, timeouts, SLVERR/DECERR, or unexplained hangs on
     Versal.'
-  version: 1.1.0
+  version: 1.2.1
   stage: beta
-  content_sha256: 73bc9222225354ef04622340b59a8689dbf4facfb54261726c743d2a526336c2
+  content_sha256: c5e217f7506a64b957074e515ffe1c791b6b453a131c289864676433de316431
 - name: hw-noc-perfmon
   path: skills/hw-noc-perfmon
   description: 'Debug Versal NoC performance issues using chipscope-mcp (chipscope_noc,
@@ -318,9 +349,9 @@ skills:
     → analysis-and-correlation. Use when user mentions NoC, bandwidth, latency, QoS,
     Best Effort, Isochronous, low latency, or unexplained bottlenecks/slow-downs on
     Versal NoC designs.'
-  version: 3.0.0
+  version: 3.0.2
   stage: beta
-  content_sha256: abac85df74807f99c6894f55bdee7a8f2f33a056a63fe03ce7cc90159f752974
+  content_sha256: 4c0c7e30d9291f6ede04d98db0fa75f2265ff73d4db5a8490522de75b0c72e01
 - name: hw-pcie-link-debug
   path: skills/hw-pcie-link-debug
   description: 'Debug CPM5 PCIe link bring-up and link training on live AMD Versal
@@ -334,9 +365,26 @@ skills:
     "CPM5 PCIe", or "debug PCIe link failure".
 
     '
-  version: 2.0.1
+  version: 2.0.3
   stage: beta
-  content_sha256: 8b9ed80b1f367ef95dbe341061905fe778caa7ac6eed93f0f0e010dfb968e290
+  content_sha256: a987440a09b8959749f7bb3e50e2237dba6622e5ecf1d8f4436ea7e353618b8b
+- name: hw-sysmon
+  path: skills/hw-sysmon
+  description: 'Read device health (temperature, supply voltages, alarms) from a live
+    FPGA/SoC via Vivado Hardware Manager hw_sysmon Tcl commands. Produces a structured
+    health report (report_data.json), markdown summary (REPORT.md), and interactive
+    HTML dashboard (dashboard.html). Supports all device families: Versal (AM006),
+    UltraScale/UltraScale+ (UG580/SYSMONE1/SYSMONE4), 7 Series / Zynq (UG480/XADC),
+    and Zynq UltraScale+ MPSoC (UG1085). Use when user asks to "check device health",
+    "read temperature", "check supply voltages", "sysmon status", "device health check",
+    "thermal check", "power rail check", "alarm status", "OT status", "is the device
+    overheating", "what is die temperature", "VCCINT voltage", or "monitor device
+    health".
+
+    '
+  version: 1.3.5
+  stage: beta
+  content_sha256: aa5c8a7783b9805b9b51f58b6dca15ac2434d3909e8afa4b3fda319dc47717f0
 - name: hw-vio-debug
   path: skills/hw-vio-debug
   description: Interact with VIO debug cores via vivado-mcp or chipscope-mcp. Read
@@ -344,60 +392,123 @@ skills:
     supports all device families. chipscope-mcp supports Versal only. Use when user
     asks to "read VIO inputs", "drive VIO output", "assert <signal> via VIO", "check
     signal activity", "what is the value of <signal>", or "monitor <probe>".
-  version: 1.2.4
+  version: 1.2.5
   stage: beta
-  content_sha256: 74026428883afdb216be2ea0efa22f05858e01e85c2cc275b681495b59434477
+  content_sha256: bed696bd9ee0aad46fcb5faaada50942232da01b6a4b9b5472a4608d01f3b870
+- name: hw-xsdb-debug
+  path: skills/hw-xsdb-debug
+  description: Debug bare-metal ELFs over JTAG (xsdb-mcp-server) on Zynq-7000 (ZC702/ZC706/Zed,
+    A9), Zynq UltraScale+ (ZCU102/ZCU104, A53 APU or R5 RPU), Versal Gen 1 (VCK190/VMK180,
+    A72/R5) and Gen 2 (VEK385, A78AE/R52), and MicroBlaze/MicroBlaze-V (RISC-V) soft
+    cores (KC705/AC701), incl. multi-core system projects. Use to download, break
+    at main, step, inspect registers and memory, or bring up a core (FSBL, boot PDI,
+    bitstream) on a board, hw_server or QEMU GDB remote; to resolve the board from
+    the XSA; or to read a Versal or Zynq SoC register by name (SLCR, clock, CMN) with
+    xsdb or the ChipScope MCP. Not for Linux userspace debug or PL/ILA capture.
+  version: 1.2.6
+  stage: beta
+  content_sha256: cc1308175e7404f499f8ae04e32b74ae12f7107a2671a32107e880ac82c0453b
+- name: pdm-estimate-power
+  path: skills/pdm-estimate-power
+  description: 'Builds a power and thermal budget in PDM for an AMD device from a
+    part number or specification, locking the exact SKU first and checking the total
+    against a stated budget (OK, AT RISK or OVER). Publishes a report, rail data,
+    .pwr and .xdc exports and a replayable script, with every value PDM-calculated
+    and every assumption labelled, and a dashboard when the user asks for one. Use
+    when the user asks to "estimate power for <part>", "does this fit in X watts",
+    "power budget for <part>", "thermal budget", "how much power will this device
+    draw", or "run a PDM estimate", states a device with its resources, clocks and
+    utilisation and asks what it draws, or supplies a power specification. Requires
+    the PDM MCP server. Not for a part lookup or list, a comparison of one setting
+    (such as Typical against Maximum process), or a part name that does not exist:
+    answer those directly. Not for an implemented Vivado design - use pdm-what-if-analysis.'
+  version: 1.0.3
+  stage: beta
+  content_sha256: c2cf6ad06ccc9cb0f003c2a52be1e554de8e832802af3ebb524b46b79e0d334d
+- name: pdm-what-if-analysis
+  path: skills/pdm-what-if-analysis
+  description: Turns a Vivado Report Power .xpe or .pdmx export of a routed design,
+    or a saved PDM model, into an interactive power what-if analysis in PDM. It imports
+    the export, ranks the contributors, sweeps junction temperature, VCCINT, process
+    corner, clock and activity without re-running implementation, and publishes a
+    dashboard where every value is a PDM recompute. Use when the user asks "what does
+    this routed design draw", "what should we cut", "power what-if", "which setting
+    saves the most power", "report_power", or supplies an .xpe, a .pdmx or a saved
+    power model. Requires the PDM MCP server. Not for a new estimate from a part number
+    or from resources and clocks the user describes, and not for a request with no
+    export or saved model - use pdm-estimate-power.
+  version: 1.0.3
+  stage: beta
+  content_sha256: 03c2a751dbaba0ac4b8db4b12ef7a45737fcb842bf2fe647a30ca43f53c8ebd6
+- name: ross-setup
+  path: skills/ross-setup
+  description: 'Setup, upgrade and repair of the AMD MCP servers Ross skills depend
+    on: AMD documentation search (amd-doc-search, always set up first), Vivado MCP,
+    ChipScope MCP, PDM MCP (pdm-mcp) and XSDB MCP (xsdb-mcp-server), in any MCP client
+    (Claude Code, Genie, GitHub Copilot, Cursor (now Grok Build), Codex, Gemini CLI,
+    Windsurf (now Devin), Cline, OpenCode and others), and downloading Ross files:
+    AMD sign-in, the AMD download token, AMD account credentials pasted into chat.
+    Use it, not a server''s own INSTALL.md, when the user asks to set up, install,
+    upgrade, configure or fix one of these servers, when Vivado, ChipScope, PDM or
+    XSDB tools are missing or failing, and for "set up Ross", "add the PDM MCP", "I
+    downloaded pdm-mcp", "every Vivado tool appears twice", "point the MCP at a different
+    Vivado", "download the Vivado MCP", "get the Ross VSIX", "sign in to AMD for me",
+    "here is my AMD password", "check my AMD download token", or whether the AMD MCP
+    servers work.'
+  version: 1.0.1
+  stage: beta
+  content_sha256: 481be2753c57618681bc766ae2f43e342bde08e4adb2f82cd7069b4ebc974fa5
 - name: segcfg-aie
   path: skills/segcfg-aie
   description: Guide AI Engine (AIE) integration with Segmented Configuration. Use
     when designing or building a Versal design that includes AI Engines alongside
     Segmented Configuration, covering XSA export, PDI packaging, Vitis v++ hardware
     and emulation flows, and xclbin metadata.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: 2a116aac486b890747cab996b9103dce672a16688ce0cae5d1c03bb602420c78
+  content_sha256: b4f68a42b37168a4c11c080ec12681b0f7a03ad75c0b9fad886f5cc2f7516ebb
 - name: segcfg-design-check
   path: skills/segcfg-design-check
   description: Run Segmented Configuration DRCs and pr_verify design verification
     checks. Use when validating a design for IO bank conflicts, clocking issues, DDRMC
     sharing violations, or when comparing routed checkpoints for PL reload compatibility.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: fc89771e021d3cce1651df439c09ebadd55710a367c9b7caf67e7bbf9ed9bd1e
+  content_sha256: 2777a22e2002422fc916e73e97ddf5a2c7f4acef2a6f1930d5aa6034cf13fc30
 - name: segcfg-design-considerations
   path: skills/segcfg-design-considerations
   description: Understand Segmented Configuration design constraints for IO banks,
     CPM/PCIe use cases, and Gen 2 device-specific features (VCU, ISP, ASU, DPDC, 10GbE).
     Use before finalizing a design that straddles PS and PL domains.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: 7786ba715484caf863112de21a8be4bc5a31a880146b1e7d8c34dbbfcfee8b0b
+  content_sha256: 72210c554364d30705372442e41ed90bfa204564ab6f0118c012521a559d72eb
 - name: segcfg-dfx
   path: skills/segcfg-dfx
   description: Explain how Segmented Configuration interacts with Dynamic Function
     eXchange (DFX) on AMD Versal devices. Use this if someone asks about using DFX
     with Segmented Configuration.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: d901b8b532fb07e117ed5c9ad6be8eee6742022518878ba9bbec93af204ed67d
+  content_sha256: 91a1d2f69e2773148c95f3f1b95fc5f9410fad86f75061b770fe4b72a8370c3e
 - name: segcfg-hw-manager
   path: skills/segcfg-hw-manager
   description: Program Versal hardware using Vivado Hardware Manager in Segmented
     Configuration mode. Use when programming boot.pdi and pld.pdi through the Vivado
     GUI, programming configuration flash memory, or enabling the segmented configuration
     dialog for first-generation Versal devices.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: 52cbad11f73fceddc703284b296264ef390dc98bcd9ce0ceaf1a6ffeb4c69f5b
+  content_sha256: 41b6878c097c07d0fccb79b1005dab4a79106d902ff9cb07c3c17e4b2d08edd9
 - name: segcfg-overview
   path: skills/segcfg-overview
   description: Explain Segmented Configuration concepts for AMD Versal devices — what
     it is, why it exists, the two-phase boot model, supported device families, and
     how it compares to standard boot. Use this if someone asks what Segmented Configuration
     is, how it works, or whether it applies to their device.
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: f3b7a234553a2e60dc46fa7fab4d8b3c382994df3b33c7f40dee8135387de796
+  content_sha256: 07d72a4e93ce0c92b04f1db8d2f082321e1755bf2d41947e8213cb698ef02772
 - name: segcfg-pl-reload
   path: skills/segcfg-pl-reload
   description: 'Guides the Versal Segmented Configuration PL reload workflow for creating
@@ -408,38 +519,73 @@ skills:
     or debug `unique_id` / `parent_unique_id` mismatches rejected by PLM.
 
     '
-  version: 1.0.0
+  version: 1.0.2
   stage: beta
-  content_sha256: bf9d800517d47406cd2306258efd3819158629d7e3459e234ef94b18deb93118
-- name: vai-aie-compiler-oriented-optimizations
-  path: skills/vai-aie-compiler-oriented-optimizations
-  description: Performance optimization guide for custom AIE kernel development with
-    Peano. Covers restrict pointers, DM bank annotations, loop pragmas, loop hints,
-    software pipelining (pre-RA vs post-RA), loop versioning, function structure,
-    pointer increments, sub-32-bit limitations, vector alignment, type conversion
-    chains, and reading backend optimization hints from the compiler (remarks via
-    -Rpass*/-fsave-optimization-record and warnings such as -Wpass-failed and the
-    aie-multi-slot-pseudo missing-memory-bank hint). Consult when writing or reviewing
-    AIE kernel C++ code for throughput, when diagnosing pipelining failures or high
-    II, or when interpreting build-log warnings and missed-opportunity remarks from
-    the AIE backend.
-  version: 6.3.0
+  content_sha256: f3ed38a2f5a49724421f617f296caf7af7e2e1b017751cc0bb371b2abbabd735
+- name: vai-accperf-pareto
+  path: skills/vai-accperf-pareto
+  description: Pareto analysis of a mixed-precision exploration on accuracy-performance
+    axes. Level 1 (prediction) plots each compiled candidate's CPU accuracy -- per
+    accuracy metric (mAP, F1, PSNR, pass_rate, the accuracy_factor objective, or a
+    task metric of an external eval) -- against its early compilation (right after
+    flexml partitioning) performance objective perf_factor, normalized. Level 2 (validation)
+    plots board accuracy against measured board latency, and reports how well perf_factor
+    ranked the candidates the way the board did. Marks the Pareto frontier and writes
+    PNG/SVG plots, a self-contained HTML page, a markdown summary and a JSON data
+    file. Use when comparing accuracy and performance tradeoffs among mixed-precision
+    candidates.
+  version: 6.4.0
   stage: beta
-  content_sha256: 6ccfd10f878a5df941aaa47ba3368f0e6591829da8bfb7a3e1548b60b357176f
+  content_sha256: 21969b6449bb463a02e55a831e548ed0ec186cf20cf1b98ecd044a06ad3c80cd
+- name: vai-aie-compiler-optimizations
+  path: skills/vai-aie-compiler-optimizations
+  description: 'Performance optimization guide for custom AIE kernel development with
+    Peano. Covers restrict pointers, DM bank annotations, #pragma clang loop options,
+    loop hints, software pipelining (pre-RA vs post-RA), loop versioning, outer loop
+    pipelining, function structure, pointer increments, sub-32-bit limitations, vector
+    alignment, type conversion chains, and reading backend optimization hints from
+    the compiler (remarks via -Rpass=pipeliner/-fsave-optimization-record and warnings
+    such as -Wpass-failed and the aie-multi-slot-pseudo missing-memory-bank hint).
+    Consult when writing or reviewing AIE kernel C++ code for throughput, when diagnosing
+    pipelining failures or high II, or when interpreting build-log warnings and missed-opportunity
+    remarks from the AIE backend.'
+  version: 6.4.0
+  stage: beta
+  content_sha256: 6d176a778771baf81237b6f824a29a870ca3b3ba0148bc363bf8fcdfcb08a80a
 - name: vai-aie-kernel-development
   path: skills/vai-aie-kernel-development
   description: Comprehensive AIE kernel development guide covering architecture-level
     optimization techniques, result analysis, and compiler-independent patterns. Covers
     loop splitting for register pressure, in-place updates, signedness optimization,
     VLIW slot awareness, result analysis (disassembly, DM maps, calltree, profiling),
-    and general kernel coding practices. Ships aie_api_references.md, the detailed
-    AIE API primitive catalog (per-dtype support, vectorization, accumulator types,
-    math-pattern to API lookup). For Peano compiler-specific pragmas, loop hints,
-    software pipelining details, and optimization remarks, see the vai-aie-compiler-oriented-optimizations
-    skill.
-  version: 6.3.0
+    MX6/MX9 microscaling datatypes and general kernel coding practices. Ships aie_api_references.md,
+    the detailed AIE API primitive catalog (per-dtype support, vectorization, accumulator
+    types, math-pattern to API lookup). For Peano compiler-specific pragmas, loop
+    hints, software pipelining details, and optimization remarks, see the vai-aie-compiler-optimizations
+    skill. Use when implementing or optimizing a custom AIE kernel.
+  version: 6.4.0
   stage: beta
-  content_sha256: ea787ba411ba7a3d64618f574722b3cd6cbc25d6b895244086284253b17ac6de
+  content_sha256: 8ab9b349dac84dec8d95b36bcf9f3fa6015b189b0191782993ddeed881bc4c8b
+- name: vai-compiler-options
+  path: skills/vai-compiler-options
+  description: Iteratively improve the VAIML compilation configuration for an ONNX
+    model. Analyzes the model and the flag catalog, proposes a non-default vitisai_config.json,
+    compiles it, validates NPU offload (and board inference time when available),
+    and loops until the user's stop condition is met. Use when the user wants to tune
+    compiler flags, improve NPU offloading, or reduce inference time for a model.
+    Formerly named vai-flag-configuration.
+  version: 6.4.0
+  stage: beta
+  content_sha256: 089bd147fc48e09623d8633315cce594c951e1ba641e07d0ef32da432ec9fb4d
+- name: vai-compiler-options-template
+  path: skills/vai-compiler-options-template
+  description: Shared flag-catalog, compile-probe, measurement and ledger helpers
+    for the compiler-options entry skills; not invoked directly. Use when a compiler-options
+    entry skill needs shared flag selection, compile probes, measurements, or a run
+    ledger.
+  version: 6.4.0
+  stage: beta
+  content_sha256: 6f167bbb49749ac15d61d80d5b2cf78a9a989136fdcb95fe0151708d387eeacb
 - name: vai-custom-op
   path: skills/vai-custom-op
   description: Orchestrate multi-agent parallel development of multiple custom AIE
@@ -448,15 +594,9 @@ skills:
     the final model stitching. Use when developing 2+ custom ops in parallel, when
     coordinating multi-agent custom op work, or when integrating multiple validated
     custom ops into a single model.
-  version: 6.3.0
+  version: 6.4.0
   stage: beta
-  content_sha256: 5983b69e4fa9eeea5cbc5873982161538ad92f476d420c8a879626867a0cd2a1
-- name: vai-custom-op-candidates
-  path: skills/vai-custom-op-candidates
-  description: Find customOperator optimization chains and their ONNX node boundaries
-  version: 6.3.0
-  stage: beta
-  content_sha256: 7d3ac633c92b9fd4c8ba0bf710dcf25db8f567e6f382166165a430b8339d3eb9
+  content_sha256: 366d5efdace5d5adffa3f7bcb7eb23a28cf983d7807641deaa09df82264f7fc5
 - name: vai-custom-op-implementation
   path: skills/vai-custom-op-implementation
   description: 'End-to-end custom AIE operator development for VAIML: extract a subgraph
@@ -464,47 +604,91 @@ skills:
     a CPU reference, and re-integrate the custom op back into the full model. Use
     when the user wants to create a custom op, write a kernel, define tiling, compile
     for AIE, simulate with x86sim, or integrate a custom op into a model.'
-  version: 6.3.0
+  version: 6.4.0
   stage: beta
-  content_sha256: 0cf9cd212e78bfd3cf365fa98f8dc153d4b4de7ff0ee0a4e6e1d3b38683969f1
+  content_sha256: 1e8b4c0b3a490c1d9924ad8cbdaef9c795251145d4ac2acb65a044b13aaf6472
+- name: vai-custom-op-planner
+  path: skills/vai-custom-op-planner
+  description: Plan the optimal decomposition or aggregation of ONNX operations into
+    sub-custom-ops before any kernel is written. Relies on the vai-custom-op-implementation
+    skill to idealize how each candidate custom op would be tiled, then groups nodes
+    into clusters whose inputs and outputs all cross the DDR boundary, so that worker
+    agents can implement them in parallel. Produces a node-to-cluster grouping in
+    the chat session and a PARTITION.md report with a mermaid graph of the partitioned
+    model. Use when deciding how many custom ops to build and which nodes belong to
+    each, before spawning custom op workers.
+  version: 6.4.0
+  stage: beta
+  content_sha256: efe13c9995b04e81b54741af61ad101b76ccec736766c070f69cbe4e54480af5
 - name: vai-dequantize-model
   path: skills/vai-dequantize-model
   description: Strip quantization from an ONNX model to produce a non-quantized (float)
     version suitable for re-quantization. Removes QDQ pairs, Extended QDQ operators,
     and BFP quantization nodes while preserving the computational graph structure.
     Supports legacy QDQ (vint8), Extended QDQ (EQDQ/bf16/fp16), and MX6/BFP quantization.
-  version: 6.3.0
+    Use when removing ONNX quantization before re-quantizing a model.
+  version: 6.4.0
   stage: beta
-  content_sha256: 9c0e0d9d2e8e066710ab8c7224e46506d127ae85bc2ce215a3a720ae0fd7b1a6
+  content_sha256: 6d000deb1896781fba4eea2e73a78dab4240ad03dff08a32c981f32a4137cbed
 - name: vai-fe-args
   path: skills/vai-fe-args
   description: Determine the correct fe_args and vaiml_config flags for a mixed-precision
     ONNX model based on its quantization pattern. Analyzes model structure to identify
     island topology, quantization types, and required compiler features. Targets single
-    NPU partition (embedded Telluride scenario).
-  version: 6.3.0
+    NPU partition (embedded AMD Versal™ AI Edge Series Gen 2 scenario). Use when selecting
+    frontend flags for a mixed-precision ONNX model.
+  version: 6.4.0
   stage: beta
-  content_sha256: b26b0e70b829bccda85c562dc9991d8168111da9640c8d892f32f9fe49111591
+  content_sha256: db6afee08161ee898042be3e49c04346aeb4040086d7cbf851767f1653cd1c13
 - name: vai-ffn-quantization
   path: skills/vai-ffn-quantization
   description: 'Identify and quantize Feed-Forward Network (FFN) layers in ONNX models.
     An FFN is any MatMul+Add (weight+bias) linear layer: MLP projections, attention
     QKV projections, attention output projections, and classifier heads. This skill
-    detects all FFN patterns, groups them into blocks, and applies per-layer INT8
-    quantization.'
-  version: 6.3.0
+    detects all FFN patterns, groups them into blocks, and assigns precision per block.
+    In a ViT/MHA context all FFNs go to VINT8 by default; otherwise each FFN block
+    is quantized atomically to a single dtype and different blocks may take different
+    dtypes (VINT8 or BF16/FP16). Use when detecting or quantizing FFN and projection
+    layers.'
+  version: 6.4.0
   stage: beta
-  content_sha256: f425ec681e252aff1271493f7856142d33fbc6e23df769c9cc9c853b8e169ed4
+  content_sha256: 1582e7fc2468a0e3f722d863f1466f998cea98ceb4cb6c72d314d922d0eabaeb
 - name: vai-flag-configuration
   path: skills/vai-flag-configuration
-  description: Iteratively improve the VAIML compilation configuration for an ONNX
-    model. Analyzes the model and the flag catalog, proposes a non-default vitisai_config.json,
-    compiles it, validates NPU offload (and board inference time when available),
-    and loops until the user's stop condition is met. Use when the user wants to tune
-    compiler flags, improve NPU offloading, or reduce inference time for a model.
-  version: 6.3.0
+  description: Deprecated old name of vai-compiler-options. Kept so that /vai-flag-configuration
+    keeps working until then. Prints one line about the new name, then runs vai-compiler-options
+    with the same arguments. Use when an existing caller still invokes the deprecated
+    flag-configuration command.
+  version: 6.4.0
   stage: beta
-  content_sha256: b1cc0676c552dac8c5edceb8ff454d15661a2d0d06c02a00ac03a95edecda600
+  content_sha256: 621258d44f18260a4bf55504f7c56cc232b913be72442742b9dff5aac799c4d9
+- name: vai-mha-quant-pattern
+  path: skills/vai-mha-quant-pattern
+  description: 'Block-floating-point Multi-Head Attention (MHA) on the AMD Versal™
+    AI Edge Series Gen 2 (VE2). Covers both widths: MX9 (16-bit, SelfAttnMHAMx9Adf
+    / CrossAttnMHAMx9Adf) and MX6 (13-bit, SelfAttnMHAAdf / CrossAttnMHAAdf / CrossAttnVariantMHAAdf,
+    whose kernels are internally MX6 behind a BF16 interface). Selects the MX6 or
+    MX9 datapath by compiler flag for graphs the frontend already matches (e.g. PETR),
+    and for ViT-style models additionally extracts and BFP-quantizes MHA blocks, splits
+    fused QKV, and optionally folds the attention scale Div. Requires Quark 0.13.
+    Not supported on STX (Strix). Use when detecting or quantizing MHA patterns on
+    VE2.'
+  version: 6.4.0
+  stage: beta
+  content_sha256: 54db7b5e20cde1d45ce48eb401a74fd22817b999a28508502ac26299eec05d6d
+- name: vai-mx6-quant
+  path: skills/vai-mx6-quant
+  description: 'MX6 (microscaling 13-bit block floating-point) quantization of ONNX
+    models for the AMD Versal™ AI Edge Series Gen 2 (VE2) only. On Quark 0.14 it runs
+    the Quark contrib path (quark.contrib.embedded_quant, via quantize_mx6_quark_contrib.py):
+    MX6 on the supported Convs, an FP32 selection of the nodes after the last Convs
+    (first choice on YOLO-like detectors), and Deep Quantization, which is proposed
+    by default. When Quark 0.14 is missing it offers to install it; if the user refuses,
+    it warns what is lost and runs the standard path on Quark 0.13 (gen_quark_config_mx6.py
+    and mixed_precision_quantize.py). Not supported on STX (Strix).'
+  version: 6.4.0
+  stage: beta
+  content_sha256: 498a9ae67c56e0a1b69c98a98fae83159a809983fa0e6596d921d2de9ccdff40
 - name: vai-partition-analysis
   path: skills/vai-partition-analysis
   description: Inspect the result of a VAIML compilation of a mixed-precision ONNX
@@ -515,56 +699,98 @@ skills:
     remediation. Remediation prefers the correct frontend (fe_args) flags over model
     patching; when the partition break originates from quantization, it proposes Quark
     configuration changes instead. Every proposed change is followed by a re-compilation
-    to evaluate the result.
-  version: 6.3.0
+    to evaluate the result. After every compilation it always runs mixed_precision_metrics.py
+    to record the variant's metrics.json and the exploration's mixed_precision_variant_metrics.json,
+    which carry the quant_score figure of merit.
+  version: 6.4.0
   stage: beta
-  content_sha256: eebb4d6e06a6e20f8850564dc07d324c067ebea87d5bbca7db0271994597e8b2
+  content_sha256: 34fec12bb6b3afadd164dc67fe8e33b0e466e772b4647fe2576b48db12281022
 - name: vai-peak-bandwidth-analysis
   path: skills/vai-peak-bandwidth-analysis
   description: From L3 DDR DMA-channel profiling, judge compute- vs memory-bound execution
     and recommend tiling / QoS changes, focused on the channels and operators with
     the most backpressure/starvation stall
-  version: 6.3.0
+  version: 6.4.0
   stage: beta
-  content_sha256: 304e834975083796e097809dcee335766a1abf58248b70109c73a07bf28c5957
+  content_sha256: 3345ff3fc6c3c6c304d3d69f0b3944809fefbe7c23caaedea2358714711d402d
 - name: vai-perf-analysis
   path: skills/vai-perf-analysis
-  description: Analyze performance of VAIML compiled models. Uses the AI Analyzer
-    SDK to extract detailed timing, operator metrics, and performance summaries, then
-    answers any question about model performance -- layer timing, custom op cost,
-    bottlenecks, partition breakdown, comparisons between runs, and more. Requires
-    a Ryzen AI / Vitis AI Python environment with `dlanalyzer` available -- either
-    by sourcing a venv activate script (`--t`) or by running inside a pre-provisioned
-    environment such as the official Vitis AI Docker container. Use when the user
-    wants to analyze model performance, find slow layers, compare compilation runs,
-    understand custom op overhead, or generate a performance report.
-  version: 6.3.0
+  description: 'Analyze performance of VAIML compiled models from a board run, in
+    one of three profiling modes: normal (NPU time, per-operator and per-node timing),
+    enhanced (per-layer compute-bound vs I/O-bound verdict and per shim port bandwidth)
+    and advanced (experimental; per-function cycles and stalls from an AIE event trace,
+    e.g. for multi-phase TGs). Answers questions about model and custom op performance
+    and bottlenecks. Use when analyzing timing and bottlenecks from a VAIML board
+    run.'
+  version: 6.4.0
   stage: beta
-  content_sha256: 5218224fc3ea9fa21be1c2003d8bff4a0f029f849c7892ecc3e77d5d6c09c133
+  content_sha256: 5120d6fe3597153511b74a102a2ab0f739786258cb1c8968af0e8b569eab9dfd
 - name: vai-quantization-guide
   path: skills/vai-quantization-guide
-  description: Master orchestrator for mixed-precision ONNX model quantization targeting
-    AMD NPU (Strix/Telluride). Guides users through quantization strategy selection,
-    accuracy validation, compiler flag configuration, and board execution. Supports
-    full bf16, full vint8, hybrid BF16/VINT8 configurations, and edge quantization
-    in runtime. Specialized quantization methods are provided as optional plugin skills
-    discovered at runtime.
-  version: 6.3.0
+  description: 'Master orchestrator for mixed-precision ONNX model quantization targeting
+    AMD NPU (Strix / AMD Versal™ AI Edge Series Gen 2). Guides users through quantization
+    strategy selection, accuracy validation, compiler flag configuration, and board
+    execution. Supports full bf16, full vint8 (`--mode vint8` for a plain INT8-only
+    run), hybrid VINT8+FP32 configurations (the float islands stay FP32 and are converted
+    by the compiler), block floating-point via the vai-mx6-quant (opt-in: only on
+    an explicit MX6 request) and vai-mha-quant-pattern sub-skills, and edge quantization
+    in runtime. Further specialized methods are provided as optional plugin skills
+    discovered at runtime. Use when planning and executing mixed-precision ONNX quantization
+    for an AMD NPU.'
+  version: 6.4.0
   stage: beta
-  content_sha256: 6c3c892090e7cdecf0b7ef76ce9e2430cdc769b8c5686dabe79dd2d5de0b0a7c
+  content_sha256: b4e005cd4e2c4462b6c65c49b071fd935b72d3a44795866e8bdb63edced9bb6c
+- name: vai-quark-op-registration
+  path: skills/vai-quark-op-registration
+  description: 'Patch an ONNX model for VAIP (Vitis AI Execution Provider) compatibility.
+    Runs automatically — the orchestrator stages it on every model that carries com.amd.quark
+    or com.microsoft custom ops, with no separate user request. When requested, retags
+    com.microsoft Q/DQ ops to the default ONNX domain for shape inference. Adds shape
+    and data_type attributes to custom ops (ExtendedQuantizeLinear, ExtendedDequantizeLinear,
+    BFP QDQ) for which VAIP cannot perform shape inference. Also fixes zero-point
+    dtype issues (bf16/fp16 not representable in onnxtxt format), which the VAIML
+    frontend requires as well. The patched model is the single artifact used by every
+    downstream step: compile, partition analysis and board execution.'
+  version: 6.4.0
+  stage: beta
+  content_sha256: 7b473f05939ac7a605ab205c188753298bc40553510de4f0f29f9e1f271b1c9b
+- name: vai-special-structures
+  path: skills/vai-special-structures
+  description: 'Implements a pre-compilation filter to decide which ONNX nodes should
+    stay unquantized in order to be able to be matched by the VAIML frontend. The
+    primary focus is VINT8 + float mixed-precision models on the AMD NPU. The skill
+    knows which multi-node ONNX structures the VAIML frontend recomposes or fuses
+    into one op (including: decomposed LayerNorm/RMSNorm, GELU in its erf/tanh forms,
+    SiLU, HardSwish, Mish, MatMul + bias Add, SpaceToDepth), which ops it decomposes,
+    and which ops have no INT8 kernel at all. It then reports structures that an exclusion
+    plan or a quantized model splits with a Q/DQ, so they are kept in one precision
+    through the Quark config. Essentially the skill identifies which such ONNX nodes/ops
+    must be excluded from quantization and ensures they remain in the appropriate
+    precision. Use when filtering ONNX structures that the VAIML frontend must fuse.'
+  version: 6.4.0
+  stage: beta
+  content_sha256: 4c46cc101a3a159db29efe8415d690abe9946216726d20581e639c58298afa72
+- name: vai-value-range-narrowing
+  path: skills/vai-value-range-narrowing
+  description: Analyze ONNX integer value ranges, identify missing input range contracts,
+    and propose schema-correct int32 operator or DAG rewrites. Use for int64 index/count/arithmetic
+    chains and compiler narrowing investigations; not floating-point or fixed-point
+    precision optimization, quantization tuning, or proof of actual kernel coverage.
+  version: 6.4.0
+  stage: beta
+  content_sha256: 2db593a8142630cedfdf3c2542e97881fda4c9dc7e4222e93fc590540a2fdb55
 - name: vitis-aie
   path: skills/vitis-aie
-  description: Create and build a Vitis AI Engine (AIE) component/graph — inside the
-    Vitis Unified IDE's AI agent via the `runVitisPython` tool against the live `client`,
-    or HEADLESS on any host via `vitis -s`. Use whenever the user asks to create or
-    build an AIE / AI Engine component, kernel, or graph (from a shipped example or
-    custom sources); a missing `runVitisPython` tool is never a reason to decline
-    — detect the mode and continue headless. Create-only by default; the build (`comp.build(target=x86sim|hw)`)
+  description: Create and build a Vitis AI Engine (AIE) component/graph, headless
+    with `vitis -s` (default) or optionally in the Vitis IDE. Use whenever the user
+    asks to create or build an AIE / AI Engine component, kernel, or graph (from a
+    shipped example or the user's own sources); a missing IDE tool is never a reason
+    to decline - run headless. Create-only by default; the build (`comp.build(target=x86sim|hw)`)
     runs only when the user asks. Running the simulators (`x86simulator` / `aiesimulator`)
     is out of scope for this skill.
-  version: 1.0.6
+  version: 1.2.1
   stage: beta
-  content_sha256: 0f32dee37bceb7319df546a82ec213dc34c8d1e105e8d56aeb8d2d1301b639b0
+  content_sha256: b0988bd09bbfb961714185684085f5a61ad77787b3472fd8b3f27bd82206238a
 - name: vitis-aie-int8-mac
   path: skills/vitis-aie-int8-mac
   description: Configure the AIE int8xint8 vector MAC intrinsics (mul8/mac8, mul16/mac16)
@@ -584,29 +810,29 @@ skills:
     flags, trace compile-failure recovery, and xrt.ini [AIE_profile_settings] and
     [AIE_trace_settings] for tile-scoped capture. Answers questions like "What is
     the latency of my AIE kernel?", "Where and when are my data transfers stalling?",
-    "What is the average throughput/bandwidth on my PLIO or GMIO port?", and "Are
-    my AIE kernels overlapping in time?" Interprets aie_profile.csv, aie_trace outputs,
-    and Vitis Analyzer timelines. For PL or host-only profiling, use vitis-pl-profile
-    or vitis-host-profile. Load it before answering even if it seems familiar: it
-    holds version-checked metric names and documented stall fixes general knowledge
-    gets wrong. Not for general Vitis work without a profiling or trace question (e.g.
-    HLS or ADF code, SD-card images, platforms). The Versal `v++ --package` step is
-    in scope when the xclbin must carry AIE profile or trace metadata.'
+    "What is the average throughput/bandwidth on my PLIO or GMIO port?", "Are my AIE
+    kernels overlapping in time?", and "Which AI Engine tiles are stuck on a hardware
+    hang?" Interprets aie_profile_*.csv, aie_trace output, and Analyzer timelines.
+    For PL or host-only profiling, use vitis-pl-profile or vitis-host-profile. Load
+    before answering: it holds version-checked metric names and documented stall fixes.
+    Not for general Vitis work without a profiling or trace question (e.g. HLS or
+    ADF code, SD-card images, platforms). The Versal `v++ --package` step is in scope
+    when the xclbin must carry AIE profile or trace metadata.'
   version: 1.0.1
   stage: beta
-  content_sha256: 3fbf4803f4618578275cec754f145e734e84c6cef97bb3f727b96ea9406faaed
+  content_sha256: 9b725d17034046cfe111b4adeb5591c8a09e4d44c529473b8e42ee47f17a0c67
 - name: vitis-aie-simulation
   path: skills/vitis-aie-simulation
-  description: 'Runs aiesimulator on an already-compiled AIE (AI Engine) hw build
-    (Work directory): gathers and checks inputs, launches aiesimulator, compares against
-    golden files, and reports the outcome. Simulation only; it does not compile the
-    graph. Use when the user wants to simulate a compiled AIE graph in a Vitis/Versal
-    flow.
+  description: 'Runs the AI Engine simulator (aiesimulator) on an already-compiled
+    AIE (AI Engine) hw build (Work directory); it does not compile the graph. Use
+    when the user wants to run aiesimulator on a compiled AIE graph, or compare its
+    outputs against golden files. Not for x86simulator, hardware emulation (use vitis-hardware-emulation)
+    or VSS simulation (use vitis-vss-simulation).
 
     '
-  version: 1.2.0
+  version: 1.2.3
   stage: beta
-  content_sha256: c5dbf46d20ea64819b43eb27413b6c06b3ca79741af854e6963086a0cc4bd9f4
+  content_sha256: 9a18815e5df934df01e063059ed298aa1effac8b5481702c247c047f6cc4fe66
 - name: vitis-classic-migration
   path: skills/vitis-classic-migration
   description: Migrates Vitis Classic 2023.2, 2024.1 and 2024.2 embedded workspaces
@@ -622,38 +848,40 @@ skills:
     bsp config), "Export Workspace to Unified IDE", migrate.py, .sdkproject/.prj/.sprj/platform.spr
     files, or asks to migrate, port, convert or upgrade an old Vitis/SDK project to
     the Unified IDE.
-  version: 1.4.0
+  version: 1.5.1
   stage: beta
-  content_sha256: b51005564715af3e72c7ad71db12419148743afc4a39ab1bf282775a7a4159a0
+  content_sha256: d833abce1408ae49546e2a8cb792d571a1d10799c4169ce91f0b6f14a76c57d3
 - name: vitis-create-aie-kernel
   path: skills/vitis-create-aie-kernel
-  description: 'Write a new AI Engine (AIE) kernel and its ADF graph from a plain-English
-    description: kernel header and source with a vectorized AIE API implementation,
-    aie.cfg, floorplan constraints, graph, test application and Makefile, then build,
-    check in x86sim against a golden model and self-review against UG1079 coding practice.
-    Covers single- and multi-kernel graphs (pipelines, cascade, tiled matrix multiply,
-    widget chains) for AIE (VCK190) and AIE-ML (VEK280). Also creates or updates any
-    one of those files on its own. Use for custom AIE functionality, not for instantiating
-    DSP Library IP.'
-  version: 1.0.0
-  stage: beta
-  content_sha256: 2fad5baa7ef731fc1e503e1d473e8ff4e23f64f4ae989e7eb24a15773e6994cc
-- name: vitis-embedded
-  path: skills/vitis-embedded
-  description: Build the Vitis embedded software lifecycle end to end — create an
-    embedded hardware platform, create a standalone/FreeRTOS/Linux application on
-    that platform, and package a bootable image (BOOT.BIN / PDI via Bootgen). Works
-    INSIDE the Vitis Unified IDE's AI agent via the `runVitisPython` tool against
-    the live `client`, or HEADLESS on any host via `vitis -s` (the boot image is a
-    Bootgen shell step). Use whenever the user asks to create an embedded platform,
-    create an embedded app on a built platform, or create/generate a boot image /
-    BOOT.BIN / PDI; a missing `runVitisPython` tool is never a reason to decline —
-    detect the mode and continue headless. Each step is create-only by default; build/package
-    runs only when the user asks. Load the reference for the step in play — `references/platform.md`,
-    `references/app.md`, or `references/boot-image.md`.
+  description: Write a new AI Engine (AIE) kernel, ADF graph or project from a plain-English
+    description. Use when asked to author or create an AIE kernel, a graph, an AIE
+    or AIE-ML design, or the kernel files (header, source, aie.cfg, floorplan constraints,
+    graph, PLIO/GMIO test application, Makefile) for custom functionality such as
+    a moving average, FIR, vector add or matrix multiply. Writes a vectorized AIE
+    API implementation, builds it, checks it in x86sim against a golden model and
+    self-reviews against UG1079. Covers single- and multi-kernel graphs (pipelines,
+    cascade, tiled matrix multiply, widget chains) for AIE (VCK190) and AIE-ML (VEK280)
+    only; other parts, such as VEK385, are refused. Also creates or updates any one
+    of those files on its own. Before writing a kernel, checks whether the DSP or
+    Solver Library already has the function (FIR, FFT, GEMM, QRD, ...) and asks whether
+    to use it (vitis-aie-create-dsplib) or write a custom kernel. Not for building
+    or simulating an existing project.
   version: 1.1.0
   stage: beta
-  content_sha256: 23d66deab4076cc0ea645c7924275d7565b7e643b76dacef924378e11c37c278
+  content_sha256: 0844d356bc542ce038508a014cb153d0205b47506794785f099458c7410490da
+- name: vitis-embedded
+  path: skills/vitis-embedded
+  description: Create embedded hardware platforms and applications in Vitis and package
+    bootable images (BOOT.BIN / PDI via Bootgen and BIF), headless with `vitis -s`
+    (default) or optionally in the Vitis IDE. Use when the user asks to create an
+    embedded platform for a board (e.g. vck190, vmk180, zcu102, zc702, VEK385; Versal,
+    ZynqMP, Zynq), create or build a standalone, FreeRTOS or Linux app on a platform,
+    author a BIF, generate a boot image, BOOT.BIN or PDI, or list the existing platform
+    and app components. Also use for an existing XSA or XPFM, or BSP/domain setup.
+    Not for annotating a live Vivado block design for acceleration.
+  version: 1.2.1
+  stage: beta
+  content_sha256: 20f2759c7416cb189729a2e5daebb1472c2ffdb9af89a275d89c858f17e7d31d
 - name: vitis-functional-sim
   path: skills/vitis-functional-sim
   description: 'Generate Python, MATLAB or C++ functional verification test scripts
@@ -667,23 +895,22 @@ skills:
     or functionally simulate their design. VFS is functional x86 simulation. For cycle-approximate
     PLIO handshaking between PL kernels and an AI Engine graph with an RTL testbench,
     use Vitis Subsystem Simulation instead.'
-  version: 1.0.0
+  version: 1.0.1
   stage: beta
-  content_sha256: af69f5bee459728139a349aa5415148a993928e0fa82340a7d01022cc025b599
+  content_sha256: 9de68c5ad813f7bfefbacd2bff40d95155f67578535fa5c53b5aafb63e7dd713
 - name: vitis-hardware-emulation
   path: skills/vitis-hardware-emulation
-  description: 'Runs hardware emulation (hw_emu) on an already-built Versal AIE +
-    PL design: gathers inputs, runs pre-emulation DRC checks, stages the QEMU boot
-    image and the run artifacts, launches the QEMU-based emulation, and reports the
-    outcome. Emulation only; it does not compile, link, package, or cross-compile
-    anything. Invoke with /vitis-hardware-emulation [path/to/hwemu_inputs.md]. The
-    optional argument is a filled inputs file (see scripts/hwemu_inputs.template.md)
+  description: 'Runs hardware emulation (hw_emu) of an already-built Versal AIE +
+    PL design under QEMU: DRC checks, staging, launch, report. Use when the user asks
+    to run or relaunch hw_emu in the EDF, PetaLinux or baremetal flow. Not for compiling,
+    linking, packaging or cross-compiling. Invoke with /vitis-hardware-emulation [path/to/hwemu_inputs.md].
+    The optional argument is a filled inputs file (see scripts/hwemu_inputs.template.md)
     for a non-interactive run; omit it to be prompted.
 
     '
-  version: 3.0.0
+  version: 3.0.3
   stage: beta
-  content_sha256: ace6ad1c1cbb1b7af1bca44b5355778f82f9938c7ceb58a7b75db1fb7b8667b6
+  content_sha256: 71f8ca8f12103fefc1001da92957f3b01858818a90673715ba1e3242c3e68aff
 - name: vitis-host-profile
   path: skills/vitis-host-profile
   description: 'Guides host-side XDP profiling via xrt.ini [Debug] flags (opencl_trace,
@@ -697,9 +924,9 @@ skills:
     flag names and guardrails that general knowledge gets wrong. Not for general Vitis
     development without a profiling or trace question (e.g. writing HLS or ADF code,
     packaging, creating platforms).'
-  version: 1.0.0
+  version: 1.0.1
   stage: beta
-  content_sha256: e525084e658ae2c9b07b5f1c6533ed560c36f5fa38c4715037e80dcc2b7af9ae
+  content_sha256: 7cc84cacceb779a627a70d899d2b8ecf2516cff48f6a193ccb57ba3a1cdbc3a4
 - name: vitis-pl-profile
   path: skills/vitis-pl-profile
   description: 'Guides PL profiling and trace from compile time through runtime on
@@ -715,35 +942,33 @@ skills:
     stall resolutions that general knowledge gets wrong. Not for general Vitis development
     without a profiling or trace question (e.g. writing HLS or ADF code, packaging,
     creating platforms).'
-  version: 1.0.0
+  version: 1.0.1
   stage: beta
-  content_sha256: 4cf04ef8ba2ea38f8b1b191318e428a547411a2557cb3b6aa55a9e80838f98db
+  content_sha256: 6194137977573ca158a24b44f2a886eede0695a126da7ae5d610273ead036bd6
 - name: vitis-platform
   path: skills/vitis-platform
-  description: Annotate an open, validated Vivado block design with Vitis platform
-    (PFM) properties. Discover and set PFM.CLOCK, PFM.AXI_PORT, PFM.IRQ and PFM.AXIS_PORT
-    with the ::vitis::pfm commands, and set the platform identity. Use for "add PFM
-    properties", "annotate this block design for Vitis" or "make this block design
-    a Vitis platform". It does not build or change the design and does not export
-    the XSA.
-  version: 1.1.0
+  description: Annotate an open, validated Vivado block design as an extensible Vitis
+    hardware platform for kernel linking. Use for Vivado block design PFM properties
+    (PFM.CLOCK, PFM.AXI_PORT, PFM.IRQ, PFM.AXIS_PORT) and platform identity. For a
+    Vitis software platform component or embedded app from an existing XSA, use vitis-embedded.
+    Export from Vivado is a separate step.
+  version: 1.2.1
   stage: beta
-  content_sha256: df7d31c7a9edc848521ee0ca98a390d0a47e6f3c19eeb34b46c012cc14b4e79d
+  content_sha256: 6687a413985b0453f5405bb227a596e0951416356754e799d683cdd440b2db8f
 - name: vitis-system
   path: skills/vitis-system
-  description: Compose a Vitis system — V++ link AIE + HLS components into a fixed
-    XSA/VMA/VSS (the integration step), then package the binary containers into a
-    deployable image such as an SD-card image, BOOT.BIN, or XCLBIN (the system step).
-    Works INSIDE the Vitis Unified IDE's AI agent via the `runVitisPython` tool against
-    the live `client`, or HEADLESS on any host via `vitis -s`. Use whenever the user
-    asks to create an integration or system project, V++ link kernels to the AI Engine,
-    wire AIE + HLS components together, or produce/package a deployable image. Compose-only
-    by default; the V++ link and the build+package run only when the user asks. Load
-    the reference for the step in play — `references/integration.md` (link) or `references/system.md`
-    (package).
-  version: 1.0.12
+  description: Compose a Vitis system, headless with `vitis -s` (default) or optionally
+    in the Vitis IDE. V++ link AIE + HLS components into a fixed XSA/VMA/VSS (the
+    integration step), then package the binary containers into a deployable image
+    (BOOT.BIN, XCLBIN, or a PetaLinux SD-card image) (the system step). Use when the
+    user asks to create an integration project or system project, list or inspect
+    existing integration or system projects, V++ link kernels to the AI Engine, wire
+    AIE + HLS components together, or package binary containers into a deployable
+    image. Not for embedded platform components, standalone/FreeRTOS/Linux apps, or
+    boot images without accelerator kernels.
+  version: 1.2.3
   stage: beta
-  content_sha256: 5b9109e86ae88c951fdc05dafc543c154adec95e021ac1723defb5cd331c9b9e
+  content_sha256: f8e09d54d1aca020c2949b7b38ed165bfb6250f1b5c0982b3bfe6034f6bcb093
 - name: vitis-vss-simulation
   path: skills/vitis-vss-simulation
   description: 'A skill to help running VSS (Vitis Subsystem) simulation for AIE +
@@ -752,35 +977,37 @@ skills:
     run; omit it to be prompted.
 
     '
-  version: 1.3.0
+  version: 1.3.3
   stage: beta
-  content_sha256: a6b142a0cfa8dc779187d68fd0f73bc9bb9a0ea4002e1c16fd8c41afcbcd5c1d
+  content_sha256: ba922d38cf6580a94c253da36e67f83c2a51b2e9ed938d4385e7d408fabca433
 - name: vivado-ced-configurator
   path: skills/vivado-ced-configurator
   description: Find and configure a Vivado Configurable Example Design (CED) from
     the live XilinxCEDStore for a natural-language request, in two phases with user
     approval before IP-level changes. Use when the user asks for an example design,
     preset or reference design on a board or part (Zynq, MPSoC, MicroBlaze, Versal,
-    Kria, PCIe/CPM, DMA, extensible platform), optionally with settings inside it.
-  version: 1.1.0
+    Kria, PCIe/CPM, DMA, extensible platform), or a transceiver (GT) or IBERT test
+    design such as a Versal IBERT design for a GT quad, optionally with settings inside
+    it.
+  version: 1.1.4
   stage: beta
-  content_sha256: c4e89ab86d0069d64da0efec08848e09bf50f5d89219796a207b5dec60328f0e
+  content_sha256: 71bbf1995706308f9a19c4591234afe2ab6af339dfcc6c4f4b365e976d626319
 - name: vivado-convert-flat-to-dfx
   path: skills/vivado-convert-flat-to-dfx
   description: 'Convert a flat Vivado design to a DFX-ready project for a supported
-    UltraScale+ or Versal part. The user supplies only the module instance name(s);
-    detect Project/Non-Project mode, exact part/family, and whether each selected
-    module is RTL or BD/BDC. Validate RP boundaries, convert selected modules, create
-    the required DFX configuration structure, migrate timing and physical constraints
-    into new static/RM-scoped XDCs without modifying source XDCs, and for Versal convert
-    affected Modular NoC paths to an INI boundary and validate ownership. Do not create
-    pblocks, implement, or run pr_verify. Use when asked to convert a flat Vivado
-    design to DFX.
+    UltraScale+ (including Spartan UltraScale+) or Versal part. The user supplies
+    only the module instance name(s); detect Project/Non-Project mode, exact part/family,
+    and whether each selected module is RTL or BD/BDC. Validate RP boundaries, convert
+    selected modules, create the Standard DFX configuration, migrate timing and physical
+    constraints into new static/RM-scoped XDCs without modifying source XDCs, and
+    for Versal convert affected NoC paths (INI or virtual NoC interface) and validate
+    ownership. Do not create pblocks, implement, or run pr_verify. Use when asked
+    to convert a flat Vivado design to DFX.
 
     '
-  version: 1.0.0
+  version: 1.1.2
   stage: beta
-  content_sha256: 5f0a41785370b8f0fdfa015e65a341e7ef550e978ba2b344dcd87e88336e78bb
+  content_sha256: 4f831c18c62f64e5c966ba400c1f6c28d64440b2350743dcacfe413c9f54bc4d
 - name: vivado-ip-configurator
   path: skills/vivado-ip-configurator
   description: Use for any request to add, insert, instantiate, create, configure,
@@ -795,25 +1022,20 @@ skills:
     the IP with hand-written Tcl skips its legal-value reads and verification. Works
     one cell per prompt in an open block design, so a design can be built up over
     many prompts.
-  version: 1.0.3
+  version: 1.0.7
   stage: beta
-  content_sha256: dcdecfc49e4cc064479df794c662122d6d6578b5bf9a60af39571cd0e4ea0112
+  content_sha256: 29d365d5fe2024a1e44e5ae6aee0c2f77265fc5cc81c1c94a4cf6c241b83ac7f
 - name: vivado-ipi-assembler
   path: skills/vivado-ipi-assembler
-  description: 'Use this skill to ASSEMBLE a full Vivado IP-Integrator block design
-    from a system specification — not just configure one IP, but create + configure
-    MULTIPLE cells and then CONNECT them, build clock/reset domains, assign the address
-    map, and validate the result. Trigger whenever the user wants to "build the block
-    design", "assemble the system", "wire up the IPs", "stand up the Versal design",
-    turn a spec/diagram/manifest into a working BD, or connect/clock/address/validate
-    an existing multi-cell design. This skill depends on and orchestrates the vivado-ip-configurator
-    skill (ipcfg::*) for the per-cell work and adds the assembly layer (ipiasm::*).
-    It is AUTOMATION-FIRST: apply_bd_automation is always tried before manual wiring.
+  description: 'Use to build or rewire a multi-IP Vivado IP Integrator (IPI) block
+    design from a request, DesignSpec or CED: creates and connects the IPs, clocks,
+    resets, Versal NoC and address map, validates, and writes the XSA. For one IP''s
+    settings use vivado-ip-configurator.
 
     '
-  version: 1.0.0
+  version: 1.0.7
   stage: beta
-  content_sha256: 8216785a36f8c45bd560e80acd3a9ab26d1589b3f472a91196f9dab22d257e36
+  content_sha256: 0a4825f0ce9024d252e861a381fdf75273749ef02dffdfbceb4f4c08dbeec061
 - name: vivado-netlist-debug-insert
   path: skills/vivado-netlist-debug-insert
   description: Insert ILA debug cores into an open synthesized Vivado design on the
@@ -829,9 +1051,9 @@ skills:
     give it, instrument a checkpoint, probe nets or registers on a DCP, or insert
     debug cores into the netlist without editing RTL. Does not insert VIO, JTAG-to-AXI
     Master, IBERT or System ILA.
-  version: 1.0.1
+  version: 1.0.2
   stage: beta
-  content_sha256: 221e684c8f46698df3cc8eebd8b081eb69604f1527b4b6168297cddb3b7937a6
+  content_sha256: 66a03cbd4c3e348c6529e6a8fa9f775fac00acdc6f670007573e6f383a3c5480
 - name: vivado-revision-control
   path: skills/vivado-revision-control
   description: 'Comprehensive Vivado project revision control strategies for standard,
@@ -845,9 +1067,9 @@ skills:
     for my FPGA design".
 
     '
-  version: 1.0.2
+  version: 1.0.3
   stage: beta
-  content_sha256: 2a32adee65e1ea6491dfc9ad38f120a0bfe29192ac96c2dd7a89c3ffa57ec602
+  content_sha256: 001a6ea257e4b28550061b17d4556a22b6ad032d70f017f5da3a190818175c15
 - name: vivado-rtl-elaboration-analysis
   path: skills/vivado-rtl-elaboration-analysis
   description: 'Analyze Vivado Oasys synthesis elaboration errors, critical warnings,
@@ -856,9 +1078,9 @@ skills:
     actual RTL at every reported file and line before proposing a fix.
 
     '
-  version: 1.0.0
+  version: 1.0.1
   stage: beta
-  content_sha256: 072f82d002f3827f2eacbff6907566517c43ea92952cda82b579318b0ae4ce2a
+  content_sha256: ef70b5917d1bfa04d7e40ccd528529d8613d79af191ce80987b6f384caf673d6
 - name: vivado-rtl-lint
   path: skills/vivado-rtl-lint
   description: Run Vivado's RTL linter to detect design issues before synthesis. Use
@@ -882,9 +1104,9 @@ skills:
     crashes and CR/Jira triage of recorded runs (design or tool bug, workaround);
     and methodology (release bisect, headless waveforms, speed, minimal reproducers,
     cross-simulator disagreement, host library failures, adding a backend).
-  version: 1.1.1
+  version: 1.1.2
   stage: beta
-  content_sha256: 3579b0132be27782d0f8da5bce2f5bdff10fe87bbedfb4015ba7fb389c900226
+  content_sha256: 9d452650a49c58bd3b537a5f915e96bf88c8d630eaa645fd602672d8ae340404
 - name: vivado-spec-generator
   path: skills/vivado-spec-generator
   description: 'Convert a natural-language AMD Adaptive SoC or FPGA system request
@@ -894,9 +1116,19 @@ skills:
     requirement in prose and another skill needs an implementation-ready spec.
 
     '
-  version: 1.0.0
+  version: 1.0.1
   stage: beta
-  content_sha256: ffc94663bc24b29587b473ec4a4ff702f3b4185797844372d512313f1aec8a93
+  content_sha256: ef8c0b2100afb800b0de6ea7e278ff8a7db7de63bc3a05821ab6cbfa91081f8a
+- name: vivado-timing-closure
+  path: skills/vivado-timing-closure
+  description: Close timing on an AMD Versal FPGA design. Start and supervise a Vivado
+    implementation sweep, diagnose why a design misses timing from measured evidence,
+    propose targeted fixes, and report the verdict. Use when asked to close timing
+    on a design or a checkpoint (.dcp), or when a timing-closure run has decisions
+    waiting.
+  version: 1.2.2
+  stage: beta
+  content_sha256: dd206148a7e04814e76cf58093c8b30d98362e3e2cb068bb21b51e6868f3e354
 - name: vivado-timing-methodology-checks
   path: skills/vivado-timing-methodology-checks
   description: Resolve Vivado timing methodology violations on synthesized or implemented
@@ -907,9 +1139,74 @@ skills:
   version: 2.0.2
   stage: beta
   content_sha256: 4507f662c9c990b025b831b233aceb40075cb8815f1d31224cc5714d211e054e
-source_revision: 78ed9ae2eb3904952dc2ef80c9211fa227b9c11a
+- name: vivado-versal-rtl-coding-guidelines
+  path: skills/vivado-versal-rtl-coding-guidelines
+  description: 'For Versal targets only: write or rewrite RTL, or explicitly audit
+    existing RTL/HLS for 43 Versal architecture design advisories. Covers DSP58/DSPCPLX,
+    RAM inference, reset/CDC coding and migration to Versal. Do not invoke for a non-Versal
+    target, generic RTL lint, HLS pragma tuning or routed timing closure.'
+  version: 2.0.3
+  stage: beta
+  content_sha256: f69c3e5584e7ae97f823b0fb3f36dd57d20a1f583f9bcdcac263c9f977741ba1
+- name: vmc-aie-block-library
+  path: skills/vmc-aie-block-library
+  description: Reference for the Vitis Model Composer AI Engine block library (XilinxModelComposer/AI
+    Engine). Use when adding or configuring AIE blocks (FFT, FIR variants, Mixer,
+    DDS, Window Function, RTP Source, AIE Kernel/Graph, PLIO, FIFO, Shared Buffer),
+    choosing Buffer IO vs Stream IO, sizing Super Sample Rate (SSR), picking AIE data
+    types (cint16/cint32/cfloat), or setting AIE-specific parameters like point_size,
+    input_window_size, shift_val, and rounding modes.
+  version: 1.0.3
+  stage: beta
+  content_sha256: a35d44449ab20e4aff58779f4bd5599cebd17bcbe719849ad13afa414aa75bf7
+- name: vmc-hdl-block-library
+  path: skills/vmc-hdl-block-library
+  description: Reference for the Vitis Model Composer HDL block library (XilinxModelComposer/HDL).
+    Use when adding or configuring HDL blocks (Gateway In/Out, Digital FIR Filter,
+    Vector FFT/IFFT, AXI-S DSP, Memory blocks, FDATool), choosing fixed-point representation
+    (fixdt), setting Gateway In sample rate / bit width / binary point, navigating
+    the SSR vector DSP hierarchy, or wiring an HDL signal chain bounded by Gateway
+    blocks and a Hub.
+  version: 1.1.2
+  stage: beta
+  content_sha256: f25c5b5415197ebd24942d79335a6c37d84b93184ca2213a273d9a30522c41f8
+- name: vmc-hub-configuration
+  path: skills/vmc-hub-configuration
+  description: Configure the Vitis Model Composer Hub block, which stores settings
+    in two separate places - the Hub API (vmchub_set_param/vmchub_get_param) and the
+    block mask (set_param/get_param). Use when setting SelectHardware (device target),
+    FPGAClockPeriod, SimulinkSystemPeriod, SelectSubsystem, or ExportType, when setting
+    codegen parameters such as CompilationType, ExportTypeV2, SubsystemType, SubsystemName,
+    BlockHierPath, or exportDesign, when choosing model-level vs subsystem-level scope,
+    when refreshing the Hub after a design change, or when troubleshooting Hub parameter
+    errors. The Hub block is mandatory for all VMC designs (HDL, HLS, AIE).
+  version: 1.1.2
+  stage: beta
+  content_sha256: f95c900a8b8bb42b1ab5920d446708d8a2b643317a4cb6b499630b52d723ab83
+- name: vmc-query-block-library
+  path: skills/vmc-query-block-library
+  description: 'Dynamically introspect the Vitis Model Composer library (XilinxModelComposer).
+    Use when the static vmc-aie-block-library / vmc-hdl-block-library reference is
+    insufficient: to list a library block''s mask parameters before adding it, find
+    a block''s exact library path by keyword (including trailing-space DSP IP names
+    such as ''DDS Compiler 6.0 ''), check which blocks exist at the installed VMC
+    version, or classify AIE/HDL/HLS blocks by library path.'
+  version: 1.1.3
+  stage: beta
+  content_sha256: 418ddf568a6e20680dca898118544d06db3ffcfadf353bd15ee54ae4ebdc6f15
+- name: vmc-setup
+  path: skills/vmc-setup
+  description: Install the Vitis Model Composer Agentic Toolkit on an already-installed
+    Simulink Agentic Toolkit. Use when the user asks to set up the toolkit, check
+    whether it is set up, after cloning or updating it, after moving it, or when the
+    VMC skills are missing from the agent's skill list. Supports Claude Code (tested),
+    GitHub Copilot, Cursor, OpenAI Codex, Sourcegraph Amp, and Gemini CLI (experimental).
+  version: 1.1.5
+  stage: beta
+  content_sha256: 9791247da92f1fe9ce83c351e9ba921848358b9409ed5084676b8f82e70e9d94
+source_revision: f996b3c490beaa3480adff4336290e7df501aa6f
 channel: public
-evaluation_date: '2026-11-24'
+evaluation_date: '2026-12-18'
 policy_limitations:
 - DSV approval/waiver enforcement is not implemented
 - Deprecated skills are not automatically removed after three months
