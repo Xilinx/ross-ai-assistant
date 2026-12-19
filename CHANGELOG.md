@@ -2,6 +2,18 @@
 
 Notable changes to the skills included in each release.
 
+<!-- source-tag: 2026.12.2 -->
+## [2026.12.2] - 2026-12-19
+
+### Added
+- (none)
+
+### Modified
+- **ross-setup** (`skills/ross-setup`) - 1.0.2
+
+### Removed
+- (none)
+
 <!-- source-tag: 2026.12.1 -->
 ## [2026.12.1] - 2026-12-18
 

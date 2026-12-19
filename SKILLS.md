@@ -42,7 +42,7 @@
 | [hw-xsdb-debug](skills/hw-xsdb-debug/SKILL.md) | beta | 1.2.6 |
 | [pdm-estimate-power](skills/pdm-estimate-power/SKILL.md) | beta | 1.0.3 |
 | [pdm-what-if-analysis](skills/pdm-what-if-analysis/SKILL.md) | beta | 1.0.3 |
-| [ross-setup](skills/ross-setup/SKILL.md) | beta | 1.0.1 |
+| [ross-setup](skills/ross-setup/SKILL.md) | beta | 1.0.2 |
 | [segcfg-aie](skills/segcfg-aie/SKILL.md) | beta | 1.0.2 |
 | [segcfg-design-check](skills/segcfg-design-check/SKILL.md) | beta | 1.0.2 |
 | [segcfg-design-considerations](skills/segcfg-design-considerations/SKILL.md) | beta | 1.0.2 |

@@ -1,7 +1,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-release_tag: 2026.12.1
-generated_at: '2026-12-18T19:57:32Z'
+release_tag: 2026.12.2
+generated_at: '2026-12-19T14:54:57Z'
 skills:
 - name: esw-gen-machine-conf
   path: skills/esw-gen-machine-conf
@@ -455,9 +455,9 @@ skills:
     Vivado", "download the Vivado MCP", "get the Ross VSIX", "sign in to AMD for me",
     "here is my AMD password", "check my AMD download token", or whether the AMD MCP
     servers work.'
-  version: 1.0.1
+  version: 1.0.2
   stage: beta
-  content_sha256: 481be2753c57618681bc766ae2f43e342bde08e4adb2f82cd7069b4ebc974fa5
+  content_sha256: de174d2fc741e062a0d3515945c927d6e87cc0337fb46a3e6809b6643de47b82
 - name: segcfg-aie
   path: skills/segcfg-aie
   description: Guide AI Engine (AIE) integration with Segmented Configuration. Use
@@ -1204,9 +1204,9 @@ skills:
   version: 1.1.5
   stage: beta
   content_sha256: 9791247da92f1fe9ce83c351e9ba921848358b9409ed5084676b8f82e70e9d94
-source_revision: f996b3c490beaa3480adff4336290e7df501aa6f
+source_revision: 42aeacd57a530fb790769cbb9cd953fa3c2fe4f4
 channel: public
-evaluation_date: '2026-12-18'
+evaluation_date: '2026-12-19'
 policy_limitations:
 - DSV approval/waiver enforcement is not implemented
 - Deprecated skills are not automatically removed after three months
